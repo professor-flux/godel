@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Commit messages: "<part>: <what changed>", at most 72 characters, no
+# trailing period, and a blank line before any body.
+set -euo pipefail
+
+subject=$(sed -n 1p "$1")
+second=$(sed -n 2p "$1")
+parts='godel|hub|workspaces|mux|bridge'
+
+fail() { echo "commit-msg: $1" >&2; echo "  got: $subject" >&2; exit 1; }
+
+[[ $subject =~ ^($parts):\ [^[:space:]] ]] || fail "subject must be '<part>: <what changed>', part one of: ${parts//|/, }"
+(( ${#subject} <= 72 )) || fail "subject is ${#subject} characters; at most 72"
+[[ $subject != *. ]] || fail "subject must not end with a period"
+[[ -z $second ]] || fail "leave a blank line between the subject and the body"

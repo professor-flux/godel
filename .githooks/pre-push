@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The full gate before code leaves the machine.
+set -euo pipefail
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh"

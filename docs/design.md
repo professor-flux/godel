@@ -21,8 +21,8 @@ godel is:
 godel is not:
 
 - **an agent.** Agents run as godel's programs; godel never runs a model loop.
-- **one program.** Each part is built and shipped on its own; parts meet only at run
-  time, through their seams.
+- **one process.** Each part is a library with its own seam; one runtime, `godel`,
+  wires them, and each part runs as its own process of that runtime.
 - **a reinvention of solved parts.** Terminal emulation, process holding, layout,
   transport and agent tool protocols come from maintained open-source packages and
   open standards.
@@ -45,6 +45,8 @@ Agents and commands are not parts: they are programs that workspaces runs.
 ### Dependency order
 
 ```
+runtime    godel ───────▶ every part
+
 layer 1    mux ─────┬──▶ workspaces
                     └──▶ hub
            bridge ──┬──▶ workspaces
@@ -55,7 +57,8 @@ layer 0    workspaces     depends on nothing
 ```
 
 Parts in one layer never depend on each other, so each layer's parts are built
-side by side, layer 0 first.
+side by side, layer 0 first. The runtime holds no behaviour of its own: it only
+starts each part in its role.
 
 ## Topologies
 
@@ -136,7 +139,7 @@ command ─────────▶ hub                        publish, subsc
 | Invariant | Failure it prevents | Guard (planned) |
 |---|---|---|
 | 1 | an upgrade kills every running agent | test: a program keeps running and stays attachable after every godel part restarts |
-| 2 | a change inside one part breaks another | structure check: a part's crate depends only on the seam crates of the parts below it |
+| 2 | a change inside one part breaks another | structure check: a part's manifest names only the parts below it |
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests |
 | 4 | one program corrupting another's data or ending another's program | hub and workspaces tests |
 | 5 | two requests starting the same program twice | workspaces test: concurrent starts of one program give one |
