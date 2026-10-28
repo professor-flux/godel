@@ -1,0 +1,161 @@
+# godel — design
+
+godel is a place to run many agent sessions and commands at once: it keeps them
+alive in a tree of workspaces, stores the data they publish, and shows them in a
+multiplexer the user works in. Its first user is its author: CLI-first, running many
+agent sessions at once, and until now always falling back to a bare agent CLI
+because every alternative added friction.
+
+This document is the system overview. It treats every part as opaque: what it is,
+what it depends on, and what flows between parts. What a part holds, and its seam,
+is defined in that part's own `docs/design.md`.
+
+## Scope
+
+godel is:
+
+- a tree of workspaces whose programs — agent sessions and commands — stay alive;
+- a shared store of the data those programs publish;
+- a multiplexer the user works in, which shows programs and acts as the user.
+
+godel is not:
+
+- **an agent.** Agents run as godel's programs; godel never runs a model loop.
+- **one program.** Each part is built and shipped on its own; parts meet only at run
+  time, through their seams.
+- **a reinvention of solved parts.** Terminal emulation, process holding, layout,
+  transport and agent tool protocols come from maintained open-source packages and
+  open standards.
+
+## Parts
+
+```
+godel = Hub × Workspaces × [Mux] × [Bridge]
+```
+
+| Part | Is |
+|---|---|
+| hub | the shared store of published data |
+| workspaces | the workspace tree and the programs in it, kept alive; godel's process topology |
+| mux | the user's view and interface: shows programs and acts as the user |
+| bridge | the adapter for one agent CLI: how its agent reaches the other parts |
+
+Agents and commands are not parts: they are programs that workspaces runs.
+
+### Dependency order
+
+```
+layer 1    mux ─────┬──▶ workspaces
+                    └──▶ hub
+           bridge ──┬──▶ workspaces
+                    └──▶ hub
+
+layer 0    workspaces     depends on nothing
+           hub            depends on nothing
+```
+
+Parts in one layer never depend on each other, so each layer's parts are built
+side by side, layer 0 first.
+
+## Topologies
+
+### Workspaces
+
+```
+root workspace
+├─ program
+├─ program
+└─ workspace
+   ├─ program
+   ├─ program
+   └─ workspace
+      └─ program
+```
+
+Every program godel runs sits at one place in this tree, and that place is its
+identity across all parts: the data it publishes is placed under it, and what it may
+read and act on is scoped by it. The root workspace lives in `~/godel`, never the
+user's home, since an agent there would be trusted with everything the user owns.
+
+### Mux
+
+```
+mux (one per screen)            workspaces tree
+├─ tab
+│  ├─ pane ·················▶  program
+│  ├─ pane ·················▶  program
+│  └─ float ················▶  program
+└─ tab
+   └─ pane ·················▶  program
+
+not shown ··················▶  program
+```
+
+A pane shows one program; a program is shown in any number of panes, on any number
+of screens, or in none. The mux's arrangement is its own and never changes the
+workspaces tree.
+
+## Data flow
+
+```
+user ──keys──▶ mux ──input──▶ workspaces ──▶ program
+user ◀─screen─ mux ◀─output── workspaces ◀── program
+
+user ──command──▶ mux ──▶ workspaces          start, end, attach programs
+                      └─▶ hub                 read, publish
+
+agent ──▶ bridge ──▶ workspaces               start, end, talk to programs
+                 └─▶ hub                      publish its state and data, read
+
+command ─────────▶ hub                        publish, subscribe
+```
+
+1. **Work.** Keys reach the focused program; its output returns to every pane
+   showing it.
+2. **Orchestration.** The user and agents ask workspaces for programs; workspaces
+   alone decides whether a program exists, runs or ends.
+3. **State.** An agent's state is what its bridge last published for it; godel never
+   infers it from the screen.
+4. **Knowledge.** Programs publish data placed under themselves; any program or pane
+   with access subscribes to it.
+
+## Governing invariants
+
+1. **Programs outlive godel.** Restarting or upgrading any part leaves every program
+   running.
+2. **A part meets another only through that part's seam**, and only along the
+   dependency order.
+3. **Nothing is edited in place, and every reader learns of a change in the shape of
+   data before it receives data in that shape.**
+4. **Access follows the workspaces tree**: a program reads at and below its own
+   workspace, writes only what is placed under itself, and acts only within its
+   reach. The user reaches everything.
+5. **One decision, one place.** Whether a program exists, runs or ends is decided by
+   workspaces alone.
+
+| Invariant | Failure it prevents | Guard (planned) |
+|---|---|---|
+| 1 | an upgrade kills every running agent | test: a program keeps running and stays attachable after every godel part restarts |
+| 2 | a change inside one part breaks another | structure check: a part's crate depends only on the seam crates of the parts below it |
+| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests |
+| 4 | one program corrupting another's data or ending another's program | hub and workspaces tests |
+| 5 | two requests starting the same program twice | workspaces test: concurrent starts of one program give one |
+
+The access rule is a guardrail against mistakes, not a security boundary: every
+program runs as the user.
+
+## Open assumptions
+
+- **No seam and no guard exist yet**; each seam is defined in its part's design
+  before code.
+- **A program's screen survives re-attaching**, so a newly opened mux sees its
+  current state. Not yet verified.
+- **One program shown on screens of different sizes** has no agreed size.
+
+## Deferred
+
+- Unloading code inside a running process without a restart.
+- An in-house agent that godel drives with deep control.
+- Turning how godel is used into programs and tools worth keeping.
+- Bridges for agents other than Claude Code.
+- Sharing tools across a group of users.
