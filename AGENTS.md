@@ -3,8 +3,7 @@
 The body of this file is a verbatim copy of the environment-wide baseline at
 `~/Work/config/AGENTS.md`, vendored here so this repository is self-contained
 for any agent that reads a repository-root `AGENTS.md`. Keep it verbatim.
-Project-local rules go in the final section, in each part's own `AGENTS.md`,
-and in the canonical docs.
+Project-local rules go in the final section and in the canonical docs.
 
 ---
 
@@ -162,7 +161,8 @@ commits, docs, or artifacts unless the user explicitly asks.
 ## Project-Local
 
 This repository holds godel's parts, each in its own folder with its own
-`AGENTS.md` and `docs/` pair. Work inside a part's folder follows that folder's
-`AGENTS.md` and docs as well as this file. The root
+`docs/` pair. Work inside a part's folder follows that folder's docs as well as
+this file; a part has its own `AGENTS.md` only for agent rules of its own. The
+root
 [`docs/design.md`](docs/design.md) and [`docs/conventions.md`](docs/conventions.md)
 hold only what spans the parts.

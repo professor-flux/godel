@@ -149,8 +149,8 @@ program runs as the user.
 
 ## Open assumptions
 
-- **No seam and no guard exist yet**; each seam is defined in its part's design
-  before code.
+- **No seam is coded and no guard exists yet**; each seam is defined in its
+  part's design before code.
 - **A program's screen survives re-attaching**, so a newly opened mux sees its
   current state. Not yet verified.
 - **One program shown on screens of different sizes** has no agreed size.
@@ -162,3 +162,6 @@ program runs as the user.
 - Turning how godel is used into programs and tools worth keeping.
 - Bridges for agents other than Claude Code.
 - Sharing tools across a group of users.
+- Each program holding a pass to its own path that the hub can verify, signed
+  with a secret `godel` gives the hub and workspaces, so neither calls the
+  other.
