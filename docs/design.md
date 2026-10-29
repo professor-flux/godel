@@ -23,7 +23,7 @@ godel is not:
 - **an agent.** Agents run as godel's programs; godel never runs a model loop.
 - **one process.** Each part is a library with its own seam; one runtime, `godel`,
   wires them, and each part runs as its own process of that runtime.
-- **a reinvention of solved parts.** Terminal emulation, process holding, layout,
+- **a reinvention of solved parts.** Terminal emulation, process holding, drawing,
   transport and agent tool protocols come from maintained open-source packages and
   open standards.
 
@@ -41,6 +41,18 @@ godel = Hub × Workspaces × [Mux] × [Bridge]
 | bridge | the adapter for one agent CLI: how its agent reaches the other parts |
 
 Agents and commands are not parts: they are programs that workspaces runs.
+
+A program belongs in workspaces when it reads or writes the hub:
+
+| program | uses the hub to |
+|---|---|
+| agent session | publish its state and data, and read what others publish, through its bridge |
+| renderer | read a topic and draw it in a pane, such as a queue of work |
+| publishing command | publish what it produces, such as test results |
+
+Work that matters only to the agent that runs it, such as a build it checks,
+runs under the agent's own harness instead. Nothing enforces this: it is how
+godel is used.
 
 ### Dependency order
 
@@ -80,6 +92,11 @@ identity across all parts; a program's place is also the workspace of the
 programs it starts: the data it publishes is placed under it, and what it may
 read and act on is scoped by it. The root workspace lives in `~/godel`, never the
 user's home, since an agent there would be trusted with everything the user owns.
+
+A place is a `Path`, a list of segments; `/` is the root, with none. A segment is
+a non-empty name with no `/` or NUL that is not `.` or `..`; nothing else is a
+segment. `parent(p)` is `p` without its last segment, and `parent(/)` is `/`.
+Paths compare by whole segments, so `/a/bc` is not below `/a/b`.
 
 ### Mux
 
@@ -137,23 +154,24 @@ command ─────────▶ hub                        publish, subsc
 5. **One decision, one place.** Whether a program exists, runs or ends is decided by
    workspaces alone.
 
-| Invariant | Failure it prevents | Guard (planned) |
+| Invariant | Failure it prevents | Guard |
 |---|---|---|
-| 1 | an upgrade kills every running agent | test: a program keeps running and stays attachable after every godel part restarts |
-| 2 | a change inside one part breaks another | structure check: a part's manifest names only the parts below it |
-| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests |
-| 4 | one program corrupting another's data or ending another's program | hub and workspaces tests |
-| 5 | two requests starting the same program twice | workspaces test: concurrent starts of one program give one |
+| 1 | an upgrade kills every running agent | workspaces tests `program_outlives_the_server`, `an_unreadable_holder_keeps_its_program`; planned: a program keeps running and stays attachable after every godel part restarts |
+| 2 | a change inside one part breaks another | planned: structure check: a part's manifest names only the parts below it |
+| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
+| 4 | one program corrupting another's data or ending another's program | hub and workspaces tests `access` |
+| 5 | two requests starting the same program twice | workspaces test `concurrent_starts_give_one` |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 program runs as the user.
 
 ## Open assumptions
 
-- **No seam is coded and no guard exists yet**; each seam is defined in its
-  part's design before code.
+- **Only the hub's and workspaces' seams are coded**; each other seam is
+  defined in its part's design before code.
 - **A program's screen survives re-attaching**, so a newly opened mux sees its
-  current state. Not yet verified.
+  current state. Workspaces guards its share (`late_attach_sees_current_screen`);
+  the mux's is not yet verified.
 
 ## Deferred
 

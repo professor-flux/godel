@@ -49,6 +49,11 @@ invariants into the type system so they hold by construction rather than by runt
 checks or convention, and prefer pure functions with side effects confined to the
 edges. Plans and design for evolving work must reflect this.
 
+Before a design is final, walk a few of its most important flows through it,
+step by step: what the user or a caller does, and what each part does in
+return. Fix every gap the walk exposes; a step the design cannot answer is a
+gap, not a detail for later.
+
 ## Canonical Documentation — the Human–Agent Contract
 
 Canonical docs are the contract between human and agent: the human-reviewed source

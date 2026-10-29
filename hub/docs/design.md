@@ -37,9 +37,7 @@ Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
 
 | term | definition |
 |---|---|
-| `Path` | a place in the workspace tree, as segments; `/` is the root, and the hub reads nothing else into it |
-| segment | a non-empty name with no `/` or NUL that is not `.` or `..`; nothing else is a segment |
-| `parent(p)` | `p` without its last segment; `parent(/)` is `/` |
+| `Path`, `parent(p)` | as the [system design](../../docs/design.md#workspaces) defines them; the hub reads nothing else into a path |
 | `Caller` | the path the call is made as; the user is `/` |
 | `Shape` | a JSON Schema the value must satisfy |
 | `Value` | a JSON value |
@@ -99,9 +97,9 @@ test in `hub/tests/guarantees.rs` named here.
 
 **Imports.** No other part.
 
-**Access.** A caller `c` has the workspace `w = parent(c)`. Paths compare by
-whole segments, so `/a/bc` is not below `/a/b`. No topic is `/`, since a
-write reaches only below its caller.
+**Access.** A caller `c` has the workspace `w = parent(c)`, and paths compare
+as the [system design](../../docs/design.md#workspaces) says. No topic is
+`/`, since a write reaches only below its caller.
 
 ```
 reads  : schema, latest, range, subscribe   reach a path at or below w
