@@ -11,9 +11,10 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | async runtime | tokio | the agent tool protocol's Rust SDK requires it; one runtime for all parts |
 | errors | `thiserror` in libraries, `anyhow` in `godel` only | a library's errors are part of its seam; only the binary may erase them |
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
-| command line | `clap` (derive), in `godel` only | one command-line surface |
+| daemons | one systemd user service per daemon, restarted when it stops | the user's service manager already supervises and restarts; godel adds no supervisor |
+| command line | `clap` (derive), in `godel` and the bridge's command-line adapter only, built from the calls' one description | one command-line surface, never written twice |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
-| seam wire | JSON-RPC 2.0, one object per line, over a Unix socket, framed by `tokio-util` `LinesCodec` with a maximum length | a standard any tool can speak; a socket reaches only this machine |
+| seam wire | JSON-RPC 2.0, one object per line, over a Unix socket, as [wire](../wire/docs/design.md) defines; framed by `tokio-util` `LinesCodec` with a maximum length, in `wire-rpc-socket` only | a standard any tool can speak; a socket reaches only this machine; the framing's runtime stays out of every core |
 
 A part's own libraries (terminal, layout, agent protocol) are named in that part's
 conventions.
@@ -21,19 +22,40 @@ conventions.
 ## Crates
 
 ```
-Cargo.toml          workspace: members, shared dependency versions, lints
-hub/                library
-workspaces/         library
-mux/                library
-bridge/             library
-godel/              binary: wires the parts; every OS process godel starts runs it
+Cargo.toml                    workspace: members, shared dependency versions, lints
+wire/                         foundation: the call format, types only
+wire/adapters/rpc-socket/           crate wire-rpc-socket: serves any core, and calls any part
+hub/                          core
+hub/adapters/datastore-sqlite/      crate hub-datastore-sqlite
+workspaces/                   core
+workspaces/adapters/tree-hub/       crate workspaces-tree-hub
+workspaces/adapters/<port>-<adapter>/   crate workspaces-<port>-<adapter>
+mux/                          core
+mux/adapters/views-hub/             crate mux-views-hub
+mux/adapters/frontend-tui/          crate mux-frontend-tui
+bridge/                       core
+bridge/adapters/<port>-<adapter>/   crate bridge-<port>-<adapter>
+godel/                        binary: wires cores to adapters; every OS process godel starts runs it
 ```
 
-- **Every part is a library; `godel` is the only binary.** Why: parts are reused
+- **Every part is a core crate, and each adapter its own crate named
+  `<component>-<port>-<adapter>`,** in `<component>/adapters/<port>-<adapter>/`.
+  The port is what the core needs or offers (`datastore`, `terminal`, `scope`,
+  `tree`, `views`, `frontend`, `rpc`); the adapter is what fills it (`sqlite`,
+  `pty`, `systemd`, `tui`, `socket`), or the part it reaches, as `hub` in
+  `workspaces-tree-hub`. Why: a name says which core it serves and which port it fills, a
+  second adapter for a port sits beside the first, and one session owns a
+  component's directory whole.
+- **Every crate is a library; `godel` is the only binary.** Why: parts are reused
   as code but run as one executable, one per role (`godel hub`, `godel mux`, …).
-- **A part's manifest names only the parts below it in the dependency order**
-  (design, invariant 2), and uses only what that part exports at its root. Why:
-  Cargo then refuses any other dependency at build time.
+- **A core's manifest names no part's crate but `wire` and the cores below it in
+  the dependency order** (design, invariant 2), and no runtime, socket, store or
+  terminal crate (invariant 6); pure libraries such as `serde` or `thiserror` it may
+  name. It uses only what those parts export at their root. An adapter's names no
+  part's crate but its own core's, what that core may name, and `wire-rpc-socket`,
+  beside the crates its port needs. Why: Cargo then refuses any other dependency at
+  build time, no core reaches an adapter, and no adapter reaches a part its core
+  may not.
 - **Dependency versions live once, in the root `[workspace.dependencies]`;** a
   part names a dependency with `workspace = true`. Why: no two parts drift onto
   different versions of one crate.

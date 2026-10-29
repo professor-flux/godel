@@ -1,0 +1,143 @@
+# wire — design
+
+wire is the call format every part of godel speaks, and the shapes the parts
+share: a path, a call's answer, and the one description of a part's calls from
+which its server, the command line and agent tools are built. It sits below
+every part and holds no state or behaviour of its own
+([system design](../../docs/design.md)).
+
+It does not know any part's calls, check access, or decide what a call means.
+Its socket server and client are an adapter, `wire-rpc-socket`; the types here do
+no I/O.
+
+## 1. Contract
+
+```
+Path     = [Segment]
+Segment  = a name, as the system design defines it
+
+Request  { id : Id, method : Name, params : { caller : Path, … } }
+Reply    = Result(Id, Value) | Error(Id?, Fault)
+Note     = Item(Value) | End(Fault?)
+Fault    = Refused(Name, Text) | Failed(Text) | Malformed(Kind, Text)
+Kind     = Parse | Invalid | Unknown | BadParams
+
+Describe = [Call]
+Call     { name : Name, help : Text, params : [Param],
+           result : Schema, item : Schema? }
+Param    { name : Name, help : Text, schema : Schema, required : Bool }
+
+build    : Build → Build | Mismatch(Build)
+```
+
+| term | definition |
+|---|---|
+| `Path`, `Segment` | as the [system design](../../docs/design.md#workspaces) defines them; wire holds the one type every part uses |
+| `Request` | a JSON-RPC 2.0 request; `method` is the call's name as its part's contract names it, `params` are named, and `caller` is always among them |
+| `Reply` | a JSON-RPC 2.0 response: the call's value, or a fault; a fault to a request whose id could not be read has none |
+| `Note` | a JSON-RPC 2.0 notification sent after a stream call's `Result`: `item` with one value, or `end`, with the fault that ended the stream if one did |
+| `Refused` | the part refused the call by its contract; `Name` is the refusal as the contract names it |
+| `Failed` | the part could not complete the call; what that leaves behind is the part's contract |
+| `Malformed` | the request itself was wrong, by JSON-RPC's own errors |
+| `Schema` | a JSON Schema (2020-12) |
+| `Describe` | every call a part offers, what each takes, what it answers, and, for a stream, what each item is; `caller` is never among a call's params |
+| `build` | the first call on every connection: the caller gives its build, and the daemon answers its own, or `Mismatch` with its own |
+
+- **A request's fields are named,** the same names as in its part's contract, so a
+  call reads the same as JSON, as a command line and as an agent tool.
+- **A call is a stream when it has an `item` schema.** It answers `Result`, then
+  sends `item` notes, then `end`, or closes the connection; the caller closing it
+  stops the stream. A stream holds its connection alone; other calls may share one.
+- **A refusal and a failure are never confused:** a refusal says the caller may not
+  or the state does not allow it, and is the caller's to act on; a failure says
+  the part broke.
+- **A daemon serves no call on a connection before `build` matched,** and a client
+  calls nothing after a `Mismatch`.
+- **A command line and agent tools are built from a `Describe` alone,** and fill in
+  `caller` themselves.
+
+## 2. Guarantees
+
+Every guard is a test in `wire/tests/`, or in `wire-rpc-socket`'s tests where it
+says so; none is written yet.
+
+| guarantee | statement | guard |
+|---|---|---|
+| **One path rule** | A path parses only as the system design says, and prints as it parsed. | `only_segments_make_a_path`, `paths_compare_by_whole_segments`, `parse_round_trips` |
+| **Faults round-trip** | Every fault encodes to its JSON-RPC error and decodes back to the same fault; no refusal decodes as a failure, and every other error code decodes as a failure. | `faults_round_trip` |
+| **Values round-trip** | Every shared shape, bytes of any size included, encodes to the JSON below and decodes back the same. | `values_round_trip` |
+| **A stream ends once** | A stream gives its `Result`, its items in order, then `end` once, or none if the connection closes first. | `wire-rpc-socket`: `stream_ends_once` |
+| **A stream holds its connection** | No reply to another call arrives on a connection a stream holds. | `wire-rpc-socket`: `a_stream_holds_its_connection` |
+| **No call before the build matches** | A daemon refuses every call on a connection until `build` matched, and a client refuses to go on after a `Mismatch`. | `wire-rpc-socket`: `builds_must_match` |
+| **A line has a limit** | A line past the limit is refused as `Malformed(Invalid)` and closes the connection; nothing past it is read. | `wire-rpc-socket`: `overlong_line_is_refused` |
+| **The description is the contract** | A command line and the agent tools built from a `Describe` accept exactly the calls and fields it describes, never take `caller` as an argument, and build the request a direct call would. | `command_line_matches_describe`, `tools_match_describe` |
+| **Types only** | wire's own crate, and everything it pulls in, names no runtime, socket or I/O crate. | `wire_core_is_pure` |
+
+## 3. Behaviour
+
+**Imports.** No part.
+
+**On the socket.** One object per line, at most 16 MiB. A daemon's socket is
+`$XDG_RUNTIME_DIR/godel/<part>.sock`.
+
+```
+request   {"jsonrpc":"2.0","id":7,"method":"publish",
+           "params":{"caller":"/b","topic":"/a/state","value":{"x":1}}}
+refused   {"jsonrpc":"2.0","id":7,"error":{"code":1,
+           "message":"the topic is outside your reach",
+           "data":{"refused":"OutOfReach"}}}
+failed    {"jsonrpc":"2.0","id":7,"error":{"code":2,"message":"…"}}
+item      {"jsonrpc":"2.0","method":"item","params":{"value":…}}
+end       {"jsonrpc":"2.0","method":"end"}
+end, why  {"jsonrpc":"2.0","method":"end","params":{"fault":{"code":2,"message":"…"}}}
+```
+
+**Shapes.**
+
+| shape | JSON |
+|---|---|
+| `Path` | a string, `"/"` or `"/a/b"` |
+| a record | an object of its named fields |
+| a sum | its variant's name alone when it carries nothing, as `"Running"`; else an object of one field, the name, holding what it carries, as `{"Exited":{"Exit":0}}` |
+| bytes | base64 chunks, as an array of strings of at most 64 KiB each |
+| an item | the object `{"value": …}` |
+
+**Faults.**
+
+| fault | JSON-RPC error |
+|---|---|
+| `Refused(n, t)` | code `1`, message `t`, `data.refused` = `n` |
+| `Failed(t)` | code `2`, message `t`; any other code but those below decodes as this |
+| `Malformed(Parse)` | `-32700`, id `null` |
+| `Malformed(Invalid)` | `-32600`, id `null` when it could not be read |
+| `Malformed(Unknown)` | `-32601` |
+| `Malformed(BadParams)` | `-32602`, as for a path that is not one |
+
+JSON-RPC leaves every code outside −32768 to −32000 to the application, and a
+reply to a request whose id cannot be read carries `null`
+([JSON-RPC 2.0 §5, §5.1](https://www.jsonrpc.org/specification#response_object)).
+
+**The command line built from a `Describe`.**
+
+| | rule |
+|---|---|
+| shape | `godel <part> <call>`, then the required params by position in contract order, then each optional one as `--name value` |
+| values | a path or text as written; any other value as JSON text |
+| output | readable text; `--json` prints the result, or one JSON line per stream item |
+| exit code | `0` done · `1` refused, its text on stderr · `2` failed · `3` no daemon of this build to reach · `64` usage, including a caller path that is not one |
+| help | `--help` at every level, from the `Describe`, with no daemon needed |
+| caller | as the [system design](../../docs/design.md#reach) says |
+
+**Agent tools built from a `Describe`.** Two tools: `godel`, taking the same words
+as the command line, and `godel_help`, taking a path into the calls, such as
+`hub publish`. A refusal is a tool result marked as an error, with its text; a
+failure is a JSON-RPC error. Which calls a bridge offers is the bridge's.
+
+## 4. Open assumptions
+
+- **A build is the whole binary,** so any upgrade means restarting every daemon,
+  even one whose calls did not change.
+- **A stream's items are not numbered,** so a caller that loses its connection
+  learns what it missed only from the part's own resume, where it has one.
+- **The command line's readable text is a default shape per value,** not designed
+  per call.
