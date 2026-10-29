@@ -13,6 +13,7 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
 | command line | `clap` (derive), in `godel` only | one command-line surface |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
+| seam wire | JSON-RPC 2.0, one object per line, over a Unix socket, framed by `tokio-util` `LinesCodec` with a maximum length | a standard any tool can speak; a socket reaches only this machine |
 
 A part's own libraries (terminal, layout, agent protocol) are named in that part's
 conventions.

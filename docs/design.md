@@ -76,7 +76,8 @@ root workspace
 ```
 
 Every program godel runs sits at one place in this tree, and that place is its
-identity across all parts: the data it publishes is placed under it, and what it may
+identity across all parts; a program's place is also the workspace of the
+programs it starts: the data it publishes is placed under it, and what it may
 read and act on is scoped by it. The root workspace lives in `~/godel`, never the
 user's home, since an agent there would be trusted with everything the user owns.
 
@@ -107,7 +108,7 @@ user ◀─screen─ mux ◀─output── workspaces ◀── program
 user ──command──▶ mux ──▶ workspaces          start, end, attach programs
                       └─▶ hub                 read, publish
 
-agent ──▶ bridge ──▶ workspaces               start, end, talk to programs
+agent ──▶ bridge ──▶ workspaces               start, end, watch programs
                  └─▶ hub                      publish its state and data, read
 
 command ─────────▶ hub                        publish, subscribe
@@ -153,7 +154,6 @@ program runs as the user.
   part's design before code.
 - **A program's screen survives re-attaching**, so a newly opened mux sees its
   current state. Not yet verified.
-- **One program shown on screens of different sizes** has no agreed size.
 
 ## Deferred
 
