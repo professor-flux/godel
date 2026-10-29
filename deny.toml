@@ -4,6 +4,12 @@ yanked = "deny"
 [licenses]
 allow = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib"]
 
+# option-ext, which directories uses, is MPL-2.0: file-level copyleft that
+# binds only changes to its own files.
+[[licenses.exceptions]]
+crate = "option-ext"
+allow = ["MPL-2.0"]
+
 [licenses.private]
 ignore = true
 
