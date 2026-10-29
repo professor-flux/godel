@@ -12,7 +12,7 @@ use tokio::net::UnixStream;
 use tokio_util::bytes::BytesMut;
 use tokio_util::codec::{Decoder, Encoder, LinesCodec};
 
-use crate::{Code, Command, Error, Failed, Path, Program, Refused, Size};
+use crate::{Code, Command, Error, Failed, Path, Process, Refused, Size};
 
 /// How long the server waits for a holder to answer a call.
 const ANSWER: std::time::Duration = std::time::Duration::from_secs(3);
@@ -26,7 +26,7 @@ pub(crate) const MAX_LINE: usize = 16 * 1024 * 1024;
 pub(crate) enum Call {
     /// What the holder holds: replies `Info`.
     Info,
-    /// Runs a command on a fresh terminal: replies the `Program`.
+    /// Runs a command on a fresh terminal: replies the `Process`.
     Run {
         path: Path,
         command: Command,
@@ -40,7 +40,7 @@ pub(crate) enum Call {
     },
     /// Sets the terminal's size.
     Resize { size: Size },
-    /// Replies, then sends `Note::Output` until the program exits or the
+    /// Replies, then sends `Note::Output` until the process exits or the
     /// viewer falls behind.
     Attach,
     /// Replies, then sends `Note::Changed` for each change, for the
@@ -53,8 +53,8 @@ pub(crate) enum Call {
 /// A holder's reply to `Info`.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Info {
-    /// The program, unless no command has run.
-    pub(crate) program: Option<Program>,
+    /// The process, unless no command has run.
+    pub(crate) process: Option<Process>,
     /// Whether an end told it it is ending.
     pub(crate) ending: bool,
 }
@@ -64,7 +64,7 @@ pub(crate) struct Info {
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub(crate) enum Note {
     Output(Out),
-    Changed(Program),
+    Changed(Process),
 }
 
 /// `Output` on the wire, kept apart so the public type carries no wire

@@ -1,4 +1,4 @@
-//! End takes the subtree; a lost holder ends its program.
+//! End takes the subtree; a lost holder ends its process.
 
 mod support;
 
@@ -112,20 +112,20 @@ async fn end_kills_descendants() {
 }
 
 #[tokio::test]
-async fn holder_death_ends_its_program() {
+async fn holder_death_ends_its_process() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/h");
-    // The program ignores the hangup its terminal's close sends, so only its
+    // The process ignores the hangup its terminal's close sends, so only its
     // holder's scope stopping ends it.
-    let script = "trap '' HUP; echo \"holder=$PPID. program=$$.\"; exec sleep 1000";
+    let script = "trap '' HUP; echo \"holder=$PPID. process=$$.\"; exec sleep 1000";
     ws.start(&user(), &path, sh(script), None).await.unwrap();
     let view = View::attach(&ws, &user(), &path).await;
-    view.until_text("program=").await;
+    view.until_text("process=").await;
     view.until(|v| v.contents().matches('.').count() >= 2).await;
-    let (holder, program) = (
+    let (holder, process) = (
         number(&view.contents(), "holder="),
-        number(&view.contents(), "program="),
+        number(&view.contents(), "process="),
     );
     let mut watch = Watch::open(&ws, &user(), &path).await;
     watch.until_live().await;
@@ -138,7 +138,7 @@ async fn holder_death_ends_its_program() {
 
     let ended = Event::Ended(path.clone());
     watch.until(|e| *e == ended).await;
-    assert!(gone(program).await, "the program outlived its holder");
+    assert!(gone(process).await, "the process outlived its holder");
     assert_eq!(refused(ws.attach(&user(), &path).await), Refused::Unknown);
     assert_eq!(fx.scopes(), 0);
 }
@@ -148,13 +148,13 @@ async fn end_takes_a_frozen_holder() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/frozen");
-    let script = "trap '' HUP; echo \"holder=$PPID. program=$$.\"; exec sleep 1000";
+    let script = "trap '' HUP; echo \"holder=$PPID. process=$$.\"; exec sleep 1000";
     ws.start(&user(), &path, sh(script), None).await.unwrap();
     let view = View::attach(&ws, &user(), &path).await;
     view.until(|v| v.contents().matches('.').count() >= 2).await;
-    let (holder, program) = (
+    let (holder, process) = (
         number(&view.contents(), "holder="),
-        number(&view.contents(), "program="),
+        number(&view.contents(), "process="),
     );
     drop(view);
     let stopped = std::process::Command::new("kill")
@@ -167,6 +167,6 @@ async fn end_takes_a_frozen_holder() {
         .await
         .expect("an end waited on a frozen holder")
         .unwrap();
-    assert!(gone(program).await, "the program outlived the end");
+    assert!(gone(process).await, "the process outlived the end");
     assert_eq!(refused(ws.attach(&user(), &path).await), Refused::Unknown);
 }

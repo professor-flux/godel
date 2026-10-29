@@ -1,4 +1,4 @@
-//! Late attach sees now; attach has no gap; no viewer stalls a program.
+//! Late attach sees now; attach has no gap; no viewer stalls a process.
 
 mod support;
 
@@ -91,7 +91,7 @@ async fn attach_has_no_gap() {
 }
 
 #[tokio::test]
-async fn slow_viewer_never_stalls_a_program() {
+async fn slow_viewer_never_stalls_a_process() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/flood");
@@ -109,7 +109,7 @@ async fn slow_viewer_never_stalls_a_program() {
     {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the program stalled"
+            "the process stalled"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -155,7 +155,7 @@ async fn dropped_attach_lets_go() {
     while descriptors(holder) > before + 5 {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "a quiet program's holder kept {} descriptors, from {before}",
+            "a quiet process's holder kept {} descriptors, from {before}",
             descriptors(holder)
         );
         tokio::time::sleep(Duration::from_millis(50)).await;

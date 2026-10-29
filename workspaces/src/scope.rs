@@ -12,8 +12,8 @@ fn unit(id: &str) -> String {
     format!("godel-{id}.scope")
 }
 
-/// Starts the runtime's holder program in a new scope, in a new process
-/// group, so stopping the server signals neither it nor its programs.
+/// Starts the runtime's holder process in a new scope, in a new process
+/// group, so stopping the server signals neither it nor its processes.
 pub(crate) fn launch(
     config: &Config,
     id: &str,

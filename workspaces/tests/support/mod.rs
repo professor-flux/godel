@@ -45,7 +45,7 @@ fn role() {
     }
 }
 
-/// A holder as another version would be: it holds `/old` with a program,
+/// A holder as another version would be: it holds `/old` with a process,
 /// records the path in its lock file, and answers every call in a shape
 /// this version cannot read.
 fn old_holder(files: std::path::PathBuf) {
@@ -58,18 +58,18 @@ fn old_holder(files: std::path::PathBuf) {
         .unwrap();
     lock.lock().unwrap();
     (&lock).write_all(b"/old").unwrap();
-    let program = std::process::Command::new("sleep")
+    let process = std::process::Command::new("sleep")
         .arg("1000")
         .spawn()
         .unwrap();
-    std::fs::write(files.with_extension("pid"), program.id().to_string()).unwrap();
+    std::fs::write(files.with_extension("pid"), process.id().to_string()).unwrap();
     std::fs::write(
         files.with_extension("holder"),
         std::process::id().to_string(),
     )
     .unwrap();
-    let mut program = program;
-    std::thread::spawn(move || program.wait());
+    let mut process = process;
+    std::thread::spawn(move || process.wait());
     let listener = std::os::unix::net::UnixListener::bind(files.with_extension("sock")).unwrap();
     for mut conn in listener.incoming().map_while(Result::ok) {
         let mut buf = [0; 4096];
@@ -86,7 +86,7 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// A server in this process: opens the tree, starts one program as the user,
+/// A server in this process: opens the tree, starts one process as the user,
 /// says `ready`, and runs until its scope is stopped.
 async fn serve(spec: String) {
     let spec: serde_json::Value = serde_json::from_str(&spec).unwrap();
@@ -269,7 +269,7 @@ impl Fixture {
     }
 
     /// Starts a holder of another version named `id`, holding `/old`, and
-    /// returns its program's pid.
+    /// returns its process's pid.
     pub fn launch_old_holder(&self, id: &str) -> u32 {
         let files = self.holder_files(id);
         self.launch_holder(id, (OLD_HOLDER, &files));
@@ -549,7 +549,7 @@ impl Watch {
         self.events
             .iter()
             .filter_map(|e| match e {
-                Event::Changed(program) => Some(program.path.clone()),
+                Event::Changed(process) => Some(process.path.clone()),
                 _ => None,
             })
             .collect()

@@ -66,7 +66,7 @@ async fn slow_watcher_is_dropped() {
         ws.start(&user(), &path, sh("true"), None).await.unwrap();
         pace.until(|e| {
             matches!(e,
-            Event::Changed(program) if matches!(program.status, Status::Exited(_)))
+            Event::Changed(process) if matches!(process.status, Status::Exited(_)))
         })
         .await;
     }

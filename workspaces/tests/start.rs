@@ -1,4 +1,4 @@
-//! One program per path.
+//! One process per path.
 
 mod support;
 
@@ -20,8 +20,8 @@ async fn concurrent_starts_give_one() {
     let mut started = 0;
     for start in starts {
         match start.await.unwrap() {
-            Ok(program) => {
-                assert_eq!(program.status, Status::Running);
+            Ok(process) => {
+                assert_eq!(process.status, Status::Running);
                 started += 1;
             }
             Err(Error::Refused(Refused::Exists)) => {}

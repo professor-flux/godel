@@ -1,12 +1,12 @@
 # hub — design
 
-The hub is godel's shared store. Programs declare topics, publish typed values
+The hub is godel's shared store. Processes declare topics, publish typed values
 to them, and read or subscribe to what others published. A state topic holds
 one current value; a series topic holds every value in time order. It uses no
 other part ([system design](../../docs/design.md)).
 
 It does not know what publishes to it, interpret a value beyond its shape,
-carry requests between programs, or compute anything across topics. None of
+carry requests between processes, or compute anything across topics. None of
 these is part of its contract.
 
 ## 1. Contract
@@ -130,8 +130,8 @@ A call is checked in this order, and the first failure is its refusal:
 
 ## 4. Open assumptions
 
-- **A caller's path is taken as given.** A program can name any path and the
-  hub believes it, so access stops mistakes, not a program that lies about
+- **A caller's path is taken as given.** A process can name any path and the
+  hub believes it, so access stops mistakes, not a process that lies about
   where it is. Deferred: `Caller` becomes a pass the hub can verify.
 - **A series keeps every entry, and nothing bounds it.**
 - **A subscriber of a quiet path that does not read is ended by traffic

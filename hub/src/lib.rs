@@ -1,6 +1,6 @@
 //! The hub: godel's shared store of published data.
 //!
-//! Programs declare topics, publish typed values to them, and read or
+//! Processes declare topics, publish typed values to them, and read or
 //! subscribe to what others published. The contract is `hub/docs/design.md`.
 
 mod hub;

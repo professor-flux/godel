@@ -26,7 +26,7 @@ hub/                library
 workspaces/         library
 mux/                library
 bridge/             library
-godel/              binary: wires the parts; every godel process runs it
+godel/              binary: wires the parts; every OS process godel starts runs it
 ```
 
 - **Every part is a library; `godel` is the only binary.** Why: parts are reused

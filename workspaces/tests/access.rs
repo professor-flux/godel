@@ -63,14 +63,14 @@ async fn access() {
     }
 
     // The user reaches every path with every call, but start and end at /,
-    // where no program is.
+    // where no process is.
     ws.send(&user(), &p("/a/b"), b"ok\n").await.unwrap();
     ws.resize(&user(), &p("/a/b"), size(24, 80)).await.unwrap();
     let why = refused(ws.start(&user(), &p("/"), Command::new("cat"), None).await);
     assert_eq!(why, Refused::OutOfReach);
     assert_eq!(refused(ws.end(&user(), &p("/")).await), Refused::OutOfReach);
 
-    // A refused call changes nothing: no program is ended, no folder made,
+    // A refused call changes nothing: no process is ended, no folder made,
     // no holder started.
     let scopes = fx.scopes();
     assert_eq!(refused(ws.end(&p("/x"), &a).await), Refused::OutOfReach);

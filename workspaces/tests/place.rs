@@ -1,11 +1,11 @@
-//! A program knows its place.
+//! A process knows its place.
 
 mod support;
 
 use support::*;
 
 #[tokio::test]
-async fn program_runs_in_its_folder() {
+async fn process_runs_in_its_folder() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let script = "pwd > here; printf %s \"$GODEL_PATH\" > path; echo done > done";
@@ -29,7 +29,7 @@ async fn program_runs_in_its_folder() {
 }
 
 /// The variables that mark a terminal multiplexer or an agent session as a
-/// program's parent.
+/// process's parent.
 const NESTING: &[&str] = &[
     "TMUX",
     "TMUX_PANE",
@@ -53,7 +53,7 @@ const NESTING: &[&str] = &[
 ];
 
 #[tokio::test]
-async fn no_nesting_variables_reach_a_program() {
+async fn no_nesting_variables_reach_a_process() {
     let fx = Fixture::new();
     let mut env: Vec<(&str, &str)> = NESTING.iter().map(|name| (*name, "set")).collect();
     env.push(("CLAUDE_CODE_FOO", "kept"));
@@ -64,17 +64,17 @@ async fn no_nesting_variables_reach_a_program() {
     let vars: Vec<(&str, &str)> = text.lines().filter_map(|l| l.split_once('=')).collect();
     let get = |name: &str| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
     for name in NESTING {
-        assert_eq!(get(name), None, "{name} reached the program");
+        assert_eq!(get(name), None, "{name} reached the process");
     }
     assert_eq!(get("CLAUDE_CODE_FOO"), Some("kept"));
     assert_eq!(get("GODEL_PATH"), Some("/n"));
     assert_eq!(get("TERM"), Some("xterm-256color"));
-    // The variable that marks a holder is the holder's own, not the program's.
+    // The variable that marks a holder is the holder's own, not the process's.
     assert_eq!(get("GODEL_WORKSPACES_HOLDER"), None);
 }
 
 #[tokio::test]
-async fn command_variables_reach_a_program() {
+async fn command_variables_reach_a_process() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let command = sh("printf %s \"$GREETING\" > greeting").env("GREETING", "hello");

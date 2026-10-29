@@ -8,13 +8,13 @@ use workspaces::{Code, Command, Event, Status};
 fn exited(path: &workspaces::Path, code: Code) -> impl Fn(&Event) -> bool {
     let path = path.clone();
     move |e| {
-        matches!(e, Event::Changed(program)
-        if program.path == path && program.status == Status::Exited(code))
+        matches!(e, Event::Changed(process)
+        if process.path == path && process.status == Status::Exited(code))
     }
 }
 
 #[tokio::test]
-async fn exited_program_keeps_its_screen() {
+async fn exited_process_keeps_its_screen() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/x");
@@ -32,7 +32,7 @@ async fn exited_program_keeps_its_screen() {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 
-    // A start at an exited program's path runs the new command on a fresh screen.
+    // A start at an exited process's path runs the new command on a fresh screen.
     ws.start(&user(), &path, sh("echo second.; exec sleep 1000"), None)
         .await
         .unwrap();
@@ -46,11 +46,11 @@ async fn command_that_cannot_run_exits_127() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/missing");
-    let program = ws
+    let process = ws
         .start(&user(), &path, Command::new("/no/such/program"), None)
         .await
         .unwrap();
-    assert_eq!(program.status, Status::Exited(Code::Exit(127)));
+    assert_eq!(process.status, Status::Exited(Code::Exit(127)));
     let view = View::attach(&ws, &user(), &path).await;
     assert!(
         view.contents().contains("/no/such/program"),
@@ -87,7 +87,7 @@ async fn last_output_survives_exit() {
 }
 
 #[tokio::test]
-async fn programs_below_outlive_an_exit() {
+async fn processes_below_outlive_an_exit() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let (parent, child) = (p("/pa"), p("/pa/c"));
@@ -110,13 +110,13 @@ async fn programs_below_outlive_an_exit() {
     ws.send(&parent, &parent, b"\n").await.unwrap();
     watch.until(exited(&parent, Code::Exit(0))).await;
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    assert!(alive(pid), "the program below died with its parent");
+    assert!(alive(pid), "the process below died with its parent");
     let mut now = Watch::open(&ws, &user(), &child).await;
     now.until_live().await;
     assert!(
         now.events
             .iter()
-            .any(|e| matches!(e, Event::Changed(program)
-        if program.path == child && program.status == Status::Running))
+            .any(|e| matches!(e, Event::Changed(process)
+        if process.path == child && process.status == Status::Running))
     );
 }

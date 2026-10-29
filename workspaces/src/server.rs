@@ -1,5 +1,5 @@
-//! The server: keeps the tree and alone decides whether a program exists,
-//! runs or ends. It holds no program; it reaches each through its holder.
+//! The server: keeps the tree and alone decides whether a process exists,
+//! runs or ends. It holds no process; it reaches each through its holder.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 use crate::access::{Reach, check};
 use crate::wire::{self, Call, Conn, Info, Note};
 use crate::{
-    Caller, Command, Config, Error, Event, Failed, Output, Path, Program, Refused, Size, Status,
+    Caller, Command, Config, Error, Event, Failed, Output, Path, Process, Refused, Size, Status,
     Stream, id, scope,
 };
 
@@ -70,8 +70,8 @@ struct State {
 
 enum Entry {
     /// A start, or the cleanup of a dead holder, is under way; a start at an
-    /// exited program's path still shows that program until it settles.
-    Claimed(Option<Program>),
+    /// exited process's path still shows that process until it settles.
+    Claimed(Option<Process>),
     Held(Held),
 }
 
@@ -82,8 +82,8 @@ struct Held {
     /// current one stops.
     generation: u64,
     /// None when the holder runs but speaks what this server cannot read:
-    /// its program runs on, out of reach, until an end removes it.
-    program: Option<Program>,
+    /// its process runs on, out of reach, until an end removes it.
+    process: Option<Process>,
 }
 
 /// How an end stands.
@@ -99,9 +99,9 @@ enum Found {
     Dead,
     /// It runs but has run no command, or an end told it it is ending.
     Unheld,
-    /// It holds `program`; `conn` follows its changes from before `program`
+    /// It holds `process`; `conn` follows its changes from before `process`
     /// was read.
-    Holding(Program, Conn),
+    Holding(Process, Conn),
     /// It runs at the path its lock file records, but cannot be read.
     Unreadable(Path),
 }
@@ -113,7 +113,7 @@ struct Watcher {
 
 impl State {
     /// Records `id` as holding `path` in a new generation, and returns it.
-    fn hold(&mut self, path: &Path, id: String, program: Option<Program>) -> u64 {
+    fn hold(&mut self, path: &Path, id: String, process: Option<Process>) -> u64 {
         let generation = self.next;
         self.next += 1;
         self.entries.insert(
@@ -121,7 +121,7 @@ impl State {
             Entry::Held(Held {
                 id,
                 generation,
-                program,
+                process,
             }),
         );
         generation
@@ -138,11 +138,11 @@ impl State {
         }
     }
 
-    /// The program at `path` and its holder.
-    fn program(&self, path: &Path) -> Result<(&Held, &Program), Error> {
+    /// The process at `path` and its holder.
+    fn process(&self, path: &Path) -> Result<(&Held, &Process), Error> {
         let held = self.held(path).ok_or(Refused::Unknown)?;
-        let program = held.program.as_ref().ok_or_else(unreadable)?;
-        Ok((held, program))
+        let process = held.process.as_ref().ok_or_else(unreadable)?;
+        Ok((held, process))
     }
 
     fn is_current(&self, path: &Path, generation: u64) -> bool {
@@ -153,7 +153,7 @@ impl State {
     /// waiting; a watcher that falls behind is dropped, ending its stream.
     fn broadcast(&mut self, event: Event) {
         let path = match &event {
-            Event::Changed(program) => program.path.clone(),
+            Event::Changed(process) => process.path.clone(),
             Event::Ended(path) => path.clone(),
             Event::Live => return,
         };
@@ -177,7 +177,7 @@ fn stopped(e: tokio::task::JoinError) -> Error {
 
 fn unreadable() -> Error {
     Error::Failed(Failed(
-        "the program's holder speaks what this server cannot read".to_owned(),
+        "the process's holder speaks what this server cannot read".to_owned(),
     ))
 }
 
@@ -224,7 +224,7 @@ impl Workspaces {
         path: &Path,
         command: Command,
         size: Option<Size>,
-    ) -> Result<Program, Error> {
+    ) -> Result<Process, Error> {
         check(Reach::Control, caller, path)?;
         let (inner, path) = (self.inner.clone(), path.clone());
         tokio::spawn(async move { inner.start(path, command, size.unwrap_or_default()).await })
@@ -232,7 +232,7 @@ impl Workspaces {
             .map_err(stopped)?
     }
 
-    /// Ends every program at or below `path`.
+    /// Ends every process at or below `path`.
     pub async fn end(&self, caller: &Caller, path: &Path) -> Result<(), Error> {
         check(Reach::Control, caller, path)?;
         let (inner, path) = (self.inner.clone(), path.clone());
@@ -241,7 +241,7 @@ impl Workspaces {
             .map_err(stopped)?
     }
 
-    /// Queues `bytes` as input for the program at `path`.
+    /// Queues `bytes` as input for the process at `path`.
     pub async fn send(&self, caller: &Caller, path: &Path, bytes: &[u8]) -> Result<(), Error> {
         check(Reach::Input, caller, path)?;
         let held = self.inner.running(path)?;
@@ -256,7 +256,7 @@ impl Workspaces {
             .map(|_| ())
     }
 
-    /// Sets the size of the program's terminal and screen copy.
+    /// Sets the size of the process's terminal and screen copy.
     pub async fn resize(&self, caller: &Caller, path: &Path, size: Size) -> Result<(), Error> {
         check(Reach::Input, caller, path)?;
         let held = self.inner.running(path)?;
@@ -265,10 +265,10 @@ impl Workspaces {
             .map(|_| ())
     }
 
-    /// The program's screen, then each output, then `Exited`.
+    /// The process's screen, then each output, then `Exited`.
     pub async fn attach(&self, caller: &Caller, path: &Path) -> Result<Stream<Output>, Error> {
         check(Reach::View, caller, path)?;
-        let held = self.inner.state().program(path)?.0.clone();
+        let held = self.inner.state().process(path)?.0.clone();
         let (_, mut conn) = wire::call::<()>(&self.inner.socket(&held.id), Call::Attach).await?;
         let (outputs, stream) = mpsc::channel(VIEWER_QUEUE);
         tokio::spawn(async move {
@@ -291,25 +291,25 @@ impl Workspaces {
         Ok(Stream(stream))
     }
 
-    /// Every program at or below `path` as it is now, `Live`, then each
+    /// Every process at or below `path` as it is now, `Live`, then each
     /// change as it happens.
     pub async fn watch(&self, caller: &Caller, path: &Path) -> Result<Stream<Event>, Error> {
         check(Reach::View, caller, path)?;
         // What exists and the registration are taken under one lock, so no
         // change falls between them.
         let mut state = self.inner.state();
-        let now: Vec<Program> = state
+        let now: Vec<Process> = state
             .entries
             .iter()
             .filter(|(p, _)| p.is_at_or_below(path))
             .filter_map(|(_, e)| match e {
-                Entry::Held(held) => held.program.clone(),
+                Entry::Held(held) => held.process.clone(),
                 Entry::Claimed(shown) => shown.clone(),
             })
             .collect();
         let (events, stream) = mpsc::channel(now.len() + 1 + WATCH_QUEUE);
-        for program in now {
-            let _ = events.try_send(Event::Changed(program));
+        for process in now {
+            let _ = events.try_send(Event::Changed(process));
         }
         let _ = events.try_send(Event::Live);
         state.watchers.retain(|w| !w.events.is_closed());
@@ -340,8 +340,8 @@ impl Inner {
 
     fn running(&self, path: &Path) -> Result<Held, Error> {
         let state = self.state();
-        let (held, program) = state.program(path)?;
-        if program.status != Status::Running {
+        let (held, process) = state.process(path)?;
+        if process.status != Status::Running {
             return Err(Refused::NotRunning.into());
         }
         Ok(held.clone())
@@ -353,12 +353,12 @@ impl Inner {
             .map(|(_, conn)| conn)
     }
 
-    /// Records the holder `id` as holding `program`, and follows its
-    /// changes from `conn`, a subscription made before `program` was read,
+    /// Records the holder `id` as holding `process`, and follows its
+    /// changes from `conn`, a subscription made before `process` was read,
     /// so no change is missed.
-    fn adopt(self: &Arc<Self>, state: &mut State, id: String, program: Program, conn: Conn) {
-        let path = program.path.clone();
-        let generation = state.hold(&path, id, Some(program));
+    fn adopt(self: &Arc<Self>, state: &mut State, id: String, process: Process, conn: Conn) {
+        let path = process.path.clone();
+        let generation = state.hold(&path, id, Some(process));
         tokio::spawn(follow(Arc::downgrade(self), path, generation, conn));
     }
 
@@ -388,9 +388,9 @@ impl Inner {
         {
             return Ok(match info {
                 Info {
-                    program: Some(program),
+                    process: Some(process),
                     ending: false,
-                } => Found::Holding(program, conn),
+                } => Found::Holding(process, conn),
                 _ => Found::Unheld,
             });
         }
@@ -430,9 +430,9 @@ impl Inner {
                 }
             };
             match found {
-                Found::Holding(program, conn) => {
+                Found::Holding(process, conn) => {
                     let mut state = self.state();
-                    self.adopt(&mut state, id, program, conn);
+                    self.adopt(&mut state, id, process, conn);
                 }
                 Found::Unreadable(path) => {
                     tracing::warn!(%path, "a holder speaks what this server cannot read");
@@ -454,7 +454,7 @@ impl Inner {
         path: Path,
         command: Command,
         size: Size,
-    ) -> Result<Program, Error> {
+    ) -> Result<Process, Error> {
         let reuse = {
             let mut state = self.state();
             if state.ending(&path) {
@@ -463,7 +463,7 @@ impl Inner {
             let reuse = match state.entries.get(&path) {
                 Some(Entry::Held(held))
                     if held
-                        .program
+                        .process
                         .as_ref()
                         .is_some_and(|p| p.status != Status::Running) =>
                 {
@@ -472,7 +472,7 @@ impl Inner {
                 Some(_) => return Err(Refused::Exists.into()),
                 None => None,
             };
-            let shown = reuse.as_ref().and_then(|held| held.program.clone());
+            let shown = reuse.as_ref().and_then(|held| held.process.clone());
             state.entries.insert(path.clone(), Entry::Claimed(shown));
             reuse
         };
@@ -483,11 +483,11 @@ impl Inner {
         let result = self.run(&path, &id, command, size, reuse.is_some()).await;
         let outcome = match result {
             // An end that began meanwhile removes it once this settles.
-            Ok((program, conn)) => {
+            Ok((process, conn)) => {
                 let mut state = self.state();
-                self.adopt(&mut state, id, program.clone(), conn);
-                state.broadcast(Event::Changed(program.clone()));
-                Ok(program)
+                self.adopt(&mut state, id, process.clone(), conn);
+                state.broadcast(Event::Changed(process.clone()));
+                Ok(process)
             }
             Err(error) => {
                 match reuse {
@@ -519,7 +519,7 @@ impl Inner {
         command: Command,
         size: Size,
         reuse: bool,
-    ) -> Result<(Program, Conn), Error> {
+    ) -> Result<(Process, Conn), Error> {
         let cwd = folder(&self.config.root, &path.parent());
         tokio::fs::create_dir_all(&cwd)
             .await
@@ -535,8 +535,8 @@ impl Inner {
             size,
             cwd,
         };
-        let (program, _) = wire::call::<Program>(&self.socket(id), call).await?;
-        Ok((program, conn))
+        let (process, _) = wire::call::<Process>(&self.socket(id), call).await?;
+        Ok((process, conn))
     }
 
     /// Starts a holder in a new scope and subscribes to it once it listens.
@@ -563,17 +563,17 @@ impl Inner {
         Ok(conn)
     }
 
-    /// After a start at an exited program's path fails, records what its
+    /// After a start at an exited process's path fails, records what its
     /// holder now holds, which may be the new command if only the reply was
     /// lost; if the holder is gone, cleans it up.
     async fn restore(self: &Arc<Self>, path: &Path, held: Held) {
         match self.find(&held.id, Duration::ZERO).await {
-            Ok(Found::Holding(program, conn)) if program.path == *path => {
+            Ok(Found::Holding(process, conn)) if process.path == *path => {
                 let mut state = self.state();
-                let changed = held.program.as_ref() != Some(&program);
-                self.adopt(&mut state, held.id, program.clone(), conn);
+                let changed = held.process.as_ref() != Some(&process);
+                self.adopt(&mut state, held.id, process.clone(), conn);
                 if changed {
-                    state.broadcast(Event::Changed(program));
+                    state.broadcast(Event::Changed(process));
                 }
             }
             Ok(Found::Unreadable(found)) if found == *path => {
@@ -735,13 +735,13 @@ impl Inner {
             return;
         };
         match self.find(&id, LOCK_RELEASE).await {
-            Ok(Found::Holding(program, conn)) if program.path == *path => {
+            Ok(Found::Holding(process, conn)) if process.path == *path => {
                 let mut state = self.state();
                 if let Some(held) = state.held(path).filter(|h| h.generation == generation) {
-                    let changed = held.program.as_ref() != Some(&program);
-                    self.adopt(&mut state, id, program.clone(), conn);
+                    let changed = held.process.as_ref() != Some(&process);
+                    self.adopt(&mut state, id, process.clone(), conn);
                     if changed {
-                        state.broadcast(Event::Changed(program));
+                        state.broadcast(Event::Changed(process));
                     }
                 }
             }
@@ -751,7 +751,7 @@ impl Inner {
                     && held.generation == generation
                 {
                     tracing::warn!(%path, "a holder speaks what this server cannot read");
-                    held.program = None;
+                    held.process = None;
                     drop(state);
                     self.follow_unreadable(path.clone(), id, generation);
                 }
@@ -761,7 +761,7 @@ impl Inner {
     }
 
     /// A holder's subscription ended: unless an end is removing it, stops
-    /// its scope, so its program ends with all it started, and removes it.
+    /// its scope, so its process ends with all it started, and removes it.
     async fn holder_died(self: &Arc<Self>, path: &Path, generation: u64) {
         let id = {
             let mut state = self.state();
@@ -787,7 +787,7 @@ async fn follow(inner: Weak<Inner>, path: Path, generation: u64, mut conn: Conn)
             return;
         };
         match note {
-            Ok(Some(Note::Changed(program))) => {
+            Ok(Some(Note::Changed(process))) => {
                 let mut state = inner.state();
                 let Some(Entry::Held(held)) = state.entries.get_mut(&path) else {
                     return;
@@ -795,9 +795,9 @@ async fn follow(inner: Weak<Inner>, path: Path, generation: u64, mut conn: Conn)
                 if held.generation != generation {
                     return;
                 }
-                if held.program.as_ref() != Some(&program) {
-                    held.program = Some(program.clone());
-                    state.broadcast(Event::Changed(program));
+                if held.process.as_ref() != Some(&process) {
+                    held.process = Some(process.clone());
+                    state.broadcast(Event::Changed(process));
                 }
             }
             Ok(Some(Note::Output(_))) => {}

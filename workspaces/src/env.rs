@@ -1,4 +1,4 @@
-//! A program's environment.
+//! A process's environment.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use crate::{Command, Path};
 
 /// The variables that mark a terminal multiplexer or an agent session as a
-/// program's parent, as observed from a running agent CLI. A list, never a
+/// process's parent, as observed from a running agent CLI. A list, never a
 /// pattern: a pattern would also take the user's own settings.
 pub(crate) const NESTING: &[&str] = &[
     "TMUX",
@@ -30,12 +30,12 @@ pub(crate) const NESTING: &[&str] = &[
     "CLAUDE_PID",
 ];
 
-/// Marks a process as a holder, naming its files; never reaches a program.
+/// Marks a process as a holder, naming its files; never reaches a process.
 pub(crate) const HOLDER: &str = "GODEL_WORKSPACES_HOLDER";
 
 /// `base` without the nesting variables, then the command's, then
 /// `GODEL_PATH` and `TERM`; never `HOLDER`.
-pub(crate) fn program_env(
+pub(crate) fn process_env(
     base: impl IntoIterator<Item = (OsString, OsString)>,
     command: &Command,
     path: &Path,
@@ -72,7 +72,7 @@ mod tests {
             .env("HOME", "/other")
             .env("A", "b")
             .env(HOLDER, "/run/y");
-        let env = program_env(base, &command, &Path::parse("/a/b").unwrap());
+        let env = process_env(base, &command, &Path::parse("/a/b").unwrap());
         let get = |n: &str| env.get(&OsString::from(n)).and_then(|v| v.to_str());
         assert_eq!(get("TMUX"), None);
         assert_eq!(get("CLAUDECODE"), None);

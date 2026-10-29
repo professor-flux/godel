@@ -14,7 +14,7 @@ pub(crate) enum Reach {
 }
 
 /// `OutOfReach` unless the rule lets `caller` touch `path`. The user, `/`,
-/// reaches every path with every call, but no program is ever at `/`.
+/// reaches every path with every call, but no process is ever at `/`.
 pub(crate) fn check(reach: Reach, caller: &Caller, path: &Path) -> Result<(), Refused> {
     let reaches = match reach {
         Reach::Control if path.is_root() => false,

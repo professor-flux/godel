@@ -1,4 +1,4 @@
-//! The terminal's answers to the questions a program asks it.
+//! The terminal's answers to the questions a process asks it.
 
 /// Collects the answers to the questions in the bytes the screen copy reads.
 #[derive(Debug, Default)]

@@ -1,4 +1,4 @@
-//! A holder: the process that owns one path's program, its terminal and a
+//! A holder: the process that owns one path's process, its terminal and a
 //! copy of its screen, until the path is ended. It runs in a scope of its
 //! own and outlives the server.
 
@@ -19,9 +19,9 @@ use tokio::task::JoinHandle;
 
 use crate::answers::Answers;
 use crate::wire::{Call, Conn, Info, Note};
-use crate::{Code, Command, Error, Failed, Output, Path, Program, Refused, Size, Status};
+use crate::{Code, Command, Error, Failed, Output, Path, Process, Refused, Size, Status};
 
-/// Input a program may leave unread before a send is refused `NotReading`.
+/// Input a process may leave unread before a send is refused `NotReading`.
 pub(crate) const INPUT_LIMIT: usize = 1024 * 1024;
 
 /// Bytes a viewer may fall behind by before its stream ends.
@@ -30,15 +30,15 @@ const VIEWER_LIMIT: usize = 4 * 1024 * 1024;
 /// The most bytes one output carries when a viewer's queue is merged.
 const MERGED: usize = 1024 * 1024;
 
-/// How long an exited program's last output is waited for.
+/// How long an exited process's last output is waited for.
 const LAST_OUTPUT: Duration = Duration::from_secs(1);
 
 /// How long a holder waits for its first command: one whose start a
 /// stopping server cut short exits, and its scope with it.
 const FIRST_COMMAND: Duration = Duration::from_secs(60);
 
-/// A process started by workspaces to hold one program. The runtime's
-/// holder program calls [`Holder::from_env`] and runs what it returns.
+/// A process started by workspaces to hold one process. The runtime's
+/// holder process calls [`Holder::from_env`] and runs what it returns.
 #[derive(Debug)]
 pub struct Holder {
     files: PathBuf,
@@ -53,7 +53,7 @@ impl Holder {
         })
     }
 
-    /// Holds its path's program until the path is ended, which stops this
+    /// Holds its path's process until the path is ended, which stops this
     /// process with it. Returns if it cannot hold the path, or if no command
     /// comes within a minute.
     pub async fn run(self) -> Result<(), Failed> {
@@ -87,7 +87,7 @@ impl Holder {
                 listener.accept().await
             };
             // A failed accept, as when out of descriptors, is passing; the
-            // program is never given up for it.
+            // process is never given up for it.
             match accepted {
                 Ok((io, _)) => {
                     tokio::spawn(serve(holder.clone(), Conn::new(io)));
@@ -117,22 +117,22 @@ struct State {
     /// None until a command has run.
     term: Option<Term>,
     ending: bool,
-    subscribers: Vec<mpsc::UnboundedSender<Program>>,
+    subscribers: Vec<mpsc::UnboundedSender<Process>>,
 }
 
 impl State {
-    fn changed(&mut self, program: &Program) {
-        self.subscribers.retain(|s| s.send(program.clone()).is_ok());
+    fn changed(&mut self, process: &Process) {
+        self.subscribers.retain(|s| s.send(process.clone()).is_ok());
     }
 }
 
 struct Term {
-    program: Program,
+    process: Process,
     /// The size of the terminal and the screen copy.
     size: Size,
     screen: vt100::Parser<Answers>,
     viewers: Vec<Viewer>,
-    /// Some while the program runs.
+    /// Some while the process runs.
     running: Option<Running>,
 }
 
@@ -157,7 +157,7 @@ struct Running {
     pty: Arc<Mutex<OwnedWritePty>>,
 }
 
-/// The program's unread input, sends and answers alike, bounded by
+/// The process's unread input, sends and answers alike, bounded by
 /// `INPUT_LIMIT`.
 struct Input {
     queue: mpsc::UnboundedSender<Vec<u8>>,
@@ -166,7 +166,7 @@ struct Input {
 
 impl Input {
     /// Queues `bytes`; false, queuing nothing, if they would take the
-    /// unread input past `INPUT_LIMIT` or the program has gone.
+    /// unread input past `INPUT_LIMIT` or the process has gone.
     fn offer(&self, bytes: Vec<u8>) -> bool {
         let len = bytes.len();
         let admitted = self
@@ -193,7 +193,7 @@ async fn serve(holder: Arc<Shared>, mut conn: Conn) {
         Call::Info => {
             let state = holder.state();
             value(Ok(Info {
-                program: state.term.as_ref().map(|t| t.program.clone()),
+                process: state.term.as_ref().map(|t| t.process.clone()),
                 ending: state.ending,
             }))
         }
@@ -221,7 +221,7 @@ fn run(
     command: Command,
     size: Size,
     cwd: PathBuf,
-) -> Result<Program, Error> {
+) -> Result<Process, Error> {
     let mut state = holder.state();
     if state.term.as_ref().is_some_and(|t| t.running.is_some()) {
         return Err(Refused::Exists.into());
@@ -241,7 +241,7 @@ fn run(
     let spawned = pty_process::Command::new(program)
         .args(args)
         .env_clear()
-        .envs(crate::env::program_env(
+        .envs(crate::env::process_env(
             holder.base.clone(),
             &command,
             &path,
@@ -255,23 +255,23 @@ fn run(
             (Status::Exited(Code::Exit(127)), None)
         }
     };
-    let program = Program {
+    let process = Process {
         path,
         command,
         status,
     };
     state.term = Some(Term {
-        program: program.clone(),
+        process: process.clone(),
         size,
         screen,
         viewers: Vec::new(),
         running,
     });
-    state.changed(&program);
-    Ok(program)
+    state.changed(&process);
+    Ok(process)
 }
 
-/// Starts the tasks that carry a running program's output and input.
+/// Starts the tasks that carry a running process's output and input.
 fn follow(holder: &Arc<Shared>, child: tokio::process::Child, pty: pty_process::Pty) -> Running {
     let (read, write) = pty.into_split();
     let pty = Arc::new(Mutex::new(write));
@@ -286,7 +286,7 @@ fn follow(holder: &Arc<Shared>, child: tokio::process::Child, pty: pty_process::
     }
 }
 
-/// Updates the screen copy, answers the program's questions from it, and
+/// Updates the screen copy, answers the process's questions from it, and
 /// passes the bytes to each viewer without waiting. An answer that would
 /// take the unread input past its limit is dropped.
 async fn read_output(holder: Arc<Shared>, mut pty: OwnedReadPty) {
@@ -325,7 +325,7 @@ async fn write_input(
 }
 
 /// Writes without holding the lock across a wait, so a resize never waits
-/// on a program that is not reading.
+/// on a process that is not reading.
 async fn write_all(pty: &Mutex<OwnedWritePty>, mut bytes: &[u8]) -> io::Result<()> {
     while !bytes.is_empty() {
         let n = std::future::poll_fn(|cx| {
@@ -341,7 +341,7 @@ async fn write_all(pty: &Mutex<OwnedWritePty>, mut bytes: &[u8]) -> io::Result<(
     Ok(())
 }
 
-/// Waits for the program to exit and for its last output, then marks it
+/// Waits for the process to exit and for its last output, then marks it
 /// exited; the terminal closes with it.
 async fn reap(holder: Arc<Shared>, mut child: tokio::process::Child, mut reader: JoinHandle<()>) {
     let code = match child.wait().await {
@@ -359,12 +359,12 @@ async fn reap(holder: Arc<Shared>, mut child: tokio::process::Child, mut reader:
         return;
     };
     term.running = None;
-    term.program.status = Status::Exited(code);
+    term.process.status = Status::Exited(code);
     for viewer in term.viewers.drain(..) {
         let _ = viewer.outputs.send(Output::Exited(code));
     }
-    let program = term.program.clone();
-    state.changed(&program);
+    let process = term.process.clone();
+    state.changed(&process);
 }
 
 fn code(status: std::process::ExitStatus) -> Code {
@@ -426,7 +426,7 @@ async fn attach(holder: &Shared, mut conn: Conn, id: u64) {
                 term.viewers.retain(|v| !v.outputs.is_closed());
                 let screen = redraw(term.screen.screen());
                 let _ = sender.send(Output::Screen(term.size, screen));
-                match term.program.status {
+                match term.process.status {
                     Status::Exited(code) => {
                         let _ = sender.send(Output::Exited(code));
                     }
@@ -502,14 +502,14 @@ async fn subscribe(holder: &Shared, mut conn: Conn, id: u64) {
         return;
     }
     loop {
-        let program = tokio::select! {
-            program = changes.recv() => program,
+        let process = tokio::select! {
+            process = changes.recv() => process,
             () = conn.closed() => return,
         };
-        let Some(program) = program else {
+        let Some(process) = process else {
             return;
         };
-        if conn.notify(Note::Changed(program)).await.is_err() {
+        if conn.notify(Note::Changed(process)).await.is_err() {
             return;
         }
     }

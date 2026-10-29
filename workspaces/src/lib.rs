@@ -1,5 +1,5 @@
 //! Workspaces: godel's process topology. A tree of workspaces and the
-//! programs in them, kept running by holders that outlive the server.
+//! processes in them, kept running by holders that outlive the server.
 //!
 //! The contract is in `workspaces/docs/design.md`.
 
@@ -95,20 +95,20 @@ impl Command {
         &self.program
     }
 
-    /// The arguments after the program.
+    /// The arguments after the process.
     pub fn args(&self) -> &[String] {
         &self.args
     }
 
-    /// The variables added to the program's environment.
+    /// The variables added to the process's environment.
     pub fn vars(&self) -> &[(String, String)] {
         &self.env
     }
 }
 
-/// A program at its place in the tree.
+/// A process at its place in the tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Program {
+pub struct Process {
     /// Its place, and its identity.
     pub path: Path,
     /// What it runs.
@@ -117,7 +117,7 @@ pub struct Program {
     pub status: Status,
 }
 
-/// Whether a program runs.
+/// Whether a process runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -127,7 +127,7 @@ pub enum Status {
     Exited(Code),
 }
 
-/// How a program exited.
+/// How a process exited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
@@ -203,25 +203,25 @@ impl Default for Size {
 /// What an attach sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Output {
-    /// Bytes that redraw the program's current screen, the alternate
+    /// Bytes that redraw the process's current screen, the alternate
     /// screen if it is shown, cursor and input modes on a blank terminal of
-    /// the given size, the program's when the screen was taken.
+    /// the given size, the process's when the screen was taken.
     Screen(Size, Vec<u8>),
-    /// Bytes the program wrote.
+    /// Bytes the process wrote.
     Bytes(Vec<u8>),
-    /// The program's size is now this; every `Bytes` after it was written
+    /// The process's size is now this; every `Bytes` after it was written
     /// at this size.
     Resized(Size),
-    /// The program exited; the stream ends.
+    /// The process exited; the stream ends.
     Exited(Code),
 }
 
 /// What a watch sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// A program's record as it now is.
-    Changed(Program),
-    /// The program at the path is gone.
+    /// A process's record as it now is.
+    Changed(Process),
+    /// The process at the path is gone.
     Ended(Path),
     /// Everything that exists has been sent; what follows happens as it
     /// happens.
@@ -238,21 +238,21 @@ pub enum Refused {
     /// The access rule does not let the caller touch the path.
     #[error("out of reach")]
     OutOfReach,
-    /// The path is claimed, its program is running, or its holder cannot be
+    /// The path is claimed, its process is running, or its holder cannot be
     /// read.
-    #[error("a program exists at the path")]
+    #[error("a process exists at the path")]
     Exists,
     /// An end is removing the path.
     #[error("the path is ending")]
     Ending,
-    /// No program at the path, or for an end, none at or below it.
-    #[error("no program at the path")]
+    /// No process at the path, or for an end, none at or below it.
+    #[error("no process at the path")]
     Unknown,
-    /// The program has exited.
-    #[error("the program is not running")]
+    /// The process has exited.
+    #[error("the process is not running")]
     NotRunning,
-    /// The send would take the program's unread input past its limit.
-    #[error("the program is not reading")]
+    /// The send would take the process's unread input past its limit.
+    #[error("the process is not reading")]
     NotReading,
 }
 
@@ -299,7 +299,7 @@ pub struct Config {
     pub runtime_dir: PathBuf,
     /// The root workspace's folder.
     pub root: PathBuf,
-    /// The program the runtime runs as a holder; it calls [`Holder::from_env`].
+    /// The process the runtime runs as a holder; it calls [`Holder::from_env`].
     pub holder_program: PathBuf,
     /// Its arguments.
     pub holder_args: Vec<OsString>,

@@ -1,4 +1,4 @@
-//! Programs outlive the server; only one server runs at a time; a server
+//! Processes outlive the server; only one server runs at a time; a server
 //! that starts finds its holders again.
 
 mod support;
@@ -11,7 +11,7 @@ use workspaces::{Command, Error, Event, Refused, Status, Workspaces};
 const SCRIPT: &str = "printf 'before.\\n'; read x; echo \"got $x.\"; exec sleep 1000";
 
 #[tokio::test]
-async fn program_outlives_the_server() {
+async fn process_outlives_the_server() {
     let fx = Fixture::new();
     let server = fx.serve("/kept", &["sh", "-c", SCRIPT], &[]);
     server.stop();
@@ -21,7 +21,7 @@ async fn program_outlives_the_server() {
     watch.until_live().await;
     assert!(
         watch.events.iter().any(|e| matches!(e,
-            Event::Changed(program) if program.path == p("/kept") && program.status == Status::Running)),
+            Event::Changed(process) if process.path == p("/kept") && process.status == Status::Running)),
         "{:?}",
         watch.events
     );
@@ -51,7 +51,7 @@ async fn one_server_at_a_time() {
 }
 
 #[tokio::test]
-async fn an_unreadable_holder_keeps_its_program() {
+async fn an_unreadable_holder_keeps_its_process() {
     let fx = Fixture::new();
     let id = fx.holder_id();
     let pid = fx.launch_old_holder(&id);
@@ -73,7 +73,7 @@ async fn an_unreadable_holder_keeps_its_program() {
 
     ws.end(&user(), &old).await.unwrap();
     watch.until(|e| *e == Event::Ended(old.clone())).await;
-    assert!(gone(pid).await, "the program outlived the end");
+    assert!(gone(pid).await, "the process outlived the end");
     assert_eq!(fx.scopes(), 0);
 }
 
@@ -121,6 +121,6 @@ async fn an_unreadable_holder_that_dies_is_ended() {
         .unwrap();
     assert!(killed.success());
     watch.until(|e| *e == Event::Ended(p("/old"))).await;
-    assert!(gone(pid).await, "the program outlived its holder");
+    assert!(gone(pid).await, "the process outlived its holder");
     assert_eq!(fx.scopes(), 0);
 }
