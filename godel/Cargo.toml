@@ -5,5 +5,33 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+anyhow.workspace = true
+directories.workspace = true
+hub.workspace = true
+hub-clock-system.workspace = true
+hub-datastore-sqlite.workspace = true
+hub-live-tokio.workspace = true
+hub-rpc-socket.workspace = true
+mux.workspace = true
+mux-frontend-tui.workspace = true
+mux-rpc-socket.workspace = true
+mux-views-hub.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+tracing-subscriber.workspace = true
+wire.workspace = true
+wire-rpc-socket.workspace = true
+workspaces.workspace = true
+workspaces-holders-socket.workspace = true
+workspaces-rpc-socket.workspace = true
+workspaces-scope-systemd.workspace = true
+workspaces-screen-vt100.workspace = true
+workspaces-terminal-pty.workspace = true
+workspaces-tree-hub.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

@@ -24,8 +24,9 @@ godel is:
 godel is not:
 
 - **an agent.** Agents run as godel's processes; godel never runs a model loop.
-- **one OS process.** Hub, workspaces and mux each run as a daemon of one
-  runtime, `godel`, which wires each part's core to its adapters.
+- **one OS process.** `godel daemon` holds the hub, workspaces and mux, wiring
+  each part's core to its adapters; each process godel runs has a holder outside
+  it, and each frontend and bridge is a process of its own.
 - **a reinvention of solved parts.** Terminal emulation, process holding, drawing,
   transport and agent tool protocols come from maintained open-source packages and
   open standards.
@@ -112,8 +113,8 @@ only through its adapters: a core depends on the foundation alone; an adapter,
 on its own core, the foundation, the cores of parts below it for their
 contracts, the socket adapter `wire-rpc-socket`, and the crates its port needs. Parts in one layer
 never depend on each other, so each layer's parts are built side by side, lowest
-first. The runtime holds no behaviour of its own: it only wires cores to adapters
-and starts each in its role.
+first. The runtime holds no part's rules: it wires cores to adapters, starts each
+in its role, and owns its sockets and exit codes.
 
 **The hub is godel's one store.** A part above it keeps its own state there,
 rather than in a store of its own: workspaces keeps the tree at the state topic
@@ -122,36 +123,41 @@ every operation that changes it. A state topic holds what is, not how it came to
 be; that history is the logs' (`tracing`). Only the user can write a topic of one
 segment, and each part writes its own as the user.
 
-### Daemons
+### Daemon
 
 ```
-godel hub           hub core + its adapters + its server
-godel workspaces    workspaces core + its adapters + its server
+godel daemon        hub, workspaces and mux in one process, each part with
+                    its adapters, its own server and its own socket
   └─ holder         one per process, with its terminal and screen, each in a scope of its own
-godel mux           mux core + its server; its views saved in the hub
 godel [view]        the user's frontend: a driving mux adapter that draws
                     a view, `main` unless named; no view takes a
-                    part's name, so `godel <part>` is always the part
+                    part's name or `daemon`, so `godel <part>` is always
+                    the part
                     (guard: `a_view_named_as_a_part_is_refused`)
 godel <part> <call> one call, from the command line
 ```
 
-Each daemon is a user service, started again if it stops. It starts after the
-daemons of the parts it depends on, and only after: a daemon that stops never
-stops the ones above it, which wait and call again
-([systemd.unit](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html):
-`After=` orders start-up only, and `Wants=` passes no stop or failure on). A
-bridge runs for its agent, started by that agent's harness.
+`godel daemon` is one user service, started again if it stops. Its parts start
+in dependency order, keep their own sockets and meet only over wire, so a part
+is the same part whatever process it shares. A part's server or background that
+stops ends the process and the service starts it again; holders are not in that
+process, so every process keeps running (invariant 1). A second daemon refuses a
+socket that answers and takes over one that does not (guards:
+`a_second_daemon_leaves_the_first_alone`,
+`a_process_and_its_view_outlive_the_daemon`). A bridge runs for its agent, started
+by that agent's harness.
 
-**Upgrading.** The user restarts the daemons after replacing `godel`; holders keep
+**Upgrading.** The user restarts the daemon after replacing `godel`, whose build
+is its file's size and time; holders keep
 every process running across it (invariant 1). Every connection starts by
 comparing builds, and a caller and a daemon of different builds make no call
-rather than misread one. A holder is the one exception: it is reached by the
+rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an
 upgrade stays reachable while those calls, and what a daemon finds it by, are
 unchanged (workspaces tests `holder_calls_match_their_version`,
 `holder_files_match_their_version`). A part reads state it kept under an older
-shape through the hub's versions (invariant 3).
+shape it knows through the hub's versions (invariant 3); what it does with a
+shape it does not know is that part's contract.
 
 ## Topologies
 
@@ -210,7 +216,8 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
 - **A call is made as a caller,** the path whose reach it has. Every `godel`
   command calls as `GODEL_PATH`, the path workspaces gives each process it runs,
   and as `/` only where it is not set; a value that is not a path is a usage
-  error. The frontend refuses to start where it is set, so it always calls as
+  error (guards: `a_command_calls_as_godel_path`,
+  `exit_codes_are_as_wire_says`). The frontend refuses to start where it is set, so it always calls as
   `/`. A bridge always calls as its
   agent's path, never as one the agent names.
 - **Every part checks its own access rule** on every call, whoever makes it;
@@ -251,8 +258,8 @@ command ──▶ godel ──▶ hub                           publish, subscri
 
 ## Governing invariants
 
-1. **Processes outlive godel.** Restarting or upgrading any part leaves every process
-   running.
+1. **Processes outlive godel.** Restarting or upgrading the daemon leaves every
+   process running.
 2. **A part meets another only through that part's seam**, and only along the
    dependency order.
 3. **Nothing is edited in place, and every reader learns of a change in the shape of
@@ -267,7 +274,7 @@ command ──▶ godel ──▶ hub                           publish, subscri
 
 | Invariant | Failure it prevents | Guard |
 |---|---|---|
-| 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; planned: a process keeps running and stays attachable after every godel daemon restarts |
+| 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; godel test `a_process_and_its_view_outlive_the_daemon` |
 | 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
 | 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access` |
@@ -286,15 +293,33 @@ The rules that span parts, each guarded in the part that keeps it:
 | a bridge calls only as its agent | planned: bridge: a call naming another caller is made as the agent all the same |
 | only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
+| a process and its view outlive the daemon, while the view's shape is unchanged | godel test `a_process_and_its_view_outlive_the_daemon` |
+| a kept process outlives its holder | godel test `a_process_whose_holder_died_comes_back_saved` |
 
 ## Open assumptions
 
-- **Only the hub's, workspaces' and the mux's cores are split from their
-  adapters;** hub-rpc-socket, workspaces-rpc-socket and mux-rpc-socket can serve
-  them, and workspaces' holders speak the call format, but no `godel` command
-  runs a daemon or the frontend yet (deferred: `godel hub`, `godel workspaces`,
-  `godel mux`, `godel [view]`), so workspaces' tree is kept in the hub by no
-  daemon yet. Every other part is defined in its design before code.
+- **One process holds every part,** so a fault in one restarts the others and
+  drops every frontend's streams, which are made again; only an upgrade makes a
+  frontend exit. A part that hangs is not restarted, one that starves the shared
+  runtime stalls the others, and a panic while serving one connection ends only
+  that connection. Nothing tests the part-stops path or `godel.service` itself;
+  restarting the service leaves holders running by systemd's rules, since their
+  scopes are outside its cgroup, but only a killed daemon is tested.
+- **Installing is by hand:** `cargo install --path godel`, copy `godel.service` to
+  `~/.config/systemd/user/`, `systemctl --user enable --now godel`, and `loginctl
+  enable-linger`, without which logging out stops every process.
+- **A process's environment is the service's, not the shell's it was started
+  from:** `godel.service` sets `PATH`, and anything else a shell exports, such as
+  an API key, is missing unless given to the start.
+- **Between replacing `godel` and restarting the daemon, a start runs the new file
+  as a holder of the old daemon,** which works while their holder versions match.
+- **A runtime directory's path has a limit** the operating system sets on socket
+  paths; the usual `/run/user/<id>` is well within it.
+- **One daemon at a time rests on the service starting one:** two started at once
+  can race for the sockets.
+- **No bridge exists yet,** so agents reach godel only through `godel <part>
+  <call>`, and `godel bridge` reads as a view and is refused as one. Every other
+  part is defined in its design before code.
 - **A process's screen survives re-attaching end to end**, so a newly opened
   frontend sees its current state: workspaces guards its share
   (`late_attach_sees_current_screen`), and the frontend draws each pane from the
@@ -306,16 +331,17 @@ The rules that span parts, each guarded in the part that keeps it:
 - **A process has one size,** so frontends showing it at different sizes share it:
   the one that resized it last sets it, and the others cut or pad it.
 - **A kept start holds the command's environment,** and so whatever secrets it was
-  given, in the hub's store.
-- **While the hub is down, workspaces keeps every process running but cannot keep
-  the tree,** so a start then is kept only once the hub is back, and a machine
-  restart meanwhile loses it.
+  given, in the hub's store, whose folder only the user can read (guard:
+  `only_the_user_reads_the_store`). The store is not encrypted.
+- **While a call to the hub fails, workspaces keeps every process running but
+  cannot keep the tree,** so a start then is kept only once a call succeeds, and a
+  machine restart meanwhile loses it.
 - **An agent that opens or closes a tab changes a view under the user's eyes.**
 - **A change to a holder's own calls strands the holders started before it:** their
   processes keep running, but no daemon of the new version reaches them until
   they end.
-- **The daemons' footprint is unmeasured.** An idle daemon is expected to use no
-  CPU, and each process a holder of a few megabytes. Planned guards: idle daemons
+- **The footprint is unmeasured.** The idle daemon is expected to use no
+  CPU, and each process a holder of a few megabytes. Planned guards: the idle daemon
   add no CPU time over ten seconds, and twenty processes stay within a memory
   budget set once it is measured.
 

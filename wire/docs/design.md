@@ -83,7 +83,7 @@ says so.
 
 **Imports.** No part.
 
-**On the socket.** One object per line, at most 16 MiB. A daemon's socket is
+**On the socket.** One object per line, at most 16 MiB. A part's socket is
 `$XDG_RUNTIME_DIR/godel/<part>.sock`.
 
 ```
@@ -156,8 +156,8 @@ failure is a JSON-RPC error. Which calls a bridge offers is the bridge's.
 
 ## 4. Open assumptions
 
-- **A build is the whole binary,** so any upgrade means restarting every daemon,
-  even one whose calls did not change.
+- **A build is the whole binary,** so any upgrade means restarting the daemon,
+  even if no call changed.
 - **A stream's items are not numbered,** so a caller that loses its connection
   learns what it missed only from the part's own resume, where it has one.
 - **The command line's readable text is a default shape per value,** not designed
@@ -165,5 +165,7 @@ failure is a JSON-RPC error. Which calls a bridge offers is the bridge's.
 - **`wire_core_is_pure` checks a list of known I/O crates,** so it does not flag
   `getrandom`, which `jsonschema` pulls in to seed hash maps; nothing outside a
   map's order depends on the seed.
-- **Output, exit codes and tool error-marking are deferred** to `godel` and the
-  bridge, which do not yet use wire; no guard pins them yet.
+- **Readable output and tool error-marking have no guard;** the bridge does not
+  yet use wire. Exit codes are guarded by godel's `exit_codes_are_as_wire_says`
+  and `a_caller_of_another_build_makes_no_call`, all but `2`, which no test
+  reaches.

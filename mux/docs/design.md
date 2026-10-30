@@ -15,7 +15,7 @@ decides whether one exists: closing a tab, a frontend or the daemon leaves every
 process running.
 
 ```
-godel mux       mux-rpc-socket ── calls in ──▶ mux core
+godel daemon    mux-rpc-socket ── calls in ──▶ mux core
                       │ (the daemon's server, per-view lock and watchers)
                       └── views port ──▶ mux-views-hub ──▶ hub
 
@@ -187,7 +187,7 @@ one.
 | **The frontend keeps workspaces' contract** | Every call the frontend makes of workspaces passes the checks of workspaces' own `describe()`. | `a_typed_key_reaches_send`, `a_run_and_a_start_reach_workspaces` |
 | **A dropped stream recovers** | An attach that ends while its process runs, and a watch that ends, is made again, so panes show the current screen and the tree and view are current; what a stream dropped or made again had already sent never reaches the frontend; a daemon of another build makes the frontend give back the terminal and exit, saying why. | `ended_attach_is_made_again`, `ended_watch_is_made_again`, `an_old_streams_items_are_dropped`, `mismatch_exits_saying_why` |
 | **An exit shows, an end leaves** | An exited process keeps its pane, its last screen and its exit code, and a saved one a pane that says so, until a process starts or runs again at its path and the pane shows that one; an ended one leaves the tab. | `exit_keeps_the_pane`, `saved_shows_and_runs`, `restarted_path_is_attached_again`, `end_removes_the_pane` |
-| **A view is never named as a part** | `godel [view]` refuses a view named `hub`, `workspaces`, `mux` or `bridge`, so `godel <part>` is always the part. Serves the system's [Daemons](../../docs/design.md#daemons) rule. | `a_view_named_as_a_part_is_refused` |
+| **A view is never named as a part** | `godel [view]` refuses a view named `hub`, `workspaces`, `mux`, `bridge` or `daemon`, so `godel <part>` is always the part. Serves the system's [Daemon](../../docs/design.md#daemon) rule. | `a_view_named_as_a_part_is_refused`, godel test `a_part_is_never_a_view` |
 | **The terminal is given back** | On every exit, an error or a panic included, the frontend ends a synchronized update, leaves the alternate screen and bracketed paste, turns alternate scroll on, and shows the cursor; once it has exited, a panic is the panic hook's before it alone. | `terminal_is_restored_on_every_exit` |
 | **The frontend calls as the user** | The frontend refuses to start inside godel, where `GODEL_PATH` is set, so it calls as `/`. | `inside_godel_is_refused` |
 | **A restarted daemon gets the calls** | Once a stream the frontend holds to a daemon ends, its next call to that daemon goes on a new connection, so a daemon started again gets it, and it does not fail. | `a_call_after_a_restart_reaches_the_new_daemon` |
@@ -255,7 +255,7 @@ longer drawn is detached.
 
 | when | the frontend |
 |---|---|
-| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's or `name` is not a segment; else turns on raw mode, the alternate screen and bracketed paste, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
+| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's or `daemon`, or `name` is not a segment; else turns on raw mode, the alternate screen and bracketed paste, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
 | the view watch sends a view | adopts it, the only view it adopts; a shown tab no longer in it gives way to the next tab, the first after the last, or none when the view is empty |
 | the tree watch is `Live`, first or again | takes the tree it sent as the whole tree |
 | the prefix is pressed | shows the actions and their keys at the foot of the screen; the next key is the action, and any key it does not bind cancels |
@@ -275,7 +275,7 @@ longer drawn is detached.
 | the tree shows a process drawn as exited or saved running again | clears the mark and attaches again |
 | a process is ended, or the layout leaves out the process in focus | removes it from the tab, or leaves it undrawn; focus moves to the next drawn process |
 | an attach ends with no `Exited`, or a watch ends | makes it again, waiting twice as long after each failure, from 100 ms up to 5 s; meanwhile the pane keeps its last screen, marked as out of date, and the foot says the watch's part cannot be reached, and why when known, until the watch sends again; a fault that ends a stream answers its call, as below; a stream item not of its shape ends it as failed; what a stream dropped or made again had already sent is dropped; the next call to the stream's daemon connects again |
-| a daemon answers the build `Mismatch` | gives back the terminal and exits, saying a daemon of another build answered, so `godel` is run again once the daemons are restarted |
+| a daemon answers the build `Mismatch` | gives back the terminal and exits, saying a daemon of another build answered, so `godel` is run again once the daemon is restarted |
 | a call is refused or fails | `Unknown`: takes the process as ended. `NotRunning` or `NotReading` of a send or resize: drops the input and shows the refusal at the foot of the screen; an attach refused `NotRunning` draws the pane as saved. A failed attach or watch is a stream ended, as above. Any other refusal or failure: shows it at the foot of the screen |
 
 ## 4. Open assumptions
@@ -297,8 +297,8 @@ longer drawn is detached.
   stay drawn as exited until its next change.
 - **A terminal of 2 rows or fewer** draws its one pane row over the tab or foot
   line.
-- **The frontend's edges and `mux-views-hub` are not run against a real
-  workspaces or hub;** they are tested against stand-ins on `wire-rpc-socket`
+- **The frontend's edges are not run against a real workspaces in a test;** they
+  are tested, as `mux-views-hub`'s own tests are, against stand-ins on `wire-rpc-socket`
   serving each part's own `describe()`, so every call they make is checked
   against that part's contract, with scripted answers and no holder, terminal
   or store.
@@ -306,17 +306,13 @@ longer drawn is detached.
   guard and the panic hook each turn it off.
 - **The serials' `admit`, which drops an old stream's items, is checked, not its
   wiring in `run`:** that each stream's items carry its serial, tagged in the
-  one task that holds it, and that every input from the daemons passes `admit`.
+  one task that holds it, and that every input from the mux and workspaces passes `admit`.
 - **A tab this frontend opens and that is closed before the view watch shows
   it** is shown whenever a later view holds it, until the user opens another.
-- **One mux daemon runs at a time;** a second would hold views apart from the
-  first and overwrite them.
-- **While the hub is down, no view changes,** and a view not yet loaded cannot
+- **While a call to the hub fails, no view changes,** and a view not yet loaded cannot
   be served; frontends keep the view they last had.
 - **A process that clears `GODEL_PATH` and starts a frontend** gets one that
   calls as `/`, the user.
-- **No command runs the frontend yet;** `run` takes the view's name.
-  `godel [view]`, with `main` unless named, is deferred.
 - **`describe()` declares `name` as text** until wire gives `Segment` a schema;
   the server still answers a name that is not a segment `Malformed(BadParams)`.
 - **The frontend gives alternate scroll back on, whatever it was before.**

@@ -1,0 +1,270 @@
+//! The real binary, in a home and runtime directory of its own, on the
+//! user's real service manager.
+
+#![allow(clippy::unwrap_used)]
+
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const WAIT: Duration = Duration::from_secs(20);
+/// The one path a test runs a process at.
+const KEPT: &str = "/kept";
+
+/// A throwaway home; its `daemon` is stopped when it drops.
+struct Home {
+    dir: tempfile::TempDir,
+    daemon: Option<Child>,
+}
+
+impl Home {
+    fn new() -> Home {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::create_dir(dir.path().join("home")).unwrap();
+        // systemd-run and systemctl find the user's manager through these.
+        let real = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+        for name in ["bus", "systemd"] {
+            std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
+        }
+        Home { dir, daemon: None }
+    }
+
+    fn run_dir(&self) -> PathBuf {
+        self.dir.path().join("run")
+    }
+
+    fn command(&self) -> Command {
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_godel")))
+    }
+
+    /// A command of the binary at `program`, in this home.
+    fn command_of(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env("XDG_RUNTIME_DIR", self.run_dir())
+            .env("HOME", self.dir.path().join("home"))
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("GODEL_PATH")
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn godel(&self, words: &[&str]) -> Output {
+        self.command().args(words).output().unwrap()
+    }
+
+    /// Starts the daemon and waits until the last of its parts answers.
+    fn start(&mut self) {
+        let daemon = self.command().arg("daemon").spawn().unwrap();
+        self.daemon = Some(daemon);
+        let deadline = Instant::now() + WAIT;
+        while !self.godel(&["mux", "view", "main"]).status.success() {
+            assert!(Instant::now() < deadline, "the daemon never answered");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn stop(&mut self) {
+        if let Some(mut daemon) = self.daemon.take() {
+            daemon.kill().unwrap();
+            daemon.wait().unwrap();
+        }
+    }
+
+    /// The first thing `workspaces watch /` gives.
+    fn first_watched(&self) -> String {
+        let mut watch = self
+            .command()
+            .args(["workspaces", "watch", "/", "--json"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(watch.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        watch.kill().unwrap();
+        watch.wait().unwrap();
+        line
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        // A failed test must leave no holder in the user's real slice.
+        if self.daemon.is_some() {
+            let _ = self.command().args(["workspaces", "end", KEPT]).output();
+        }
+        self.stop();
+    }
+}
+
+fn code(output: &Output) -> Option<i32> {
+    output.status.code()
+}
+
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+#[test]
+fn every_part_gets_its_socket() {
+    let mut home = Home::new();
+    home.start();
+    for part in ["hub", "workspaces", "mux"] {
+        let socket = home.run_dir().join("godel").join(format!("{part}.sock"));
+        assert!(exists(&socket), "no socket for {part}");
+    }
+}
+
+#[test]
+fn a_second_daemon_leaves_the_first_alone() {
+    let mut home = Home::new();
+    home.start();
+    let second = home.godel(&["daemon"]);
+    assert!(!second.status.success());
+    assert_eq!(code(&home.godel(&["mux", "view", "main"])), Some(0));
+}
+
+#[test]
+fn a_process_and_its_view_outlive_the_daemon() {
+    let mut home = Home::new();
+    home.start();
+    let command = r#"{"argv":["sleep","300"],"env":[]}"#;
+    let started = home.godel(&["workspaces", "start", KEPT, command]);
+    assert_eq!(code(&started), Some(0), "{started:?}");
+    let opened = home.godel(&["mux", "open", "main", KEPT]);
+    assert_eq!(code(&opened), Some(0), "{opened:?}");
+
+    home.stop();
+    home.start();
+
+    let watched = home.first_watched();
+    assert!(watched.contains(KEPT), "{watched}");
+    assert!(watched.contains("Running"), "{watched}");
+    let view = home.godel(&["mux", "view", "main", "--json"]);
+    assert!(String::from_utf8_lossy(&view.stdout).contains(KEPT));
+    assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
+}
+
+#[test]
+fn a_process_whose_holder_died_comes_back_saved() {
+    let mut home = Home::new();
+    home.start();
+    let pid_file = home.dir.path().join("holder");
+    let script = format!("echo $PPID > {}; exec sleep 300", pid_file.display());
+    let command = serde_json::json!({"argv": ["sh", "-c", script], "env": []}).to_string();
+    let started = home.godel(&["workspaces", "start", KEPT, &command]);
+    assert_eq!(code(&started), Some(0), "{started:?}");
+    let deadline = Instant::now() + WAIT;
+    let holder = loop {
+        match std::fs::read_to_string(&pid_file) {
+            Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+            _ => assert!(Instant::now() < deadline, "the process never ran"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    home.stop();
+    let killed = Command::new("kill").args(["-9", &holder]).status().unwrap();
+    assert!(killed.success());
+    let gone = Instant::now() + WAIT;
+    while exists(Path::new(&format!("/proc/{holder}"))) {
+        assert!(Instant::now() < gone, "the holder never died");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    home.start();
+
+    let watched = home.first_watched();
+    assert!(watched.contains("Saved"), "{watched}");
+    assert_eq!(code(&home.godel(&["workspaces", "run", KEPT])), Some(0));
+    let watched = home.first_watched();
+    assert!(watched.contains("Running"), "{watched}");
+    assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
+}
+
+#[test]
+fn exit_codes_are_as_wire_says() {
+    let mut home = Home::new();
+    assert_eq!(code(&home.godel(&["mux", "view", "main"])), Some(3));
+    home.start();
+    assert_eq!(code(&home.godel(&["workspaces", "end", "/none"])), Some(1));
+    assert_eq!(code(&home.godel(&["hub", "nothing"])), Some(64));
+    let bad = home.godel(&["workspaces", "start", "/bad", r#"{"argv":[]}"#]);
+    assert_eq!(code(&bad), Some(64));
+    assert_eq!(code(&home.godel(&["--help"])), Some(0));
+    let caller = home
+        .command()
+        .env("GODEL_PATH", "not a path")
+        .args(["mux", "view", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&caller), Some(64));
+}
+
+#[test]
+fn a_reader_that_leaves_ends_a_call_cleanly() {
+    let home = Home::new();
+    let mut help = home
+        .command()
+        .arg("--help")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(help.stdout.take());
+    assert_eq!(help.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn a_command_calls_as_godel_path() {
+    let mut home = Home::new();
+    home.start();
+    let command = r#"{"argv":["sleep","300"],"env":[]}"#;
+    let started = home.godel(&["workspaces", "start", KEPT, command]);
+    assert_eq!(code(&started), Some(0), "{started:?}");
+    let outsider = home
+        .command()
+        .env("GODEL_PATH", "/other")
+        .args(["workspaces", "end", KEPT])
+        .output()
+        .unwrap();
+    assert_eq!(code(&outsider), Some(1), "{outsider:?}");
+    assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
+}
+
+#[test]
+fn a_caller_of_another_build_makes_no_call() {
+    let mut home = Home::new();
+    home.start();
+    let other = home.dir.path().join("godel");
+    std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
+    let answered = home
+        .command_of(&other)
+        .args(["mux", "view", "main"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&answered), Some(3), "{answered:?}");
+}
+
+#[test]
+fn only_the_user_reads_the_store() {
+    let mut home = Home::new();
+    home.start();
+    let dir = home.dir.path().join("home/.local/state/godel");
+    let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
+#[test]
+fn a_part_is_never_a_view() {
+    let home = Home::new();
+    let refused = home.godel(&["bridge"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("not a view"), "{stderr}");
+}

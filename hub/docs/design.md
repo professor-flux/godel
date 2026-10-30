@@ -11,8 +11,7 @@ these is part of its contract.
 
 The hub is a pure core with three ports: a datastore, live delivery and a
 clock (§4). Each is filled by an adapter, and a fourth adapter serves the
-core's calls on the socket (§5). Deferred: the runtime that wires them into a
-running hub (`godel hub`).
+core's calls on the socket (§5). `godel daemon` wires them into a running hub.
 
 ## 1. Contract
 

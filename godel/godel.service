@@ -1,0 +1,12 @@
+[Unit]
+Description=godel
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.cargo/bin/godel daemon
+Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target

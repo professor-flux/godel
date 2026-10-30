@@ -17,8 +17,8 @@ use super::model::{
     Wait,
 };
 
-/// The parts' names, which no view takes.
-const PARTS: [&str; 4] = ["hub", "workspaces", "mux", "bridge"];
+/// The parts' names and the daemon's word, which no view takes.
+const PARTS: [&str; 5] = ["hub", "workspaces", "mux", "bridge", "daemon"];
 /// The first wait before a lost stream is made again, in milliseconds.
 const FIRST_WAIT: u64 = 100;
 /// The longest wait.
@@ -86,7 +86,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         }
         Input::Mismatched => {
             fx.push(Effect::Exit(Some(
-                "a godel daemon of another build answered: restart the daemons, \
+                "a godel daemon of another build answered: restart the daemon, \
                  then run godel again"
                     .into(),
             )));

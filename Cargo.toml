@@ -8,6 +8,7 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
+anyhow = "1.0.104"
 base64 = "0.23.1"
 crossterm = "0.29.0"
 directories = "6.0.0"
@@ -27,6 +28,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false }
 tokio-util = { version = "0.7.20", features = ["codec"] }
 tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 vt100 = "0.18.1"
 hub = { path = "hub" }
 hub-clock-system = { path = "hub/adapters/clock-system" }
@@ -34,6 +36,9 @@ hub-datastore-sqlite = { path = "hub/adapters/datastore-sqlite" }
 hub-live-tokio = { path = "hub/adapters/live-tokio" }
 hub-rpc-socket = { path = "hub/adapters/rpc-socket" }
 mux = { path = "mux" }
+mux-frontend-tui = { path = "mux/adapters/frontend-tui" }
+mux-rpc-socket = { path = "mux/adapters/rpc-socket" }
+mux-views-hub = { path = "mux/adapters/views-hub" }
 wire = { path = "wire" }
 wire-rpc-socket = { path = "wire/adapters/rpc-socket" }
 workspaces = { path = "workspaces" }

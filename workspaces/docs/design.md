@@ -177,7 +177,7 @@ A call is checked in this order, and the first failure is its refusal:
 | `watch` | `OutOfReach` |
 
 **Shape.** Workspaces is a pure core and the adapters that fill its ports
-(system design, *Cores, ports and adapters*). The daemon, `godel workspaces`,
+(system design, *Cores, ports and adapters*). The daemon, in `godel daemon`,
 is the core's daemon with its adapters; a holder is `godel` run again as one
 process's holder, with the core's holder and its adapters. The runtime
 supplies the core its configuration: the folder root and the runtime
@@ -210,8 +210,8 @@ deadline is a constant of the core, handed to the port that waits. It reads
 no environment: it says which variables to remove and add, and the terminal
 adapter applies that to the environment the holder was started with. Work
 that runs beside the calls, such as following each holder, writing the kept
-tree and passing changes to watchers, is one future that the runtime runs
-beside the server, for the daemon and for each holder.
+tree and passing changes to watchers, is one future: the runtime runs a
+daemon's beside its server, and a holder's serves inside it.
 
 **Holding.** Each process that runs is held by a holder, which owns the
 process's terminal and a copy of its screen, and lives until the process is
@@ -280,15 +280,6 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   so a start whose holder dies at once fails after the 10 s the daemon waits
   for it to listen, not sooner. Default: wait; the failed start stops the
   scope.
-- **The tree is kept nowhere until the runtime's roles run.**
-  `workspaces-tree-hub` fills the `tree` port, but only `godel workspaces`
-  would hand it to a daemon, beside `godel hub`. Until then a daemon keeps
-  nothing past its own life: every restart of the daemon, so every upgrade,
-  forgets every saved process; a holder that died while the daemon was down
-  is dropped, not saved; and a restart of the machine loses the tree. The
-  keeping guards are the core's, with a fake `tree` port, and the adapter's,
-  with a stand-in hub; no test runs a daemon with the adapter. Deferred: the
-  runtime's roles.
 - **A hub that refuses a call of the tree is taken as unreachable.** The
   hub refuses one on a bug, such as a value it finds `Mismatch`, or once a
   process calling as the user has redeclared `/workspaces`, as the
@@ -307,16 +298,12 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
 - **A hub that lost the topic has it back only at the next change,** since
   the daemon looks at the topic only when it writes. A machine restart
   before then loses the tree. Default: it waits for the change.
-- **`workspaces-tree-hub` is not run against a real hub.** Its tests serve
-  a stand-in on `wire-rpc-socket` with `hub::describe`, so every call it
-  makes is checked against the hub's contract, but the stand-in's answers
-  (a topic never declared refused `Undeclared`, one declared with no entry
-  read as none, an unchanged declare keeping its version) are written to
-  match the hub's design, not checked against the hub.
-- **The daemon and holder roles exist only in `tests/support`** until the
-  runtime, `godel`, starts the roles: `support::role` and `support::open`
-  put the core and its adapters together as `godel workspaces` and a holder
-  will. Deferred: the runtime's roles.
+- **`workspaces-tree-hub`'s guards use a stand-in hub.** Each call they make
+  is checked against `hub::describe`, but the answers (a topic never declared
+  refused `Undeclared`, one declared with no entry read as none, an unchanged
+  declare keeping its version) are written to match the hub's design. Against
+  a real hub only a tree kept over a daemon restart is guarded, by `godel`'s
+  `a_process_whose_holder_died_comes_back_saved`.
 - **A daemon's start costs one `systemctl stop` per dead lock file,** and
   lock files are never removed, so it grows with the paths used since the
   machine last started. Default: every one is stopped, as a scope a dead
@@ -328,7 +315,8 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
 - **A panic in work beside the calls is a bug, not a contained failure.**
   Every such task of a role shares its one background future, so a panic
   in one stops that daemon's or holder's background. Default: none is
-  caught; the role's runtime decides what a stopped background does.
+  caught; a daemon whose background stops ends, and its service starts it again; a
+  holder's ends the holder, and its process is saved.
 - **A holder that does not answer when the daemon starts stays out of
   reach,** as one of another version, until it is ended, even if it answers
   later.
@@ -383,7 +371,7 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
 - **A holder the daemon cannot read leaves no command to save** but the
   one kept for its path. When one dies, of another version or one that
   stopped answering, with no command kept for its path, as while the tree
-  is unread or kept nowhere, or when it started while the hub was
+  is unread, or when it started while the hub was
   unreachable, its process is removed and `Ended` is sent; one the tree
   keeps comes back saved once the tree is read. Default: removed
   (`a_holder_of_another_version_with_nothing_kept_that_dies_is_ended`).
