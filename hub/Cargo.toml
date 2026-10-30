@@ -7,12 +7,15 @@ publish.workspace = true
 
 [dependencies]
 jsonschema.workspace = true
-rusqlite.workspace = true
+schemars.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+wire.workspace = true
 
 [dev-dependencies]
+hub-datastore-sqlite.workspace = true
+hub-live-tokio.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time"] }

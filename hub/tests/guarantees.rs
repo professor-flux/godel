@@ -9,17 +9,17 @@ use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use common::*;
-use hub::{Event, Kind, Path, Refused, Schema, Seq, Version};
+use hub::{End, Event, Kind, Path, Refused, Schema, Seq, Version};
 use proptest::prelude::*;
 use serde_json::json;
+use wire::Segment;
 
 fn v(n: u64) -> Version {
     Version(NonZeroU64::new(n).unwrap())
 }
 
-#[tokio::test]
-async fn schema_first() {
-    let (_dir, hub) = hub();
+async fn schema_first<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let c = p("/w/p");
     let mut live = hub.subscribe(&c, &p("/w"), None).unwrap();
     assert!(until_live(&mut live).await.is_empty());
@@ -110,26 +110,50 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
     prop::collection::vec(op, 1..40)
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
+mod nothing_is_edited {
+    use super::*;
 
-    #[test]
-    fn nothing_is_edited(ops in ops()) {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        let (_dir, hub) = hub();
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn memory(ops in ops()) {
+            super::nothing_is_edited::<Memory>(ops)?;
+        }
+
+        #[test]
+        fn sqlite(ops in ops()) {
+            super::nothing_is_edited::<hub_datastore_sqlite::Sqlite>(ops)?;
+        }
+    }
+}
+
+fn nothing_is_edited<S: Fresh>(ops: Vec<Op>) -> Result<(), TestCaseError> {
+    {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (_keep, hub) = fresh_hub::<S>();
         let c = p("/w/p");
         let topics = ["/w/p/s0", "/w/p/s1", "/w/p/k0", "/w/p/k1"].map(p);
         let kind = |i: usize| if i < 2 { Kind::State } else { Kind::Series };
         // Both shapes accept every number, so every publish is accepted; the
         // float in the second must read back exactly for a redeclare of it
         // to make no version.
-        let shapes = [json!({}), json!({ "type": "number", "default": 0.30000000000000004 })];
+        let shapes = [
+            json!({}),
+            json!({ "type": "number", "default": 0.30000000000000004 }),
+        ];
         let mut current = [(v(1), 0usize); 4];
 
         let mut schemas: HashMap<(Path, Version), Schema> = HashMap::new();
         let mut accepted: Vec<Vec<hub::Entry>> = vec![Vec::new(); 4];
         for (i, t) in topics.iter().enumerate() {
-            let schema = Schema { kind: kind(i), shape: shapes[0].clone() };
+            let schema = Schema {
+                kind: kind(i),
+                shape: shapes[0].clone(),
+            };
             let version = hub.declare(&c, t, schema.clone()).unwrap();
             schemas.insert((t.clone(), version), schema);
         }
@@ -146,11 +170,18 @@ proptest! {
                     accepted[i].push(entry);
                 }
                 Op::Redeclare(i, b) => {
-                    let schema = Schema { kind: kind(i), shape: shapes[usize::from(b)].clone() };
+                    let schema = Schema {
+                        kind: kind(i),
+                        shape: shapes[usize::from(b)].clone(),
+                    };
                     let version = hub.declare(&c, &topics[i], schema.clone()).unwrap();
                     let (was, shape) = current[i];
                     if shape == usize::from(b) {
-                        prop_assert_eq!(version, was, "a redeclare of the current shape made a version");
+                        prop_assert_eq!(
+                            version,
+                            was,
+                            "a redeclare of the current shape made a version"
+                        );
                     }
                     current[i] = (version, usize::from(b));
                     schemas.insert((topics[i].clone(), version), schema);
@@ -174,11 +205,11 @@ proptest! {
             prop_assert_eq!(&hub.schema(&c, t, *version).unwrap(), schema);
         }
     }
+    Ok(())
 }
 
-#[tokio::test]
-async fn access() {
-    let (_dir, hub) = hub();
+async fn access<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let root = Path::root();
     let c = p("/w/p");
     // Topics others own, for the reads.
@@ -249,9 +280,8 @@ async fn access() {
     assert_eq!(dump(&hub).await, before, "a refused call changed the store");
 }
 
-#[tokio::test]
-async fn every_value_fits_its_version() {
-    let (_dir, hub) = hub();
+async fn every_value_fits_its_version<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let c = p("/w/p");
     for (topic, kind) in [("/w/p/t", Kind::State), ("/w/p/s", Kind::Series)] {
         let t = p(topic);
@@ -291,9 +321,8 @@ async fn every_value_fits_its_version() {
     }
 }
 
-#[tokio::test]
-async fn kind_is_fixed() {
-    let (_dir, hub) = hub();
+async fn kind_is_fixed<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let c = p("/w/p");
     let t = p("/w/p/t");
     assert_eq!(hub.declare(&c, &t, state(int())).unwrap(), v(1));
@@ -311,9 +340,8 @@ async fn kind_is_fixed() {
     assert_eq!(refused(hub.range(&c, &t, ALL_TIME)), Refused::WrongKind);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn one_order() {
-    let (_dir, hub) = hub();
+async fn one_order<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let hub = std::sync::Arc::new(hub);
     let root = Path::root();
     let mut early = hub.subscribe(&root, &root, None).unwrap();
@@ -326,8 +354,8 @@ async fn one_order() {
             let hub = hub.clone();
             std::thread::spawn(move || {
                 let c = p(&format!("/w/p{w}"));
-                let t = c.child("t").unwrap();
-                let k = c.child("k").unwrap();
+                let t = c.child(Segment::new("t").unwrap());
+                let k = c.child(Segment::new("k").unwrap());
                 hub.declare(&c, &t, series(int())).unwrap();
                 hub.declare(&c, &k, state(int())).unwrap();
                 let mut seqs = Vec::new();
@@ -374,9 +402,8 @@ fn published_count(events: &[Event]) -> usize {
         .count()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn resume_has_no_gap() {
-    let (_dir, hub) = hub();
+async fn resume_has_no_gap<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let hub = std::sync::Arc::new(hub);
     let root = Path::root();
     let c = p("/w/p");
@@ -389,9 +416,13 @@ async fn resume_has_no_gap() {
         hub.publish(&c, if n % 2 == 0 { &k } else { &s }, json!(n))
             .unwrap();
     }
+    // A version no entry names and that is not the newest: a resume from
+    // before it still gets its Declared.
+    hub.declare(&c, &s, series(json!({ "minimum": 0 })))
+        .unwrap();
     hub.declare(&c, &s, series(json!({}))).unwrap();
     hub.publish(&c, &s, json!(10)).unwrap();
-    let seen = take(&mut live, 14).await;
+    let seen = take(&mut live, 15).await;
 
     // What is held: every Declared, every series entry, a state's latest.
     let held = dump(&hub).await;
@@ -434,7 +465,16 @@ async fn resume_has_no_gap() {
         held.push(event);
     }
     let last = hub.publish(&c, &s, json!(0)).unwrap().seq;
-    hub.subscribe(&root, &root, Some(last)).unwrap();
+    // Resuming from the head sends no entry, only the topics' current
+    // `Declared` (design §1), then `Live(head)`; where nothing is declared,
+    // exactly `[Live(head)]` comes before any live event.
+    let mut at_head = hub.subscribe(&root, &root, Some(last)).unwrap();
+    let (repeated, at) = until_live_at(&mut at_head).await;
+    assert_eq!(at, last);
+    assert!(repeated.iter().all(|e| matches!(e, Event::Declared { .. })));
+    let mut bare = hub.subscribe(&c, &p("/w/p/none"), Some(last)).unwrap();
+    assert_eq!(take(&mut bare, 1).await, vec![Event::Live(last)]);
+    assert!(quiet(&mut bare).await);
     assert_eq!(
         refused(hub.subscribe(&root, &root, Some(Seq(last.0 + 1)))),
         Refused::Ahead
@@ -481,9 +521,8 @@ async fn resume_has_no_gap() {
     assert_eq!(values, (0..N).collect::<Vec<_>>());
 }
 
-#[tokio::test]
-async fn publish_never_waits_on_a_slow_subscriber() {
-    let (_dir, hub) = hub();
+async fn publish_never_waits_on_a_slow_subscriber<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
     let root = Path::root();
     let c = p("/w/p");
     let t = p("/w/p/t");
@@ -519,14 +558,17 @@ async fn publish_never_waits_on_a_slow_subscriber() {
     let mut values = Vec::new();
     loop {
         match tokio::time::timeout(WAIT, slow.next()).await {
-            Ok(Some(Event::Live(at))) => last = Some(at),
-            Ok(Some(event)) => {
+            Ok(Ok(Event::Live(at))) => last = Some(at),
+            Ok(Ok(event)) => {
                 last = event.seq();
                 if let Event::Published { entry, .. } = event {
                     values.push(entry.value.as_i64().unwrap());
                 }
             }
-            Ok(None) => break,
+            Ok(Err(end)) => {
+                assert_eq!(end, End::Behind);
+                break;
+            }
             Err(_) => panic!("the slow stream neither ended nor kept up"),
         }
     }
@@ -549,4 +591,129 @@ async fn publish_never_waits_on_a_slow_subscriber() {
         take(&mut fresh, 1).await,
         vec![Event::Published { topic: t, entry }]
     );
+}
+
+both!(schema_first);
+
+both!(access);
+
+both!(every_value_fits_its_version);
+
+both!(kind_is_fixed);
+
+both!(one_order, flavor = "multi_thread", worker_threads = 4);
+
+both!(
+    resume_has_no_gap,
+    flavor = "multi_thread",
+    worker_threads = 4
+);
+
+both!(publish_never_waits_on_a_slow_subscriber);
+
+/// A store or clock that fails, or a store that panics, in the middle of a
+/// call: the call answers `Failed` (a panic reaches the caller), nothing is
+/// saved or sent, and the next call works. Only `Memory` can be told to fail,
+/// so this runs on it alone.
+mod a_failed_port_changes_nothing {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    use super::*;
+    use hub::{Error, Hub};
+    use hub_live_tokio::Broadcast;
+
+    type MemoryHub = Hub<Memory, Broadcast, SetClock>;
+
+    /// A hub with the series `/a/t` declared and a subscriber on `/` that has
+    /// seen everything so far; also the hub's head.
+    async fn rig(
+        memory: Memory,
+        clock: SetClock,
+    ) -> (MemoryHub, hub::Subscription<hub_live_tokio::Receiver>, Seq) {
+        let hub = Hub::new(memory, Broadcast::new(), clock);
+        hub.declare(&Path::root(), &p("/a/t"), series(int()))
+            .unwrap();
+        let mut sub = hub.subscribe(&Path::root(), &Path::root(), None).unwrap();
+        let (_, head) = until_live_at(&mut sub).await;
+        (hub, sub, head)
+    }
+
+    /// Nothing changed since `head`: the same head, no entries, a quiet
+    /// subscriber; then the next publish works and lands above `head`.
+    async fn nothing_changed_then_works(
+        hub: &MemoryHub,
+        sub: &mut hub::Subscription<hub_live_tokio::Receiver>,
+        head: Seq,
+    ) {
+        let root = Path::root();
+        let t = p("/a/t");
+        let mut probe = hub.subscribe(&root, &root, None).unwrap();
+        assert_eq!(until_live_at(&mut probe).await.1, head, "the head moved");
+        assert_eq!(hub.latest(&root, &t).unwrap(), None);
+        assert!(hub.range(&root, &t, ALL_TIME).unwrap().is_empty());
+        assert!(quiet(sub).await, "a subscriber heard a failed call");
+        let entry = hub.publish(&root, &t, json!(1)).unwrap();
+        assert!(entry.seq > head);
+        assert_eq!(
+            take(sub, 1).await,
+            vec![Event::Published { topic: t, entry }]
+        );
+    }
+
+    fn failed<T: std::fmt::Debug>(r: Result<T, Error>) {
+        assert!(matches!(r, Err(Error::Failed(_))), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn memory_store_fails_every_call() {
+        let memory = Memory::new();
+        let switch = memory.switch();
+        let (hub, mut sub, head) = rig(memory, SetClock::at(0)).await;
+        switch.fail_after(0);
+        failed(hub.publish(&Path::root(), &p("/a/t"), json!(1)));
+        failed(hub.declare(&Path::root(), &p("/a/u"), series(int())));
+        switch.restore();
+        nothing_changed_then_works(&hub, &mut sub, head).await;
+    }
+
+    /// `publish` reads the topic and the head, then saves: the third call.
+    #[tokio::test]
+    async fn memory_store_fails_the_save() {
+        let memory = Memory::new();
+        let switch = memory.switch();
+        let (hub, mut sub, head) = rig(memory, SetClock::at(0)).await;
+        switch.fail_after(2);
+        failed(hub.publish(&Path::root(), &p("/a/t"), json!(1)));
+        switch.fail_after(2);
+        failed(hub.declare(&Path::root(), &p("/a/u"), series(int())));
+        switch.restore();
+        assert_eq!(
+            refused(hub.latest(&Path::root(), &p("/a/u"))),
+            Refused::Undeclared
+        );
+        nothing_changed_then_works(&hub, &mut sub, head).await;
+    }
+
+    #[tokio::test]
+    async fn clock_fails() {
+        let clock = SetClock::at(0);
+        let (hub, mut sub, head) = rig(Memory::new(), clock.clone()).await;
+        clock.break_down();
+        failed(hub.publish(&Path::root(), &p("/a/t"), json!(1)));
+        clock.mend();
+        nothing_changed_then_works(&hub, &mut sub, head).await;
+    }
+
+    #[tokio::test]
+    async fn memory_store_panics() {
+        let memory = Memory::new();
+        let switch = memory.switch();
+        let (hub, mut sub, head) = rig(memory, SetClock::at(0)).await;
+        switch.panic_once();
+        let attempt = catch_unwind(AssertUnwindSafe(|| {
+            hub.publish(&Path::root(), &p("/a/t"), json!(1))
+        }));
+        assert!(attempt.is_err(), "the store did not panic");
+        nothing_changed_then_works(&hub, &mut sub, head).await;
+    }
 }

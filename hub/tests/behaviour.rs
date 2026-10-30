@@ -7,7 +7,9 @@ mod common;
 use std::num::NonZeroU64;
 
 use common::*;
-use hub::{Event, Hub, Path, Refused, Seq, Span, Version};
+use hub::{End, Event, Hub, Path, Refused, Seq, Span, Time, Version};
+use hub_datastore_sqlite::Sqlite;
+use hub_live_tokio::{BOUND, Broadcast};
 use serde_json::json;
 
 fn v(n: u64) -> Version {
@@ -16,7 +18,7 @@ fn v(n: u64) -> Version {
 
 #[tokio::test]
 async fn declare_makes_versions_and_sends_only_new_ones() {
-    let (_dir, hub) = hub();
+    let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
     let t = p("/w/p/t");
     let mut sub = hub.subscribe(&c, &p("/w"), None).unwrap();
@@ -55,7 +57,7 @@ async fn declare_makes_versions_and_sends_only_new_ones() {
 
 #[test]
 fn bad_shapes_are_refused() {
-    let (_dir, hub) = hub();
+    let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
     for shape in [
         json!(3),
@@ -73,7 +75,7 @@ fn bad_shapes_are_refused() {
 
 #[test]
 fn refusals_come_in_the_order_of_the_checks() {
-    let (_dir, hub) = hub();
+    let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
     let (k, s, none) = (p("/w/p/k"), p("/w/p/s"), p("/w/p/none"));
     hub.declare(&c, &k, state(int())).unwrap();
@@ -101,7 +103,9 @@ fn refusals_come_in_the_order_of_the_checks() {
 
 #[test]
 fn publish_stamps_and_keeps_by_kind() {
-    let (_dir, hub) = hub();
+    let (_dir, store) = sqlite();
+    let clock = SetClock::at(-3);
+    let hub = Hub::new(store, Broadcast::new(), clock.clone());
     let c = p("/w/p");
     let (k, s) = (p("/w/p/k"), p("/w/p/s"));
     hub.declare(&c, &k, state(int())).unwrap();
@@ -113,7 +117,9 @@ fn publish_stamps_and_keeps_by_kind() {
     for n in 0..5 {
         let a = hub.publish(&c, &k, json!(n)).unwrap();
         let b = hub.publish(&c, &s, json!(n)).unwrap();
+        clock.advance(10);
         assert!(a.seq < b.seq);
+        assert_eq!(b.time, Time(-3 + 10 * n));
         assert_eq!((a.value, a.version), (json!(n), v(1)));
         assert_eq!(hub.latest(&c, &k).unwrap().unwrap().value, json!(n));
         entries.push(b);
@@ -136,7 +142,7 @@ fn publish_stamps_and_keeps_by_kind() {
 
 #[tokio::test]
 async fn a_fresh_view_holds_current_topics_and_state_entries() {
-    let (_dir, hub) = hub();
+    let (_dir, hub) = sqlite_hub();
     let c = p("/a/b");
     let (k, s) = (p("/a/b/k"), p("/a/b/s"));
     hub.declare(&c, &k, state(int())).unwrap();
@@ -188,15 +194,74 @@ async fn a_reopened_store_keeps_everything() {
     let c = p("/w/p");
     let t = p("/w/p/t");
     let (held, last) = {
-        let hub = Hub::open(&file).unwrap();
+        let hub = Hub::new(
+            Sqlite::open(&file).unwrap(),
+            Broadcast::new(),
+            SetClock::at(0),
+        );
         hub.declare(&c, &t, series(int())).unwrap();
         let last = hub.publish(&c, &t, json!(1)).unwrap();
         (dump(&hub).await, last)
     };
-    let hub = Hub::open(&file).unwrap();
+    let hub = Hub::new(
+        Sqlite::open(&file).unwrap(),
+        Broadcast::new(),
+        SetClock::at(0),
+    );
     assert_eq!(dump(&hub).await, held);
     assert_eq!(hub.declare(&c, &t, series(int())).unwrap(), v(1));
     assert!(hub.publish(&c, &t, json!(2)).unwrap().seq > last.seq);
     hub.subscribe(&Path::root(), &Path::root(), Some(last.seq))
         .unwrap();
+}
+
+#[tokio::test]
+async fn a_stream_behind_stays_ended() {
+    let (_dir, hub) = sqlite_hub();
+    let c = p("/w/p");
+    let t = p("/w/p/t");
+    hub.declare(&c, &t, series(int())).unwrap();
+    let mut sub = hub.subscribe(&c, &t, None).unwrap();
+    until_live(&mut sub).await;
+    for n in 0..=BOUND {
+        hub.publish(&c, &t, json!(n)).unwrap();
+    }
+    assert_eq!(sub.next().await, Err(End::Behind));
+    // The listener still holds the newest events; the stream gives none of
+    // them, only the same end again.
+    assert_eq!(sub.next().await, Err(End::Behind));
+}
+
+#[tokio::test]
+async fn a_closed_listener_ends_the_stream_closed() {
+    let (_dir, store) = sqlite();
+    let hub = Hub::new(store, Closed, SetClock::at(0));
+    let c = p("/w/p");
+    let t = p("/w/p/t");
+    hub.declare(&c, &t, state(int())).unwrap();
+    hub.publish(&c, &t, json!(1)).unwrap();
+    let mut sub = hub.subscribe(&c, &t, None).unwrap();
+    // What is held, and Live, still come first.
+    assert_eq!(until_live(&mut sub).await.len(), 2);
+    assert_eq!(sub.next().await, Err(End::Closed));
+    assert_eq!(sub.next().await, Err(End::Closed));
+}
+
+#[test]
+fn a_failing_clock_does_not_hide_a_refusal() {
+    let (_dir, store) = sqlite();
+    let hub = Hub::new(store, Broadcast::new(), SetClock::failing());
+    let c = p("/w/p");
+    let t = p("/w/p/t");
+    assert_eq!(
+        refused(hub.publish(&c, &p("/w/p/none"), json!(1))),
+        Refused::Undeclared
+    );
+    hub.declare(&c, &t, series(int())).unwrap();
+    assert_eq!(refused(hub.publish(&c, &t, json!("a"))), Refused::Mismatch);
+    assert!(matches!(
+        hub.publish(&c, &t, json!(1)),
+        Err(hub::Error::Failed(_))
+    ));
+    assert_eq!(hub.latest(&c, &t).unwrap(), None);
 }

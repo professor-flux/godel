@@ -3,16 +3,22 @@
 //! Processes declare topics, publish typed values to them, and read or
 //! subscribe to what others published. The contract is `hub/docs/design.md`.
 
+mod calls;
 mod hub;
-mod path;
+mod ports;
 mod shape;
-mod store;
+mod view;
 
 use std::num::NonZeroU64;
 
+pub use calls::{Answered, describe};
 pub use hub::{Hub, Subscription};
-pub use path::{BadPath, Path};
+pub use ports::{Change, Clock, Current, Datastore, Failure, Heard, Held, Listener, Live};
 pub use serde_json::Value;
+pub use wire::Path;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// The path a call is made as; the user is `/`.
 pub type Caller = Path;
@@ -21,7 +27,7 @@ pub type Caller = Path;
 pub type Topic = Path;
 
 /// What a topic keeps: one current value, or every value in time order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum Kind {
     /// Keeps its latest entry.
     State,
@@ -30,19 +36,29 @@ pub enum Kind {
 }
 
 /// One declared shape of a topic, numbered from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
 pub struct Version(pub NonZeroU64);
 
-/// The number the hub gives each event; it only rises and may skip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// The number the hub gives each `Declared` and `Published`; it only rises,
+/// may skip, and no two events share one.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
 pub struct Seq(pub u64);
 
 /// An instant, as nanoseconds since the Unix epoch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
 pub struct Time(pub i64);
 
 /// A topic's kind and the JSON Schema its values must satisfy.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Schema {
     /// What the topic keeps.
     pub kind: Kind,
@@ -51,7 +67,7 @@ pub struct Schema {
 }
 
 /// A value the hub accepted.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Entry {
     /// The event number the hub gave it.
     pub seq: Seq,
@@ -64,7 +80,7 @@ pub struct Entry {
 }
 
 /// The times from `from`, included, to `to`, excluded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Span {
     /// The first time in the span.
     pub from: Time,
@@ -73,7 +89,7 @@ pub struct Span {
 }
 
 /// What a subscription sends.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub enum Event {
     /// A version of a topic was declared.
     Declared {
@@ -117,29 +133,38 @@ impl Event {
     }
 }
 
+/// Why a subscription's stream ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum End {
+    /// The subscriber fell too far behind the live events.
+    Behind,
+    /// The hub could not go on sending.
+    Closed,
+}
+
 /// Why the hub refused a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
     /// The access rule does not let the caller touch the topic or path.
-    #[error("out of reach")]
+    #[error("the access rule does not let the caller touch the topic or path")]
     OutOfReach,
     /// A call on a topic, or a version of it, never declared.
-    #[error("undeclared")]
+    #[error("a call on a topic, or a version of it, never declared")]
     Undeclared,
     /// A declare that changes the topic's kind.
-    #[error("kind is fixed")]
+    #[error("a declare that changes the topic's kind")]
     KindFixed,
     /// A range on a state topic.
-    #[error("wrong kind")]
+    #[error("a range on a state topic")]
     WrongKind,
     /// A declare whose shape is not a valid JSON Schema.
-    #[error("bad shape")]
+    #[error("a declare whose shape is not a valid JSON Schema")]
     BadShape,
     /// A value that does not satisfy the current version's shape.
-    #[error("mismatch")]
+    #[error("a value that does not satisfy the current version's shape")]
     Mismatch,
     /// A subscribe from a `Seq` the hub has not reached.
-    #[error("ahead")]
+    #[error("a subscribe from a `Seq` the hub has not reached")]
     Ahead,
 }
 
@@ -156,4 +181,30 @@ pub enum Error {
 
 fn failed(why: impl std::fmt::Display) -> Error {
     Error::Failed(why.to_string())
+}
+
+impl From<Error> for wire::Fault {
+    fn from(error: Error) -> wire::Fault {
+        match error {
+            Error::Refused(refused) => {
+                wire::Fault::refused(format!("{refused:?}"), refused.to_string())
+            }
+            Error::Failed(why) => wire::Fault::Failed(why),
+        }
+    }
+}
+
+impl End {
+    /// The fault that ends a stream for this reason.
+    pub fn fault(self) -> wire::Fault {
+        match self {
+            End::Behind => wire::Fault::refused(
+                "Behind",
+                "the subscriber fell behind; it resumes from the last `Seq` it saw",
+            ),
+            End::Closed => wire::Fault::Failed(
+                "the hub could not go on sending; the subscriber resumes as for `Behind`".into(),
+            ),
+        }
+    }
 }

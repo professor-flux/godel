@@ -125,7 +125,7 @@ segment, and each part writes its own as the user.
 ### Daemons
 
 ```
-godel hub           hub core + its store + its server
+godel hub           hub core + its adapters + its server
 godel workspaces    workspaces core + its terminals, scopes + its server
   └─ holder         one per process, each in a scope of its own
 godel mux           mux core + its server; its views saved in the hub
@@ -271,7 +271,7 @@ command ──▶ godel ──▶ hub                           publish, subscri
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
 | 4 | one process corrupting another's data or ending another's process | hub and workspaces tests `access` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one` |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire only, the foundation every core names); planned: per part, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub); planned: for the other parts, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.
@@ -288,9 +288,10 @@ The rules that span parts, each guarded in the part that keeps it:
 
 ## Open assumptions
 
-- **No core is yet split from its adapters, and no daemon speaks the call
-  format.** The hub and workspaces are coded as libraries that do their own I/O;
-  every other part is defined in its design before code.
+- **Only the hub's core is split from its adapters;** hub-rpc-socket can serve
+  it, but no daemon runs any part yet (deferred: `godel hub`). Workspaces is
+  coded as a library that does its own I/O; every other part is defined in its
+  design before code.
 - **A process's screen survives re-attaching**, so a newly opened frontend sees
   its current state. Workspaces guards its share (`late_attach_sees_current_screen`);
   the frontend's is not yet verified.

@@ -383,13 +383,59 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "hub"
 version = "0.0.0"
 dependencies = [
+ "hub-datastore-sqlite",
+ "hub-live-tokio",
  "jsonschema",
  "proptest",
- "rusqlite",
+ "schemars",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "wire",
+]
+
+[[package]]
+name = "hub-clock-system"
+version = "0.0.0"
+dependencies = [
+ "hub",
+]
+
+[[package]]
+name = "hub-datastore-sqlite"
+version = "0.0.0"
+dependencies = [
+ "directories",
+ "hub",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "hub-live-tokio"
+version = "0.0.0"
+dependencies = [
+ "hub",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "hub-rpc-socket"
+version = "0.0.0"
+dependencies = [
+ "hub",
+ "hub-clock-system",
+ "hub-datastore-sqlite",
+ "hub-live-tokio",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wire",
+ "wire-rpc-socket",
 ]
 
 [[package]]

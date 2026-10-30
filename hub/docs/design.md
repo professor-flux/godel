@@ -9,6 +9,11 @@ It does not know what publishes to it, interpret a value beyond its shape,
 carry requests between processes, or compute anything across topics. None of
 these is part of its contract.
 
+The hub is a pure core with three ports: a datastore, live delivery and a
+clock (§4). Each is filled by an adapter, and a fourth adapter serves the
+core's calls on the socket (§5). Deferred: the runtime that wires them into a
+running hub (`godel hub`).
+
 ## 1. Contract
 
 ```
@@ -18,36 +23,41 @@ Hub {
   schema    : Caller × Topic × Version       → Schema  | Refused | Failed
   latest    : Caller × Topic                 → Entry?  | Refused | Failed
   range     : Caller × Topic × Span          → [Entry] | Refused | Failed
-  subscribe : Caller × Path × Seq?           → Stream Event | Refused | Failed
+  subscribe : Caller × Path × Seq?           → Stream Event End | Refused | Failed
 }
 
 Caller  = Path
 Topic   = Path
 Kind    = State | Series
 Version = ℕ
+Seq     = ℕ
+Time    = ℤ
 Schema  { kind : Kind, shape : Shape }
 Entry   { seq : Seq, time : Time, version : Version, value : Value }
 Span    { from : Time, to : Time }
 Event   = Declared(Seq, Topic, Version, Schema)
         | Published(Topic, Entry)
         | Live(Seq)
+End     = Behind | Closed
 Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
         | Mismatch | Ahead
 ```
 
 | term | definition |
 |---|---|
-| `Path`, `parent(p)` | as the [system design](../../docs/design.md#workspaces) defines them; the hub reads nothing else into a path |
+| `Path`, `parent(p)` | wire's `Path` ([wire](../../wire/docs/design.md)), as the [system design](../../docs/design.md#workspaces) defines it; the hub reads nothing else into a path |
 | `Caller` | the path the call is made as; the user is `/` |
 | `Shape` | a JSON Schema the value must satisfy |
 | `Value` | a JSON value |
 | `Version` | one declared shape of a topic, numbered from 1 |
-| `Seq` | the number the hub gives each event; it only rises, may skip, and no two events share one |
-| `Time` | an instant on the hub's clock; an entry's `time` is when the hub accepted it |
+| `Seq` | the number the hub gives each `Declared` and `Published`; it only rises, may skip, and no two events share one |
+| `Time` | an instant on the hub's clock, in nanoseconds since the Unix epoch; an entry's `time` is when the hub accepted it |
 | `Span` | the times from `from`, included, to `to`, excluded |
-| `Stream T` | `T`s in order, until the hub or the caller ends it |
+| `Stream T E` | `T`s in order, until the caller ends it, or the hub ends it with an `E` |
 | `Entry?` | an entry, or none |
 | `Live(s)` | the stream has sent everything held up to `s`, the hub's last `Seq` when the subscription began; what follows happens as it happens |
+| `Behind` | the subscriber fell behind; it resumes from the last `Seq` it saw |
+| `Closed` | the hub could not go on sending; the subscriber resumes as for `Behind` |
 | `OutOfReach` | the access rule does not let the caller touch the topic or path |
 | `Undeclared` | a call on a topic, or a version of it, never declared |
 | `KindFixed` | a declare that changes the topic's kind |
@@ -74,13 +84,30 @@ Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
   later appears when it is.
 - **A topic's `Declared` always comes before any entry under that version.**
 - **Publish never waits on a subscriber.** A subscriber that falls behind has
-  its stream ended, and resumes from the last `Seq` it saw, `Live`'s
-  included.
+  its stream ended with `Behind`, and resumes from the last `Seq` it saw,
+  `Live`'s included.
+
+**On the wire** ([wire](../../wire/docs/design.md)). The core's `describe()`
+is the hub's `Describe`: it offers the six calls by these names, with params
+named `topic`, `schema`, `value`, `version`, `span`, `path` and, for
+`subscribe`'s `Seq`, `after`, the only optional one. `subscribe` is a stream
+whose items are `Event`s. `Hub::call` makes one call by its name and params,
+and answers a value, a stream, or a `Fault`.
+
+| hub | wire |
+|---|---|
+| `Refused` | `Refused`, named as above, its text the refusal's definition |
+| `Failed` | `Failed` |
+| `End` `Behind` | `end` with `Refused("Behind", …)`, its text `Behind`'s definition |
+| `End` `Closed` | `end` with `Failed`, its text `Closed`'s definition |
 
 ## 2. Guarantees
 
 Each is the hub's share of a system invariant, or its own. Every guard is a
-test in `hub/tests/guarantees.rs` named here.
+test in `hub/tests/` named here; those in `guarantees.rs` run once with a
+store held in memory and once with `hub-datastore-sqlite`, except
+`a_failed_port_changes_nothing`, which runs with the memory store alone, the
+only one a test can tell to fail.
 
 | guarantee | statement | guard |
 |---|---|---|
@@ -91,15 +118,20 @@ test in `hub/tests/guarantees.rs` named here.
 | **Kind is fixed** | A topic's kind never changes. | `kind_is_fixed` |
 | **One order** | `Seq` only rises and no two events share one; every stream delivers in `Seq` order. | `one_order` |
 | **Resume has no gap** | A subscription after `s` gets every held event after `s`, then `Live`. | `resume_has_no_gap` |
-| **Publish never waits** | A subscriber that does not read never delays a publish; its stream ends instead. | `publish_never_waits_on_a_slow_subscriber` |
+| **Publish never waits** | A subscriber that does not read never delays a publish; its stream ends with `Behind` instead. | `publish_never_waits_on_a_slow_subscriber` |
+| **A failure changes nothing** | A call whose store or clock fails answers `Failed`, saves nothing and sends nothing. A port that panics before it saves unwinds into its caller and leaves the store as it was. Either way the next call works. | `a_failed_port_changes_nothing` |
+| **Faults keep the contract's names** | Each refusal, `Failed` and each `End` reach the wire as §1 maps them, by name and text. | `faults_map_as_the_contract_says`, in `hub/tests/faults.rs` |
+| **The core is pure** | The core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module. Serves invariant 6. | `hub_core_is_pure`, in `hub/tests/purity.rs` |
 
 ## 3. Behaviour
 
-**Imports.** No other part.
+**Imports.** No other part; from wire, `Path`, `Fault`, its `Kind`, `decode`
+and the description types.
 
 **Access.** A caller `c` has the workspace `w = parent(c)`, and paths compare
-as the [system design](../../docs/design.md#workspaces) says. No topic is
-`/`, since a write reaches only below its caller.
+as the [system design](../../docs/design.md#workspaces) says. A write reaches
+only below its caller, so no topic is `/` and only the user writes a topic of
+one segment.
 
 ```
 reads  : schema, latest, range, subscribe   reach a path at or below w
@@ -116,6 +148,11 @@ A call is checked in this order, and the first failure is its refusal:
 | `range` | `OutOfReach`, `Undeclared`, `WrongKind` |
 | `subscribe` | `OutOfReach`, `Ahead` |
 
+Only `OutOfReach` is checked before the store is read; a store that fails
+answers `Failed` in place of any later refusal. The clock is read only after
+every check passes, so it never hides a refusal
+(`a_failing_clock_does_not_hide_a_refusal`).
+
 | when | the hub |
 |---|---|
 | `declare` of a new topic | makes version 1; sends `Declared` |
@@ -124,21 +161,95 @@ A call is checked in this order, and the first failure is its refusal:
 | `publish` | stamps `seq`, `time` and the current version; a state replaces its entry, a series appends; sends `Published` |
 | `latest` | returns a state's entry or a series' last; none if nothing is published yet |
 | `range` | returns a series' entries whose `time` is in the span, in `Seq` order |
-| an event is accepted | stores it first; only a stored event reaches a subscriber |
-| `subscribe` | registers for live events before reading what is held, and drops live events at or below the `Seq` its `Live` carries, so nothing falls between the two |
-| a subscriber leaves more live events unsent than a fixed bound, counted over all topics, not only its path; the number is in the code | ends its stream |
+| an event is accepted | asks the store and the clock all it needs, then saves, then sends; only a saved event reaches a subscriber, and nothing after the save can fail |
+| `subscribe` | listens for live events before reading what is held, and drops live events at or below the `Seq` its `Live` carries, and those outside its path, so nothing falls between the two |
+| the live port reports a listener `Behind` or `Closed` | ends its stream with that `End` |
 
-## 4. Open assumptions
+Every call runs under one lock the core holds, so saving and sending an event,
+and listening and reading what is held, are each one step that no other call
+comes between. The lock is the core's, not the runtime's, so one order is the
+hub's own rule. A call that panics poisons no later call; the core takes the
+lock back (`a_failed_port_changes_nothing`).
+
+## 4. Ports
+
+The core decides; a port only fetches a fact or carries out an order. A
+datastore or clock call may fail, and the core answers `Failed` for it; a
+`Live` call never fails.
+
+```
+Datastore {
+  head    : → Seq
+  current : Topic → Current?
+  version : Topic × Version → Schema?
+  latest  : Topic → Entry?
+  range   : Topic × Span → [Entry]
+  held    : Path × Seq? → Held
+  save    : Change → ()
+}
+Current  { seq : Seq, version : Version, schema : Schema }
+Held     { versions : [(Topic, Current)], entries : [(Topic, Entry)] }
+Change   = Declare(Topic, Current) | Append(Topic, Entry) | Replace(Topic, Entry)
+
+Live     { send : Event → (), listen : → Listener }
+Listener { next : → Event | End }
+
+Clock    { now : → Time }
+```
+
+| term | definition |
+|---|---|
+| `head` | the last `Seq` saved, `0` before any |
+| `current` | the topic's newest version, with the `Seq` of its `Declared` |
+| `range` | the entries in the span, in `Seq` order |
+| `held` | every version of every topic at or below the path, and, with a `Seq`, every entry after it, or with none, each state topic's entry; the core picks from it what a subscription sends |
+| `save` | makes the whole change or none of it; `Replace` is the core's order for a state, `Append` for a series |
+| `send` | gives the event to every listener without waiting on any; with none, it does nothing |
+| `listen` | a listener that hears every event sent after it was made |
+| `next` | the next event, or `Behind` once the listener left more unheard than the live adapter's bound (§5), or `Closed` |
+
+## 5. Adapters
+
+| crate | fills | with |
+|---|---|---|
+| `hub-datastore-sqlite` | `Datastore` | one SQLite file, whose triggers refuse to change or delete a version, change an entry, or delete a series' entry, so nothing is edited even by a hand that opens it ([CREATE TRIGGER, `RAISE`](https://www.sqlite.org/lang_createtrigger.html)) |
+| `hub-live-tokio` | `Live` | a tokio broadcast channel of `hub_live_tokio::BOUND` = 1024 events, counted over all topics; a listener the channel has overwritten hears `Behind` ([`RecvError::Lagged`](https://docs.rs/tokio/1.54.1/tokio/sync/broadcast/error/enum.RecvError.html#variant.Lagged)) |
+| `hub-clock-system` | `Clock` | the system's wall clock |
+| `hub-rpc-socket` | the core's calls, driving it | `wire-rpc-socket`'s server, from the core's `Describe`: it reads each call's params, runs the core, and turns its answers, refusals and stream ends into wire's as §1 says; a call that panics answers `Failed` |
+
+| guarantee | statement | guard |
+|---|---|---|
+| **Saved survives** | Everything saved is read back the same after the file is closed and opened again, and `head` keeps rising across it. | `hub-datastore-sqlite`: `saved_survives_reopen` |
+| **The file refuses edits** | A change or delete of a version, a change of any entry, or a delete of a series' entry, made on the file directly, is refused. | `hub-datastore-sqlite`: `the_file_refuses_edits` |
+| **A save is whole** | A save that fails leaves the file as it was. | `hub-datastore-sqlite`: `a_failed_save_changes_nothing` |
+| **A listener hears what follows** | A listener hears what is sent after it was made, and nothing sent before. | `hub-live-tokio`: `a_listener_hears_what_is_sent_after_it` |
+| **Past the bound is `Behind`** | A listener that leaves `BOUND` events unheard still hears the first; one that leaves more hears `Behind`. | `hub-live-tokio`: `a_listener_past_the_bound_is_behind` |
+| **A dropped live is `Closed`** | A listener of a dropped `Broadcast` hears `Closed`. | `hub-live-tokio`: `a_listener_of_a_dropped_live_is_closed` |
+| **The clock is the wall clock** | `now` is the system's time since the Unix epoch, in nanoseconds. | `hub-clock-system`: `now_is_the_wall_clock_in_nanoseconds` |
+| **The socket speaks the contract** | Over the socket, `declare`, `publish`, `latest`, `schema` and a non-empty `range` answer as the same calls on the core, a refusal arrives by name and text, a subscription's events arrive as the core's, and a subscriber that does not read ends with `Refused("Behind", …)`. | `hub-rpc-socket`: `socket_matches_core` |
+| **The description is the contract's** | The `Describe` names the six calls in contract order, `subscribe` a stream, and `after` its only optional param. | `hub-rpc-socket`: `the_description_names_the_six_calls` |
+| **Bad params are malformed** | A call whose params do not decode answers `Malformed(BadParams, …)`. | `hub-rpc-socket`: `bad_params_are_malformed` |
+| **A closed stream frees its pump** | A stream whose caller closed frees its pump, and a new subscriber still reaches `Live`. | `hub-rpc-socket`: `a_closed_stream_frees_its_pump` |
+| **A panic answers `Failed`** | A call that panics answers `Failed`, and the connection serves the next call. | `hub-rpc-socket`: `a_call_that_panics_answers_failed` |
+
+## 6. Open assumptions
 
 - **A caller's path is taken as given.** A process can name any path and the
   hub believes it, so access stops mistakes, not a process that lies about
   where it is. Deferred: `Caller` becomes a pass the hub can verify.
 - **A series keeps every entry, and nothing bounds it.**
 - **A subscriber of a quiet path that does not read is ended by traffic
-  elsewhere.**
+  elsewhere,** since `hub-live-tokio` counts its bound over all topics.
 - **A resumed subscription sees only a state's current entry,** not the ones
   it replaced while the subscriber was away.
-- **`Time` is the wall clock.** It can step back, so a later `Seq` can carry
-  an earlier `time`, and a `range` follows the clock, not the order.
+- **`hub-clock-system` gives the wall clock.** It can step back, so a later
+  `Seq` can carry an earlier `time`, and a `range` follows the clock, not the
+  order.
+- **A `Time` is 64 bits of nanoseconds,** about the years 1677 to 2262;
+  `hub-clock-system` answers `Failure` for a clock outside them.
+- **A port that panics mid-save leaves its last whole save** only because the
+  port makes it so: `hub-datastore-sqlite`'s unfinished transaction rolls back
+  when dropped ([`Transaction`](https://docs.rs/rusqlite/0.41.1/rusqlite/struct.Transaction.html)).
+  No test panics a port mid-save.
 - **A topic is never removed.** Deferred: a `remove` under the write rule, and
   an event telling subscribers the topic ended.

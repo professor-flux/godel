@@ -1,0 +1,23 @@
+[package]
+name = "hub-rpc-socket"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hub.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+wire.workspace = true
+wire-rpc-socket.workspace = true
+
+[dev-dependencies]
+hub-clock-system.workspace = true
+hub-datastore-sqlite.workspace = true
+hub-live-tokio.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

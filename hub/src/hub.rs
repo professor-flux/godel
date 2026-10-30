@@ -2,43 +2,44 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::{Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::Connection;
-use tokio::sync::broadcast;
-
+use crate::view::view;
 use crate::{
-    Caller, Entry, Error, Event, Kind, Path, Refused, Schema, Seq, Span, Time, Topic, Value,
-    Version, failed, shape, store,
+    Caller, Change, Clock, Current, Datastore, End, Entry, Error, Event, Heard, Kind, Listener,
+    Live, Path, Refused, Schema, Seq, Span, Topic, Value, Version, failed, shape,
 };
 
-/// How many live events a subscriber may leave unread, over all topics,
-/// before its stream is ended.
-const BEHIND: usize = 1024;
-
-/// The shared store.
+/// The shared store, on a datastore `S`, a live port `L` and a clock `C`.
 #[derive(Debug)]
-pub struct Hub {
-    inner: Mutex<Inner>,
+pub struct Hub<S, L, C> {
+    inner: Mutex<Inner<S, L, C>>,
 }
 
-/// The store and the live channel sit under one lock, so an event is stored
-/// before it is sent and the channel carries events in `Seq` order.
+/// The ports sit under one lock, so an event is saved before it is sent, the
+/// live port carries events in `Seq` order, and a subscription listens and
+/// reads what is held with no call between.
 #[derive(Debug)]
-struct Inner {
-    conn: Connection,
-    live: broadcast::Sender<Event>,
+struct Inner<S, L, C> {
+    store: S,
+    live: L,
+    clock: C,
 }
 
-/// A stream of events, from [`Hub::subscribe`].
+/// A stream of events, from [`Hub::subscribe`], heard through `R`.
 #[derive(Debug)]
-pub struct Subscription {
+pub struct Subscription<R> {
     path: Path,
-    held: VecDeque<Event>,
-    sent_live: bool,
     at: Seq,
-    live: Option<broadcast::Receiver<Event>>,
+    phase: Phase<R>,
+}
+
+/// Where a stream is: sending what is held, then `Live`, then what its
+/// listener hears; or ended, for good.
+#[derive(Debug)]
+enum Phase<R> {
+    Open { held: VecDeque<Event>, listener: R },
+    Ended(End),
 }
 
 /// Reads reach a path at or below the caller's workspace.
@@ -59,49 +60,26 @@ fn writes(caller: &Caller, topic: &Topic) -> Result<(), Refused> {
     }
 }
 
-fn now() -> Result<Time, Error> {
-    let since = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(failed)?;
-    i64::try_from(since.as_nanos()).map(Time).map_err(failed)
+/// The `Seq` after `head`.
+fn next_seq(head: Seq) -> Result<Seq, Error> {
+    head.0
+        .checked_add(1)
+        .map(Seq)
+        .ok_or_else(|| failed("the event numbers ran out"))
 }
 
-impl Hub {
-    /// Opens the store at `file`, making it if it does not exist.
-    pub fn open(file: impl AsRef<std::path::Path>) -> Result<Hub, Error> {
-        let conn = store::open(file.as_ref())?;
-        let (live, _) = broadcast::channel(BEHIND);
-        Ok(Hub {
-            inner: Mutex::new(Inner { conn, live }),
-        })
-    }
-
-    fn lock(&self) -> Result<MutexGuard<'_, Inner>, Error> {
-        self.inner
-            .lock()
-            .map_err(|_| failed("the hub's lock is poisoned"))
-    }
-
-    /// Runs `f` in one transaction; on any error nothing is kept. An event it
-    /// returns is sent once the transaction is stored.
-    fn write<T>(
-        &self,
-        f: impl FnOnce(&Connection) -> Result<(T, Option<Event>), Error>,
-    ) -> Result<T, Error> {
-        let mut inner = self.lock()?;
-        let Inner { conn, live } = &mut *inner;
-        let tx = conn.transaction().map_err(failed)?;
-        let (out, event) = f(&tx)?;
-        tx.commit().map_err(failed)?;
-        if let Some(event) = event {
-            // An error here only means no one is subscribed.
-            let _ = live.send(event);
+impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
+    /// A hub on `store`, sending through `live`, telling time by `clock`.
+    pub fn new(store: S, live: L, clock: C) -> Hub<S, L, C> {
+        Hub {
+            inner: Mutex::new(Inner { store, live, clock }),
         }
-        Ok(out)
     }
 
-    fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
-        f(&self.lock()?.conn)
+    /// A panic in a port leaves the store as the last whole save made it, so
+    /// a poisoned lock is taken back, not held against every later call.
+    fn lock(&self) -> MutexGuard<'_, Inner<S, L, C>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Declares a topic's schema: its first declare fixes its kind, and a new
@@ -113,60 +91,76 @@ impl Hub {
         schema: Schema,
     ) -> Result<Version, Error> {
         writes(caller, topic)?;
-        self.write(|conn| {
-            let version = match store::current(conn, topic)? {
-                None => {
-                    shape::check(&schema.shape)?;
-                    Version(NonZeroU64::MIN)
+        let mut inner = self.lock();
+        let current = inner.store.current(topic)?;
+        let head = inner.store.head()?;
+        let version = match current {
+            None => {
+                shape::check(&schema.shape)?;
+                Version(NonZeroU64::MIN)
+            }
+            Some(current) => {
+                if current.schema.kind != schema.kind {
+                    return Err(Refused::KindFixed.into());
                 }
-                Some((current, old)) => {
-                    if old.kind != schema.kind {
-                        return Err(Refused::KindFixed.into());
-                    }
-                    shape::check(&schema.shape)?;
-                    if old.shape == schema.shape {
-                        return Ok((current, None));
-                    }
-                    let next = current
-                        .0
-                        .checked_add(1)
-                        .ok_or_else(|| failed("versions ran out"))?;
-                    Version(next)
+                shape::check(&schema.shape)?;
+                if current.schema.shape == schema.shape {
+                    return Ok(current.version);
                 }
-            };
-            let seq = store::next_seq(conn)?;
-            store::add_version(conn, seq, topic, version, &schema)?;
-            let event = Event::Declared {
-                seq,
-                topic: topic.clone(),
-                version,
-                schema,
-            };
-            Ok((version, Some(event)))
-        })
+                let next = current
+                    .version
+                    .0
+                    .checked_add(1)
+                    .ok_or_else(|| failed("versions ran out"))?;
+                Version(next)
+            }
+        };
+        let seq = next_seq(head)?;
+        let event = Event::Declared {
+            seq,
+            topic: topic.clone(),
+            version,
+            schema: schema.clone(),
+        };
+        let current = Current {
+            seq,
+            version,
+            schema,
+        };
+        inner.store.save(Change::Declare(topic.clone(), current))?;
+        inner.live.send(event);
+        Ok(version)
     }
 
     /// Publishes a value to a topic, under its current version.
     pub fn publish(&self, caller: &Caller, topic: &Topic, value: Value) -> Result<Entry, Error> {
         writes(caller, topic)?;
-        self.write(|conn| {
-            let (version, schema) = store::current(conn, topic)?.ok_or(Refused::Undeclared)?;
-            if !shape::fits(&schema.shape, &value)? {
-                return Err(Refused::Mismatch.into());
-            }
-            let entry = Entry {
-                seq: store::next_seq(conn)?,
-                time: now()?,
-                version,
-                value,
-            };
-            store::add_entry(conn, schema.kind, topic, &entry)?;
-            let event = Event::Published {
-                topic: topic.clone(),
-                entry: entry.clone(),
-            };
-            Ok((entry, Some(event)))
-        })
+        let mut inner = self.lock();
+        let current = inner.store.current(topic)?;
+        let head = inner.store.head()?;
+        let current = current.ok_or(Refused::Undeclared)?;
+        if !shape::fits(&current.schema.shape, &value)? {
+            return Err(Refused::Mismatch.into());
+        }
+        // Read after the checks, so a failing clock never hides a refusal.
+        let time = inner.clock.now()?;
+        let entry = Entry {
+            seq: next_seq(head)?,
+            time,
+            version: current.version,
+            value,
+        };
+        let event = Event::Published {
+            topic: topic.clone(),
+            entry: entry.clone(),
+        };
+        let change = match current.schema.kind {
+            Kind::State => Change::Replace(topic.clone(), entry.clone()),
+            Kind::Series => Change::Append(topic.clone(), entry.clone()),
+        };
+        inner.store.save(change)?;
+        inner.live.send(event);
+        Ok(entry)
     }
 
     /// The schema of one version of a topic.
@@ -177,28 +171,30 @@ impl Hub {
         version: Version,
     ) -> Result<Schema, Error> {
         reads(caller, topic)?;
-        self.read(|conn| store::version(conn, topic, version)?.ok_or(Refused::Undeclared.into()))
+        let inner = self.lock();
+        inner
+            .store
+            .version(topic, version)?
+            .ok_or(Refused::Undeclared.into())
     }
 
     /// A state's entry or a series' last; none if nothing is published yet.
     pub fn latest(&self, caller: &Caller, topic: &Topic) -> Result<Option<Entry>, Error> {
         reads(caller, topic)?;
-        self.read(|conn| {
-            store::current(conn, topic)?.ok_or(Refused::Undeclared)?;
-            store::latest(conn, topic)
-        })
+        let inner = self.lock();
+        inner.store.current(topic)?.ok_or(Refused::Undeclared)?;
+        Ok(inner.store.latest(topic)?)
     }
 
     /// A series' entries whose time is in the span, in `Seq` order.
     pub fn range(&self, caller: &Caller, topic: &Topic, span: Span) -> Result<Vec<Entry>, Error> {
         reads(caller, topic)?;
-        self.read(|conn| {
-            let (_, schema) = store::current(conn, topic)?.ok_or(Refused::Undeclared)?;
-            if schema.kind == Kind::State {
-                return Err(Refused::WrongKind.into());
-            }
-            store::range(conn, topic, span)
-        })
+        let inner = self.lock();
+        let current = inner.store.current(topic)?.ok_or(Refused::Undeclared)?;
+        if current.schema.kind == Kind::State {
+            return Err(Refused::WrongKind.into());
+        }
+        Ok(inner.store.range(topic, span)?)
     }
 
     /// Subscribes to every topic at or below `path`: from `after`, every held
@@ -209,51 +205,50 @@ impl Hub {
         caller: &Caller,
         path: &Path,
         after: Option<Seq>,
-    ) -> Result<Subscription, Error> {
+    ) -> Result<Subscription<L::Listener>, Error> {
         reads(caller, path)?;
-        let inner = self.lock()?;
-        let at = store::head(&inner.conn)?;
+        let inner = self.lock();
+        let at = inner.store.head()?;
         if after.is_some_and(|after| after > at) {
             return Err(Refused::Ahead.into());
         }
-        // Registered before reading what is held: no event falls between.
-        let live = inner.live.subscribe();
-        let held = store::held(&inner.conn, path, after)?;
+        // Listening before reading what is held: no event falls between.
+        let listener = inner.live.listen();
+        let held = inner.store.held(path, after)?;
         drop(inner);
+        let mut held = VecDeque::from(view(held, after));
+        held.push_back(Event::Live(at));
         Ok(Subscription {
             path: path.clone(),
             at,
-            held: held.into(),
-            sent_live: false,
-            live: Some(live),
+            phase: Phase::Open { held, listener },
         })
     }
 }
 
-impl Subscription {
-    /// The next event; `None` once the stream has ended, which it does when
-    /// the subscriber falls behind. Resume from the last `Seq` seen, `Live`'s
-    /// included.
-    pub async fn next(&mut self) -> Option<Event> {
-        if let Some(event) = self.held.pop_front() {
-            return Some(event);
-        }
-        if !self.sent_live {
-            self.sent_live = true;
-            return Some(Event::Live(self.at));
-        }
-        let live = self.live.as_mut()?;
+impl<R: Listener> Subscription<R> {
+    /// The next event, or the reason the stream ended; once ended it gives
+    /// that same end again. `Behind` means the subscriber fell behind: resume
+    /// from the last `Seq` seen, `Live`'s included.
+    pub async fn next(&mut self) -> Result<Event, End> {
         loop {
-            match live.recv().await {
-                Ok(event) => {
+            let (held, listener) = match &mut self.phase {
+                Phase::Ended(end) => return Err(*end),
+                Phase::Open { held, listener } => (held, listener),
+            };
+            if let Some(event) = held.pop_front() {
+                return Ok(event);
+            }
+            match listener.next().await {
+                Heard::Event(event) => {
                     let new = event.seq() > Some(self.at);
                     if new && event.topic().is_some_and(|t| t.is_at_or_below(&self.path)) {
-                        return Some(event);
+                        return Ok(event);
                     }
                 }
-                Err(_) => {
-                    self.live = None;
-                    return None;
+                Heard::End(end) => {
+                    self.phase = Phase::Ended(end);
+                    return Err(end);
                 }
             }
         }
