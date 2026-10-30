@@ -212,7 +212,7 @@ Clock    { now : → Time }
 
 | crate | fills | with |
 |---|---|---|
-| `hub-datastore-sqlite` | `Datastore` | one SQLite file, whose triggers refuse to change or delete a version, change an entry, or delete a series' entry, so nothing is edited even by a hand that opens it ([CREATE TRIGGER, `RAISE`](https://www.sqlite.org/lang_createtrigger.html)) |
+| `hub-datastore-sqlite` | `Datastore` | one SQLite file, whose triggers refuse to change or delete a version, change an entry, or delete a series' entry, so nothing is edited even by a hand that opens it ([CREATE TRIGGER, `RAISE`](https://www.sqlite.org/lang_createtrigger.html)); written ahead to a log, with each commit synced before it returns ([WAL](https://www.sqlite.org/wal.html), [`synchronous`](https://www.sqlite.org/pragma.html#pragma_synchronous)) |
 | `hub-live-tokio` | `Live` | a tokio broadcast channel of `hub_live_tokio::BOUND` = 1024 events, counted over all topics; a listener the channel has overwritten hears `Behind` ([`RecvError::Lagged`](https://docs.rs/tokio/1.54.1/tokio/sync/broadcast/error/enum.RecvError.html#variant.Lagged)) |
 | `hub-clock-system` | `Clock` | the system's wall clock |
 | `hub-rpc-socket` | the core's calls, driving it | `wire-rpc-socket`'s server, from the core's `Describe`: it reads each call's params, runs the core, and turns its answers, refusals and stream ends into wire's as §1 says; a call that panics answers `Failed` |
@@ -222,6 +222,8 @@ Clock    { now : → Time }
 | **Saved survives** | Everything saved is read back the same after the file is closed and opened again, and `head` keeps rising across it. | `hub-datastore-sqlite`: `saved_survives_reopen` |
 | **The file refuses edits** | A change or delete of a version, a change of any entry, or a delete of a series' entry, made on the file directly, is refused. | `hub-datastore-sqlite`: `the_file_refuses_edits` |
 | **A save is whole** | A save that fails leaves the file as it was. | `hub-datastore-sqlite`: `a_failed_save_changes_nothing` |
+| **The file keeps a log** | `open` makes the file write ahead to a log, or fails. | `hub-datastore-sqlite`: `open_without_a_log_fails` |
+| **A save outlives a power cut** | A save that returned is on disk, so a power cut or system crash loses none, and no `Seq` a subscriber saw is handed out again. | `hub-datastore-sqlite`: `each_commit_is_synced_to_the_log` (the setting only; §6) |
 | **A listener hears what follows** | A listener hears what is sent after it was made, and nothing sent before. | `hub-live-tokio`: `a_listener_hears_what_is_sent_after_it` |
 | **Past the bound is `Behind`** | A listener that leaves `BOUND` events unheard still hears the first; one that leaves more hears `Behind`. | `hub-live-tokio`: `a_listener_past_the_bound_is_behind` |
 | **A dropped live is `Closed`** | A listener of a dropped `Broadcast` hears `Closed`. | `hub-live-tokio`: `a_listener_of_a_dropped_live_is_closed` |
@@ -251,5 +253,12 @@ Clock    { now : → Time }
   port makes it so: `hub-datastore-sqlite`'s unfinished transaction rolls back
   when dropped ([`Transaction`](https://docs.rs/rusqlite/0.41.1/rusqlite/struct.Transaction.html)).
   No test panics a port mid-save.
+- **A save outlives a power cut** only as SQLite's `synchronous=FULL` promises;
+  `each_commit_is_synced_to_the_log` checks the setting, and no test cuts power.
+  FULL is also the bundled SQLite's default, so the check pins it against a
+  change of setting or build, not against a missing line.
+- **The store's file is on a local disk.** Its log needs every process that
+  opens it on one host, and does not work over a network filesystem
+  ([WAL](https://www.sqlite.org/wal.html)).
 - **A topic is never removed.** Deferred: a `remove` under the write rule, and
   an event telling subscribers the topic ended.

@@ -64,6 +64,18 @@ impl Sqlite {
     /// Opens the store at `file`, making it if it does not exist.
     pub fn open(file: &std::path::Path) -> Result<Sqlite, Failure> {
         let conn = Connection::open(file).map_err(failed)?;
+        // One sync of the log per commit, and every commit synced before it
+        // returns, so a saved `Seq` is never handed out again after a power cut.
+        let mode = conn
+            .pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+            .map_err(failed)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(failed(format!(
+                "the file keeps a {mode} journal, not a log"
+            )));
+        }
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(failed)?;
         conn.execute_batch(TABLES).map_err(failed)?;
         Ok(Sqlite { conn })
     }
@@ -306,5 +318,25 @@ fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::State => "state",
         Kind::Series => "series",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_commit_is_synced_to_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Sqlite::open(&dir.path().join("hub.db")).unwrap();
+        let mode: String = store
+            .conn
+            .pragma_query_value(None, "journal_mode", |r| r.get(0))
+            .unwrap();
+        let sync: i64 = store
+            .conn
+            .pragma_query_value(None, "synchronous", |r| r.get(0))
+            .unwrap();
+        assert_eq!((mode.as_str(), sync), ("wal", 2), "2 is FULL");
     }
 }

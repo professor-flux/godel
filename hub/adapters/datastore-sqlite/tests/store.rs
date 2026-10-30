@@ -146,6 +146,12 @@ fn a_failed_save_changes_nothing() {
 }
 
 #[test]
+fn open_without_a_log_fails() {
+    // A database in memory keeps no log, so SQLite answers another mode.
+    assert!(Sqlite::open(std::path::Path::new(":memory:")).is_err());
+}
+
+#[test]
 fn open_in_a_missing_dir_fails() {
     let dir = tempfile::tempdir().unwrap();
     assert!(Sqlite::open(&dir.path().join("missing").join("hub.db")).is_err());
