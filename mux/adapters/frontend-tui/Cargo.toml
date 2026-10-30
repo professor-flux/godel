@@ -1,0 +1,28 @@
+[package]
+name = "mux-frontend-tui"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossterm.workspace = true
+mux.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shell-words.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+vt100.workspace = true
+wire.workspace = true
+wire-rpc-socket.workspace = true
+workspaces.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b28f7ca8dd4d00778e50d5df61e919cdbbea27f59e3ae2b38d55ff67043b27c9 # shrinks to (w, ps, a) = (Path([]), [Path([Segment("a")]), Path([])], Area { row: 0, col: 0, rows: 1, cols: 60 })
+cc 56023a3af918b61bc75b7bc43b90bc42c17e1a85ccf0f64496d3ebb8c944a5d2 # shrinks to (w, ps, a) = (Path([]), [Path([Segment("a")]), Path([])], Area { row: 0, col: 0, rows: 1, cols: 60 })
+cc 6c7977f017eae6464055163418b712d82077be8ed083eea4fb71a252ff800cb2 # shrinks to (w, ps, a) = (Path([]), [Path([Segment("c")]), Path([Segment("a")])], Area { row: 0, col: 0, rows: 1, cols: 40 })

@@ -1,188 +1,341 @@
 # mux — design
 
-The mux is the user's view of godel and the user's hands in it. It shows the
-workspaces the user opens, one per tab, and lays out the processes in each by
-the shape of the workspaces tree: a process is shown with the processes below
-it. It draws each process's terminal, sends the user's keys to the process in
-focus, and starts and ends processes as the user. It uses workspaces and the
-hub ([system design](../../docs/design.md)).
+The mux is the user's views of the workspaces tree. A view is a named list of
+tabs, each a workspace. The mux core decides how a view changes and who may
+change it, and holds the one rule that lays out a tab's processes by the shape of
+the tree. A frontend draws a view and is the user's hands in it: it moves focus,
+sends keys to the process in focus, draws each process's screen, and starts and
+ends processes. The daemon keeps views in the hub, through the core's `Views`
+port; the frontend calls the mux and workspaces
+([system design](../../docs/design.md)).
 
-It does not hold a process, keep one alive, or decide whether one exists:
-closing a tab or quitting the mux leaves every process running. Nothing calls
-the mux.
+The core holds no screen and no focus, and is never on the path of keys or
+output. Neither the core nor the frontend holds a process, keeps one alive, or
+decides whether one exists: closing a tab, a frontend or the daemon leaves every
+process running.
+
+```
+godel mux       mux-rpc-socket ── calls in ──▶ mux core
+                      │ (the daemon's server, per-view lock and watchers)
+                      └── views port ──▶ mux-views-hub ──▶ hub
+
+godel [view]    mux-frontend-tui ── watch, open, close ───────▶ mux
+                      └── start, end, send, resize,
+                          attach, watch ──────────────────────▶ workspaces
+```
 
 ## 1. Contract
 
+### Calls
+
 ```
 Mux {
-  step   : Model × Input → Model × [Effect]
-  layout : Tab × Tree × Area → [(Path, Area)]
-  draw   : Model × Size → Frame
+  view  : Caller × Name        → View
+  watch : Caller × Name        → Stream View
+  open  : Caller × Name × Path → View | OutOfReach
+  close : Caller × Name × Path → View | OutOfReach | NoTab
 }
+```
 
-Model   { view : View, tree : Tree, screens : Screens }
-View    { before : [Tab], shown : Tab, after : [Tab] }
-Tab     { workspace : Path, focus : Path?, zoom : Bool,
-          hidden : [Path], floats : [Path] }
-Area    { row : ℕ, col : ℕ, size : Size }
-Input   = Key(Key) | Paste(Text) | Mouse(Mouse) | Resized(Size)
-        | Focused(Bool) | Output(Path, Output) | Event(Event)
-        | Answer(Call, Result) | Tick(Time)
-Action  = Open(Path) | Close | NextTab | Focus(Direction) | Zoom
-        | Float(Path) | Hide | Show(Path) | Start(Path, Text)
-        | End | Quit
-Effect  = Call(Call) | Draw | Wake(Time)
-Call    = a workspaces or hub call, made as the user
-Result  = what that call returns: a value, its part's Refused, or Failed
+Any call may also answer `Failed`: the mux could not complete it, and changed
+nothing.
+
+| term | definition |
+|---|---|
+| `Caller`, `Stream` | as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; `Path` and `Segment` as the [system design](../../docs/design.md#workspaces) does |
+| `Name` | a view's name: a segment |
+| `View` | `View { tabs : [Path] }`: the tabs a caller reaches, in the order opened; no workspace is in it twice |
+| tab | a workspace in a view; a tab's processes are the processes at or below it |
+| `view` | the view of that name; a view never opened has no tabs |
+| `watch` | the view, then the view again after each change, until the mux or the caller ends it |
+| `open` | adds a tab of the workspace at the end of the view, or leaves the view as it is when the tab is in it |
+| `close` | removes the workspace's tab |
+| `OutOfReach` | the access rule does not let the caller change that tab |
+| `NoTab` | a close of a workspace with no tab in the view |
+
+- **Every call that changes a view saves it before it answers,** and a save that
+  fails fails the call, so the view kept is always the view served.
+- **Every call answers the view as the caller reaches it,** after the call.
+
+### Core
+
+```
+apply  : View × Caller × Change → View | OutOfReach | NoTab
+see    : Caller × View          → View
+layout : Path × [Path] × Area   → Layout
+
+Change = Open(Path) | Close(Path)
+Area   { row : ℕ, col : ℕ, rows : ℕ⁺, cols : ℕ⁺ }
+Layout { drawn : [(Path, Area)], left : ℕ }
+Views  { load : Name → Kept, save : Name × View → () | Failed }
+Kept   = Found(View) | Empty | Failed
 ```
 
 | term | definition |
 |---|---|
-| `View` | the tabs, in order, with the one shown |
-| `Tab` | a workspace the user opened, the process in focus in it, whether that process fills the tab, the processes hidden from it, and the processes floated over it |
-| tab's processes | the processes at or below the tab's workspace |
-| `layout` | where each of a tab's processes goes in the tab's area, leaving out the hidden and floated ones: the rule in Behaviour |
-| `Tree` | the processes the mux knows, from its watch of `/` |
-| `Area` | a rectangle of the user's terminal: its top row, its left column and its size |
-| `focus` | the process that receives the user's keys while the tab is shown |
-| `zoom` | the process in focus fills the tab |
-| `floats` | processes drawn over the tab, wherever they are in the tree; `Float` moves a process into the tab's floats or out of them |
-| `hidden` | processes left out of the tab's layout until shown again; `Hide` hides the process in focus, `Show` brings one back |
-| `Close` | closes the tab shown; closing the last one leaves a tab of `/` |
-| `Start` | starts a process at the path, from the line the user typed |
-| `Focused` | whether the user's terminal has the user's focus |
-| `Model` | everything `step` reads and changes: the view, the tree, and the screens |
-| `Answer` | the result of a call the mux made |
-| `Tick` | the time now, which reaches `step` only as an input |
-| `Effect` | what `step` asks the edges to do: make a call, draw a frame, or send a `Tick` at a time |
-| `Input` | what reaches the mux: from the user's terminal, from the attaches and watches it holds, and the results of its calls |
-| `Action` | what the user can ask of the mux; each is a key pressed after the prefix |
-| `Screens` | the mux's copy of the screen of every process it draws, at that process's size |
-| `Frame` | what the user's terminal shows: the tabs, each process's screen in its area, and the cursor of the process in focus |
-| `Path` | as the [system design](../../docs/design.md#workspaces) defines it |
-| `Output`, `Event`, `Size` | as [workspaces](../../workspaces/docs/design.md) defines them |
-| `Refused`, `Failed` | as the part called defines them: [workspaces](../../workspaces/docs/design.md) or the [hub](../../hub/docs/design.md) |
+| `apply` | a view after a change; pure |
+| `see` | a view as the caller reaches it; pure |
+| `layout` | where each of a tab's processes goes in an area, from the tab's workspace and the paths of the processes in the tree: the rule in Behaviour; pure, and run by each frontend at its own size |
+| `Area` | a rectangle of a frontend's terminal: its top row, its left column and its size |
+| `drawn`, `left` | the processes given an area, and how many got none for want of room |
+| `Views` | the port the core declares for keeping views; `mux-views-hub` fills it |
+| `Kept` | what `load` found: a view; none, as when none was ever saved or one was saved in a shape this build does not know; or no answer |
+| tree order | by path, comparing segment names |
 
-- **The layout follows the tree.** A process started below another appears
-  beside it; the user arranges nothing by hand.
-- **A key reaches the process in focus, and only it,** unless it is the
-  prefix, the key after it, or typed into a line the mux asked for. After the
-  prefix, the mux shows the keys it accepts and takes one as an `Action`; the
-  prefix twice sends the prefix itself.
-- **An action that needs a path picks it from the tree,** listed on screen,
-  starting at the process in focus. `Start` picks the workspace, then takes
-  the new process's name and command from a line typed at the foot of the
-  screen.
-- **A process the mux starts takes focus.** When the process in focus is
-  hidden, floated away, ended or dropped on coming back, focus moves to the
-  next process of the tab shown, in tree order.
-- **`End` ends the process in focus and every process below it,** so it
-  first lists them and ends nothing until the user confirms.
-- **The mux acts as the user,** so every call it makes reaches every path.
-- **Hiding, floating, closing a tab or quitting never ends a process;**
-  only `End` does.
-- **`step` and `layout` are pure:** every effect is an `Effect` that `step`
-  returns, and time reaches it only as `Tick`, so the same model and input
-  always give the same result.
+`mux-rpc-socket` serves the calls with `wire-rpc-socket` from the core's
+`Describe`. It loads a view through the `Views` port on its first call, runs the calls
+on one view one at a time in the order they arrive, applies each change, saves the
+view, and only then holds it and sends each watcher what `see` gives it.
+
+### Frontend
+
+```
+Frontend {
+  step : Model × Input → Model × [Effect]
+  draw : Model × TermSize → Frame
+}
+
+Model  { name : Name, view : View, tree : Tree, shown : Path?,
+         focus : Path ↦ Path, pending : Path?, screens : Screens,
+         mode : Mode }
+Mode   = Work | Prefix | Pick(Open | Start, [Path], ℕ) | Line(Path, Text)
+       | Confirm([Path])
+Input  = Key(Key) | Paste(Text) | Resized(TermSize)
+       | Output(Path, Output) | Watched(Event) | Viewed(View)
+       | Answer(Op, Result) | Lost(Held) | Mismatched | Tick(Time)
+Held   = Attach(Path) | Tree | View
+Effect = Call(Op) | Detach(Path) | Draw | Wake(Duration) | Exit(Text?)
+TermSize { rows : ℕ, cols : ℕ }
+```
+
+| term | definition |
+|---|---|
+| `shown` | the tab this frontend shows; each frontend has its own, so two frontends of one view show tabs independently |
+| `focus` | for each tab, the process that receives the user's keys while the tab is shown; this frontend's alone |
+| `pending` | a process the user started that the tree does not show yet; it takes focus when the tree shows it, if the tab shown draws it |
+| `Tree` | the processes the frontend knows, from its watch of workspaces |
+| `Screens` | the frontend's copy of the screen of every process it draws, at that process's size |
+| `Mode` | what the next key means: work, an action after the prefix, a path to pick from a list, with the item selected, a line typed at the foot for a start in a workspace, or a list to confirm |
+| action | what the user asks of the frontend, by a key pressed after the prefix: `Open`, `Close`, `NextTab`, `NextPane`, `Start`, `Run`, `End` or `Quit`; `step` reads each from its key |
+| `Op` | a mux or workspaces call, made as the frontend's caller |
+| `Result` | what an `Op` answered: its value, the refusal its part names, or `Failed` |
+| `Watched`, `Viewed` | an event from the tree watch; a view from the view watch |
+| `Lost` | a stream the frontend holds ended: an attach, the tree watch or the view watch |
+| `Mismatched` | a daemon answered `build` with another build |
+| `Effect` | what `step` asks the edges to do: make a call, drop an attach, draw a frame, send a `Tick` after a wait (at once for none, which is how `step` learns the time), or give back the terminal and exit, printing why if there is a why |
+| `Key`, `Text`, `Time`, `Duration` | a key the user's terminal reported, a string, an instant, a wait; `Time` reaches `step` only as `Tick` |
+| `Frame` | what the user's terminal shows: the tab names, each drawn process's screen in its area, how many processes were left out, and the cursor of the process in focus |
+| `TermSize` | the user's terminal's size, of any number of rows and columns; the area its processes are laid out in has at least one of each |
+| `Output`, `Event`, `Size` | workspaces' contract types, named from its core's root, as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; the size the frontend asks of a process is its area's, clamped to `MAX_ROWS` by `MAX_COLS` |
+
+- **A key reaches the process in focus, and only it,** unless it is the prefix,
+  the key after it, or typed while the frontend asks for a pick, a line or a
+  confirmation. After the prefix, the frontend shows the keys it accepts and
+  takes one as an action; the prefix twice sends the prefix itself.
+- **Only the user moves focus,** or a process, a tab or the layout leaving it:
+  the user by `NextPane`, by `Start`, which gives the new process focus once the
+  tree shows it, if the tab shown draws it, and by `NextTab`; when the process
+  in focus leaves the tab shown or is left out of its layout, or the tab shown
+  leaves the view, focus moves to the next drawn process in tree order.
+- **`End` ends the process in focus and every process below it,** so it first
+  lists them and ends nothing until the user confirms.
+- **Closing a tab or quitting never ends a process;** only `End` does.
+- **`step` and `draw` are pure.**
 
 ## 2. Guarantees
 
-Each is the mux's share of a system invariant, or its own. Every guard is a
-test in `mux/tests/` named here; none is written yet.
+Each is the mux's share of a system invariant or rule, or its own. Every guard is
+a test named here, in the `tests/` of the crate it checks.
+
+### Core and daemon
+
+Guards of a view's store are `mux-views-hub`'s; of its serving and watching,
+`mux-rpc-socket`'s; the rest are the core's. A row may name guards of more than
+one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **Only End ends** | No action but `End` makes a call that ends a process; hiding, floating, closing a tab and quitting only change the view. Serves invariant 5 ([system](../../docs/design.md)). | `only_end_ends_a_process` |
-| **The view comes back** | A mux started again shows the view it last saved: its tabs, and each tab's focus, zoom, hidden and floated processes. A process ended meanwhile is left out, coming back starts nothing, and a hub it cannot reach never costs it the saved view. Serves invariant 1. | `view_survives_a_restart`, `coming_back_starts_nothing`, `unreachable_hub_keeps_the_saved_view` |
-| **The layout follows the tree** | Each of the tab's processes, not hidden or floated, gets one area; no two areas overlap, together they fill the tab, and a process's area sits beside the areas of the processes below it. | `layout_fills_the_tab`, `children_sit_beside_their_process` |
-| **Keys reach the focus only** | Every key outside a prefix sequence or a line the mux asked for reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus` |
+| **One tab per workspace** | No view holds a workspace twice: `apply` never makes one, and a saved view that does is read as none. | `a_saved_view_with_a_repeated_tab_is_empty`; `apply` by construction |
+| **Views come back** | A daemon started again serves each view as it last saved it. A view saved in a shape this build does not know, and one never saved, has no tabs. | `views_survive_a_restart`, `an_unknown_shape_is_empty` |
+| **The kept view is current** | After each call that changes a view, the `Views` port holds the view the mux serves, and the hub's topic holds what the port saved. Serves the system rule *a part's kept state is current after each operation*. | `the_topic_holds_the_view_after_each_call`, `load_after_save_gives_the_view` |
+| **A call that changes nothing is silent** | A call that leaves a view as it is saves nothing and sends its watchers nothing. | `a_call_that_changes_nothing_saves_and_sends_nothing` |
+| **A failed save changes nothing** | A call whose save fails answers `Failed`, and the view served and watched stays as it was. | `a_failed_save_changes_nothing` |
+| **A name is a segment** | A call whose `name` is not a segment answers `Malformed(BadParams)`. | `a_bad_name_is_bad_params` |
+| **Every call answers the view as the caller reaches it** | A call's answer, and each watcher's view, is the view as that caller reaches it. | `answers_are_seen_by_the_caller` |
+| **Calls on a view do not race** | Changes to one view made at once all land, each on the view the one before left. | `concurrent_opens_all_land` |
+| **Access follows the tree** | A caller sees only tabs within its view reach and changes only tabs within its change reach; a refused call changes nothing. Serves invariant 4 ([system](../../docs/design.md)). | `access` |
+| **A silent or lost hub fails the call** | A hub call with no answer within 2 s, its wait for the connection included, or on a lost connection, answers `Failed`, and the next call connects again; a failed load is loaded again. | `a_silent_hub_fails_then_reconnects`, `a_lost_hub_fails_then_reconnects`, `a_failed_load_answers_failed_then_loads_again` |
+| **Watch misses nothing** | A watcher gets the view, then each view after a change, in order; one that falls behind has its stream ended, never a change skipped silently. | `watch_sees_every_change`, `slow_watcher_is_dropped` |
+| **The layout follows the tree** | The drawn areas never overlap and together fill the area; a group's top process sits left of every process below it; a process is left out only when no room is left for one more, and the first top process never is. | `layout_fills_the_area`, `children_sit_right_of_their_process`, `layout_leaves_out_only_for_room` |
+| **The core is pure** | The core's crate names no part's crate but `wire`, and only pure libraries beside it, and its source no I/O, clock, thread or process module. Serves invariant 6. | `mux_core_is_pure` |
+| **The mux is off the work path** | No mux call takes or answers terminal bytes, and the core names no terminal type. Serves the system rule *the mux is never on the work path*. | `no_mux_call_carries_bytes`, `mux_core_is_pure` |
+
+### Frontend
+
+| guarantee | statement | guard |
+|---|---|---|
+| **Keys reach the focus only** | Every key outside a prefix sequence, pick, line or confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus` |
+| **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start` or `NextTab`, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout` |
+| **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. | `an_open_answer_keeps_a_newer_view` |
 | **Focus stays on screen** | The process in focus is always one drawn in the tab shown, or none when the tab draws nothing. | `focus_moves_when_its_process_leaves` |
 | **End asks first** | `End` makes no call until the user confirms the list of processes it ends. | `end_waits_for_confirmation` |
-| **Keys arrive as the process asked** | A key, paste or mouse event reaches a process in the form its own terminal modes ask for: cursor keys, keypad, bracketed paste and mouse reports as it set them, and none it did not ask for. A paste never ends its bracket early. | `keys_follow_the_process_modes`, `paste_cannot_close_its_bracket` |
-| **A pane shows its process** | A pane's copy of its process's screen has the process's size and matches its screen, whichever mux or caller last resized it; a pane of another size cuts or pads it. | `pane_follows_every_resize` |
-| **The latest pane sets the size** | The pane the user last focused or typed in sets its process's size; a process the mux starts starts at the size of its area. | `focus_sets_the_size`, `start_gets_its_area` |
-| **A dropped stream recovers** | An attach that ends while its process runs, or a watch that ends, is made again, so panes show the current screen and the tree is current, also across a restart of workspaces. | `ended_attach_is_made_again`, `ended_watch_is_made_again` |
-| **An exit shows, an end leaves** | An exited process keeps its pane, its last screen and its exit code, until a process starts again at its path and the pane shows that one; an ended one leaves every tab. | `exit_keeps_the_pane`, `restarted_path_is_attached_again`, `end_removes_the_pane` |
-| **The clipboard is written, never read** | A process's clipboard write reaches the user's terminal; a clipboard read does not. | `clipboard_writes_pass_reads_do_not` |
-| **The core is pure** | `step` and `layout` make no calls and read no clock; their crate uses no terminal, socket or runtime. | `pure_core_has_no_effects` |
+| **Only End ends** | No action but `End` makes a call that ends a process. Serves invariant 5. | `only_end_ends_a_process` |
+| **Keys arrive as the process asked** | A key or paste reaches a process in the form its own terminal modes ask for: cursor keys and bracketed paste as it set them. A paste never ends its bracket early. | `keys_follow_the_processs_modes`, `paste_cannot_close_its_bracket` |
+| **The frontend never answers for a process** | Nothing the frontend sends a process answers a question the process asked its terminal; workspaces alone does. | `frontend_never_answers_a_query` |
+| **A pane shows its process** | A pane's copy of its process's screen has the process's size and matches its screen, whichever frontend or caller last resized it; a pane of another size cuts or pads it, and a wide character the cut splits draws blank, inside its pane. | `pane_follows_every_resize`, `a_wide_character_at_the_edge_stays_in_its_pane` |
+| **The frontend in use sets the sizes** | When the user types in a frontend, or its layout changes, every process drawn in its tab shown is resized to its area; a process the user starts starts at the size of its area. A size asked is clamped to workspaces' bound, and is never of no rows or columns. | `the_frontend_in_use_sets_the_sizes`, `start_gets_its_area`, `an_area_past_the_bounds_asks_the_bound`, `a_terminal_of_no_cells_asks_one_cell` |
+| **The frontend keeps workspaces' contract** | Every call the frontend makes of workspaces passes the checks of workspaces' own `describe()`. | `a_typed_key_reaches_send`, `a_run_and_a_start_reach_workspaces` |
+| **A dropped stream recovers** | An attach that ends while its process runs, and a watch that ends, is made again, so panes show the current screen and the tree and view are current; what a stream dropped or made again had already sent never reaches the frontend; a daemon of another build makes the frontend give back the terminal and exit, saying why. | `ended_attach_is_made_again`, `ended_watch_is_made_again`, `an_old_streams_items_are_dropped`, `mismatch_exits_saying_why` |
+| **An exit shows, an end leaves** | An exited process keeps its pane, its last screen and its exit code, and a saved one a pane that says so, until a process starts or runs again at its path and the pane shows that one; an ended one leaves the tab. | `exit_keeps_the_pane`, `saved_shows_and_runs`, `restarted_path_is_attached_again`, `end_removes_the_pane` |
+| **A view is never named as a part** | `godel [view]` refuses a view named `hub`, `workspaces`, `mux` or `bridge`, so `godel <part>` is always the part. Serves the system's [Daemons](../../docs/design.md#daemons) rule. | `a_view_named_as_a_part_is_refused` |
+| **The terminal is given back** | On every exit, an error or a panic included, the frontend ends a synchronized update, leaves the alternate screen and bracketed paste, turns alternate scroll on, and shows the cursor; once it has exited, a panic is the panic hook's before it alone. | `terminal_is_restored_on_every_exit` |
+| **The frontend calls as the user** | The frontend refuses to start inside godel, where `GODEL_PATH` is set, so it calls as `/`. | `inside_godel_is_refused` |
+| **A restarted daemon gets the calls** | Once a stream the frontend holds to a daemon ends, its next call to that daemon goes on a new connection, so a daemon started again gets it, and it does not fail. | `a_call_after_a_restart_reaches_the_new_daemon` |
+| **Typing never waits for a start, run or end** | Workspaces' `start`, `run` and `end` go on a connection apart from `send`, so a key reaches `send` while one is still answering. | `a_slow_end_does_not_hold_up_typing` |
+| **The frontend's logic is pure** | `step` and `draw` make no calls and read no clock. | `frontend_logic_has_no_effects` |
 
 ## 3. Behaviour
 
-**Imports.** From workspaces: `start`, `end`, `send`, `resize`, `attach`,
-`watch`. From the hub: `declare`, `publish`, `latest`. Every call is made as
-the user, `/`.
+### Core
 
-**Naming.** A mux has a name, `main` unless given one. Its view is a state
-topic at `/mux-<name>`. A topic of one segment is below no process, so only
-the user can write it; a process at that path writes only below it.
+**Imports.** From the hub: `declare`, `latest`, `publish`, made as the user, `/`,
+by `mux-views-hub`.
 
-**What the mux holds open.** One watch of `/`, for the tree. One attach for
-each process drawn: those laid out in the tab shown, and those floated over
-it. A process no longer drawn is detached.
+**Access.** A caller `c` sees a tab whose workspace is at or below `parent(c)`,
+as a workspaces view call reaches, and changes a tab whose workspace is at or
+below `c`, so a process opens and closes tabs only of itself and what it started.
+The user sees and changes every tab. A change is checked `OutOfReach`, then
+`NoTab`.
 
-**Layout.** The tab's top processes are its workspace, if a process is there,
-or else the processes below it with no process at a path between them and
-it. A tab with no processes draws nothing, and stays open. Each top process and the
-processes below it form a group, and the groups split the tab's area into
-columns of equal width, in tree order. In a group, the top process takes the
-left two thirds, and the processes below it share the right third in rows of
-equal height, in tree order, depth first. A group with only its top process
-gives it all of the group; a group whose top process is hidden or floated
-gives the right third's processes all of it. With `zoom`, the process in
-focus takes the whole area. Tree order is by segment name.
+**Keeping.** A view is the state topic `/mux-<name>`, written as the user, which
+the [system design](../../docs/design.md#dependency-order) reserves to its part.
 
-| when | the mux |
+| when | the store |
 |---|---|
-| it starts | declares its view topic; reads the view with `latest`; watches `/` |
-| the view is read | adopts it, leaving out every process the tree no longer has once the watch is `Live`; with no saved view, opens one tab of `/` |
-| the view cannot be read | opens one tab of `/`, publishes nothing, and reads again until it can; then adopts what was saved if the user has not changed the view meanwhile, and otherwise keeps the view on screen |
-| the view changes | publishes it, at most once a second, and once more on `Quit`; declares the topic again first if the declare has not yet succeeded |
-| the watch is `Live`, first or again | takes the tree it sent as the whole tree, and removes from every tab what is no longer in it |
+| it loads a view | declares the topic's current shape, then reads it with `latest`; an entry under the version its declare returned is `Found`, unless it repeats a tab; any other entry, or none, is `Empty` |
+| it saves a view | declares the topic's current shape, as a load does, then publishes it |
+| the hub does not answer, or its connection is lost | answers `Failed`, and connects again on the next call |
+
+| when | `mux-rpc-socket` |
+|---|---|
+| a view is first called for | loads it; `Empty` gives a view with no tabs; `Failed` answers the call `Failed`, and the next call loads again |
+| a call changes a view | applies it, saves it, then holds it and sends it to every watcher of the view, each as that watcher reaches it |
+| a call leaves a view as it is | saves nothing and sends nothing |
+| a watcher falls behind | ends its stream |
+
+**Layout.** No area is smaller than 5 rows by 20 columns unless the tab's area
+is: in fewer than 5 rows each area takes every row, and in fewer than 20 columns
+only the first top process is drawn, across every column. So a group fits in 20
+columns, and has room for a right third only when its third would be 20 columns
+wide; a right third holds as many processes as give each at least 5 rows.
+
+1. The tab's top processes are its workspace, if a process is there, or else the
+   processes below it with no process at a path between them and it. A tab with
+   no processes draws nothing, and stays open.
+2. Each top process and the processes below it form a group. The groups split
+   the area into columns of equal width, in tree order, as many as fit; the
+   groups past them are left out.
+3. In a group, the top process takes the left two thirds, and the processes below
+   it share the right third in rows of equal height, in tree order, depth first,
+   as many as fit; the ones past them are left out. A group with no room for a
+   right third, or no process in it, gives its top process all of it.
+4. A width or height that does not divide evenly gives the remainder to the last
+   column or row.
+
+### Frontend
+
+**Imports.** From the mux: `watch`, `open`, `close`. From workspaces: the calls
+`start`, `run`, `end`, `send`, `resize`, `attach`, `watch`; the types they
+carry, its size bounds and its refusals, from its core's root; and
+`calls::fault`, for its refusals' names. Every call is made as the user, `/`.
+
+**What it holds open.** One watch of the view. One watch of workspaces at `/`,
+for the tree. One attach for each process drawn in the tab shown; a process no
+longer drawn is detached.
+
+| when | the frontend |
+|---|---|
+| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's or `name` is not a segment; else turns on raw mode, the alternate screen and bracketed paste, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
+| the view watch sends a view | adopts it, the only view it adopts; a shown tab no longer in it gives way to the next tab, the first after the last, or none when the view is empty |
+| the tree watch is `Live`, first or again | takes the tree it sent as the whole tree |
 | the prefix is pressed | shows the actions and their keys at the foot of the screen; the next key is the action, and any key it does not bind cancels |
-| an action needs a path | lists the tree, starting at the process in focus, to pick from |
-| `Start` | splits the typed line into words as a shell would, without running a shell; if the tab shown would draw the process, lays it out as if the process were in it and starts it at the size of its area, and otherwise starts it at workspaces' default size |
-| a key or paste is for the process in focus | encodes it in the form an xterm-compatible terminal sends by default, by the modes the process's screen has set: cursor keys, keypad and bracketed paste; removes any end-of-paste mark from a paste's text; sends it |
-| a mouse event is on a pane | a button press focuses the pane; the event reaches the process, at a position relative to its pane, only if it asked for mouse reports, in the mode and encoding it set |
-| an attach sends `Screen(s, b)` or `Resized(s)` | sets its copy of the process's screen to size `s`, then reads on |
-| a pane gains focus or a key, or the user's terminal regains focus, and the area of the pane in focus differs from its process's size | resizes the process to the area |
-| it starts | takes the user's terminal as having focus until the terminal reports otherwise |
-| the layout gives a process a new area while the user's terminal has focus | resizes the process to the area |
-| the user's terminal is resized | lays out again |
-| a process writes to the clipboard | passes the write to the user's terminal; drops a request to read it |
-| it draws | draws only when something shown changed, and only the latest state, at most once per refresh of the user's terminal; wraps each frame in a synchronized update when the terminal supports one; holds a pane while its process is inside a synchronized update, for at most a second |
-| a process exits | keeps its pane with its last screen and a mark of its exit code; sends it no keys or resizes |
-| the watch shows a process drawn as exited running again | clears the mark and attaches again |
+| `Open` | lists `/` and every process path in the tree to pick from, calls `open`, and shows the tab once a view the watch sends holds it |
+| `Close` | calls `close` on the shown tab |
+| `NextTab`, `NextPane` | shows the next tab, or focuses the next drawn process, in order, the first after the last |
+| `Start` | lists the shown tab's workspace and every process in the tab to pick a workspace from, then reads one line at the foot, split into words as a shell would, without running one: the first word is the new process's name, the rest its command, with no variables added. A name that is not a segment, or a line with no command, is shown as such and starts nothing. Starts the process at the size of its area if the tab shown would draw it, and otherwise at workspaces' default size; holds it as `pending`, and gives it focus once the tree shows it, if the tab shown draws it |
+| `Run` | calls `run` on the process in focus when it is saved or has exited, at the size of its area |
 | `End` | lists the process in focus and every process below it, and calls `end` only once the user confirms |
-| a process is ended | removes it from every tab: its layout, focus, floats and hidden list |
-| an attach ends with no `Exited`, or the watch ends | makes it again, waiting longer after each failure, up to a few seconds; meanwhile the pane keeps its last screen, marked as out of date |
-| a call is refused or fails | `Unknown`: takes the process as ended. `NotRunning` or `NotReading`: drops the input and marks the pane. A hub call that fails: keeps working, marks the foot of the screen, and makes the call again later. Any other refusal or failure: shows it at the foot of the screen |
+| `Quit` | gives back the terminal and exits |
+| a key or paste is for the process in focus | encodes it in the form an xterm-compatible terminal sends by default, by the modes the process's screen has set: cursor keys and bracketed paste; removes any end-of-paste mark from a paste's text; sends it |
+| an attach sends `Screen(s, b)` or `Resized(s)` | sets its copy of the process's screen to size `s`, then reads on |
+| the user types in it, or its layout changes: a start, an end, a tab shown, a tree change, its terminal resized | lays out again, and resizes every process drawn in the tab shown whose size differs from its area |
+| it draws | draws after any input but a `Tick` or a `Mismatched`, which exits, only the latest state, at most every 16 ms; wraps each frame in a synchronized update |
+| a process exits | keeps its pane with its last screen and a mark of its exit code; sends it no keys or resizes |
+| a process drawn is saved | draws its pane with its command (the tree keeps each process's command) and a mark that it is saved, attaches nothing, and sends it no keys or resizes |
+| the tree shows a process drawn as exited or saved running again | clears the mark and attaches again |
+| a process is ended, or the layout leaves out the process in focus | removes it from the tab, or leaves it undrawn; focus moves to the next drawn process |
+| an attach ends with no `Exited`, or a watch ends | makes it again, waiting twice as long after each failure, from 100 ms up to 5 s; meanwhile the pane keeps its last screen, marked as out of date, and the foot says the watch's part cannot be reached, and why when known, until the watch sends again; a fault that ends a stream answers its call, as below; a stream item not of its shape ends it as failed; what a stream dropped or made again had already sent is dropped; the next call to the stream's daemon connects again |
+| a daemon answers the build `Mismatch` | gives back the terminal and exits, saying a daemon of another build answered, so `godel` is run again once the daemons are restarted |
+| a call is refused or fails | `Unknown`: takes the process as ended. `NotRunning` or `NotReading` of a send or resize: drops the input and shows the refusal at the foot of the screen; an attach refused `NotRunning` draws the pane as saved. A failed attach or watch is a stream ended, as above. Any other refusal or failure: shows it at the foot of the screen |
 
 ## 4. Open assumptions
 
-- **Modified keys arrive in their older form.** A process that would use the
-  newer keyboard protocol gets the older form, since its terminal does not
-  answer that protocol's question. Shift-Enter reaches it as Enter.
-- **Processes get no focus reports.** A process that asks to be told when it
-  gains or loses focus is never told.
-- **One layout rule.** Processes cannot ask for a layout of their own, and
-  the user cannot arrange panes by hand. Deferred: processes publishing
-  layout hints below themselves, and other rules, as add-ons.
-- **A workspace with many processes gives each a small area;** nothing
-  collapses or scrolls them.
-- **Two muxes showing one process share its size;** the one used last sets
-  it, and the other cuts or pads it.
-- **Two muxes with one name share one view,** and each overwrites the
-  other's.
-- **A view change in the last second before the mux crashes is lost.**
-- **A saved view the mux cannot read is dropped,** and the mux opens one tab
-  of `/`, as when a newer view shape cannot read an older one.
-- **The mux keeps no scrollback.** Output that leaves a process's screen
-  cannot be scrolled back to in the mux; a process that scrolls itself
-  still can. Deferred: a copy mode.
-- **Only clipboard writes pass through.** Links, window titles, bells and
-  notifications a process sends are dropped, and a tab not shown shows no
-  sign of activity. Deferred.
-- **A process that starts a synchronized update and never ends it** is
-  drawn a second late, on every frame.
-- **Selecting text with the mouse in a process that takes mouse reports**
-  needs the user's terminal's own override, usually Shift.
+- **Views are kept per build:** a build that does not know the stored shape
+  declares its own, so two builds alternating on one hub each see the other's
+  view as `Empty`.
+- **A watcher whose client has gone stays registered** until the next change of
+  its view drops it; a view's slot in the daemon is never evicted.
+- **A call made after a daemon goes and before the frontend's stream to it ends
+  fails once:** it shows at the foot, and the next call connects again. A call
+  is never made again, since a `send` made twice would type its keys twice; a
+  stream is made again.
+- **A stream ended by a refusal the frontend does not handle is not made
+  again:** the refusal shows at the foot; no part sends one today.
+- **A failed or refused resize is asked again** only after the process reports a
+  size or the area changes, not on the next key.
+- **A process that ends and runs again while the tree watch is made again** may
+  stay drawn as exited until its next change.
+- **A terminal of 2 rows or fewer** draws its one pane row over the tab or foot
+  line.
+- **The frontend's edges and `mux-views-hub` are not run against a real
+  workspaces or hub;** they are tested against stand-ins on `wire-rpc-socket`
+  serving each part's own `describe()`, so every call they make is checked
+  against that part's contract, with scripted answers and no holder, terminal
+  or store.
+- **No test checks that raw mode is turned off,** since it writes no bytes; the
+  guard and the panic hook each turn it off.
+- **The serials' `admit`, which drops an old stream's items, is checked, not its
+  wiring in `run`:** that each stream's items carry its serial, tagged in the
+  one task that holds it, and that every input from the daemons passes `admit`.
+- **A tab this frontend opens and that is closed before the view watch shows
+  it** is shown whenever a later view holds it, until the user opens another.
+- **One mux daemon runs at a time;** a second would hold views apart from the
+  first and overwrite them.
+- **While the hub is down, no view changes,** and a view not yet loaded cannot
+  be served; frontends keep the view they last had.
+- **A process that clears `GODEL_PATH` and starts a frontend** gets one that
+  calls as `/`, the user.
+- **No command runs the frontend yet;** `run` takes the view's name.
+  `godel [view]`, with `main` unless named, is deferred.
+- **`describe()` declares `name` as text** until wire gives `Segment` a schema;
+  the server still answers a name that is not a segment `Malformed(BadParams)`.
+- **The frontend gives alternate scroll back on, whatever it was before.**
+- **A frontend's shown tab and focus are not kept;** a frontend started again
+  shows the first tab, with focus on the first process in tree order.
+- **The frontend keeps no scrollback,** so the history an agent CLI writes to
+  its main screen cannot be scrolled back to in it. Deferred, first of all.
+- **One layout rule, with no way to set panes aside.** A tab with many processes
+  leaves some out. Deferred: floating, hiding and zooming panes, and layout rules
+  processes ask for.
+- **No mouse.** The frontend takes no mouse reports, so the user's terminal
+  selects text itself, and a process that asks for mouse reports gets none.
+  Deferred.
+- **Keypad keys arrive as their main keys,** and modified keys in their older
+  form: Shift-Enter reaches a process as Enter, since
+  [workspaces](../../workspaces/docs/design.md) does not answer the newer
+  keyboard protocol's question.
+- **Processes get no focus reports,** and the frontend does not follow its own
+  terminal's focus.
+- **Nothing passes through but keys and screens.** Clipboard writes, links,
+  titles, bells, notifications and a process's own synchronized updates are
+  dropped, and a tab not shown shows no sign of activity. Deferred.

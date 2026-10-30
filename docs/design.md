@@ -132,8 +132,7 @@ godel mux           mux core + its server; its views saved in the hub
 godel [view]        the user's frontend: a driving mux adapter that draws
                     a view, `main` unless named; no view takes a
                     part's name, so `godel <part>` is always the part
-                    (planned guard: the frontend refuses a view
-                    named as a part)
+                    (guard: `a_view_named_as_a_part_is_refused`)
 godel <part> <call> one call, from the command line
 ```
 
@@ -186,8 +185,7 @@ Paths compare by whole segments, so `/a/bc` is not below `/a/b`.
 view (one per name)             workspaces tree
 ├─ tab
 │  ├─ pane ·················▶  process
-│  ├─ pane ·················▶  process
-│  └─ float ················▶  process
+│  └─ pane ·················▶  process
 └─ tab
    └─ pane ·················▶  process
 
@@ -196,28 +194,30 @@ not shown ··················▶  process
 
 A pane shows one process; a process is shown in any number of panes, in any number
 of views, or in none. A frontend draws one view, and any number of frontends may
-draw the same one. A view's arrangement is its own and never changes the
+draw the same one. A view's tabs are its own and never change the
 workspaces tree.
 
 ## Reach
 
 ```
-user ── keys ──▶ frontend ──▶ mux ─────────────▶ workspaces, hub
-                    └── keys and screens ──────▶ workspaces
+user ── keys ──▶ frontend ──▶ mux ─────────────▶ hub
+                    └── keys, screens, starts ─▶ workspaces
 user ── godel <part> <call> ──── as / ─────────▶ any part
 agent ── its bridge ──── as the agent's path ──▶ mux, workspaces, hub
 command ── godel <part> <call> ── as itself ───▶ any part, within its reach
 ```
 
 - **A call is made as a caller,** the path whose reach it has. Every `godel`
-  command, the frontend included, calls as `GODEL_PATH`, the path workspaces gives
-  each process it runs, and as `/` only where it is not set; a value that is not a
-  path is a usage error. A bridge always calls as its
+  command calls as `GODEL_PATH`, the path workspaces gives each process it runs,
+  and as `/` only where it is not set; a value that is not a path is a usage
+  error. The frontend refuses to start where it is set, so it always calls as
+  `/`. A bridge always calls as its
   agent's path, never as one the agent names.
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
-- **Focus is the frontend's alone,** and only the user moves it. Agents may change
-  a view's arrangement, through the calls their bridge offers.
+- **Focus is the frontend's alone,** and only the user moves it, or a process, a
+  tab or the layout leaving it. Agents may open and close a view's tabs, through
+  the calls their bridge offers.
 
 ## Data flow
 
@@ -225,11 +225,11 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
 user ──keys──▶ frontend ──input──▶ workspaces ──▶ process
 user ◀─screen─ frontend ◀─output── workspaces ◀── process
 
-user ──action──▶ frontend ──▶ mux ──▶ workspaces    start, end processes
-                                  └─▶ hub           save the view
+user ──action──▶ frontend ──▶ workspaces           start, end processes
+                         └──▶ mux ──▶ hub           open, close, save the view
 workspaces ──▶ hub                                  keep the tree
 
-agent ──▶ bridge ──▶ mux                            arrange its views
+agent ──▶ bridge ──▶ mux                            open and close tabs
                  ├─▶ workspaces                     start, end, watch processes
                  └─▶ hub                            publish its state and data, read
 
@@ -270,9 +270,9 @@ command ──▶ godel ──▶ hub                           publish, subscri
 | 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; planned: a process keeps running and stays attachable after every godel daemon restarts |
 | 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
-| 4 | one process corrupting another's data or ending another's process | hub and workspaces tests `access` |
-| 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one` |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces); planned: for the other parts, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access` |
+| 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one`; frontend test `only_end_ends_a_process` (the mux's share) |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); planned: for the other parts, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.
@@ -282,21 +282,24 @@ The rules that span parts, each guarded in the part that keeps it:
 | rule | guard |
 |---|---|
 | nothing kept runs again unasked | workspaces test `a_restart_runs_nothing` (workspaces' share, with a fake tree) |
-| a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); planned: mux, after each operation, the topic holds what the mux holds |
+| a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); mux test `the_topic_holds_the_view_after_each_call` |
 | a bridge calls only as its agent | planned: bridge: a call naming another caller is made as the agent all the same |
-| only the user moves focus | planned: frontend: no call from outside it changes its focus |
-| the mux is never on the work path | planned: structure: the mux core names no terminal output or input type |
+| only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
+| the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
 
 ## Open assumptions
 
-- **Only the hub's and workspaces' cores are split from their adapters;**
-  hub-rpc-socket and workspaces-rpc-socket can serve them, and workspaces'
-  holders speak the call format, but no daemon runs any part yet (deferred:
-  `godel hub`, `godel workspaces`). Workspaces keeps no tree yet (deferred:
+- **Only the hub's, workspaces' and the mux's cores are split from their
+  adapters;** hub-rpc-socket, workspaces-rpc-socket and mux-rpc-socket can serve
+  them, and workspaces' holders speak the call format, but no `godel` command
+  runs a daemon or the frontend yet (deferred: `godel hub`, `godel workspaces`,
+  `godel mux`, `godel [view]`). Workspaces keeps no tree yet (deferred:
   `workspaces-tree-hub`). Every other part is defined in its design before code.
-- **A process's screen survives re-attaching**, so a newly opened frontend sees
-  its current state. Workspaces guards its share (`late_attach_sees_current_screen`);
-  the frontend's is not yet verified.
+- **A process's screen survives re-attaching end to end**, so a newly opened
+  frontend sees its current state: workspaces guards its share
+  (`late_attach_sees_current_screen`), and the frontend draws each pane from the
+  screen its attach begins with (`mux-frontend-tui` `tests/draw.rs`
+  `the_example_tab`), but no test runs a frontend against a real workspaces.
 - **A process that clears the path workspaces gave it calls as the user,** and so
   can overwrite or redeclare the state a part keeps, such as `/workspaces`, which
   that part then reads back as it was left.
@@ -307,7 +310,7 @@ The rules that span parts, each guarded in the part that keeps it:
 - **While the hub is down, workspaces keeps every process running but cannot keep
   the tree,** so a start then is kept only once the hub is back, and a machine
   restart meanwhile loses it.
-- **An agent that rearranges a view moves panes under the user's eyes.**
+- **An agent that opens or closes a tab changes a view under the user's eyes.**
 - **A change to a holder's own calls strands the holders started before it:** their
   processes keep running, but no daemon of the new version reaches them until
   they end.

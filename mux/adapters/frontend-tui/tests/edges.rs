@@ -1,0 +1,553 @@
+//! The frontend's edges against stand-in mux and workspaces daemons on
+//! `wire-rpc-socket`, each serving its part's own `describe()`, so every call
+//! the frontend makes is checked against that part's contract: keys reach
+//! `send`, also while a slow `end` runs, a start and a run reach workspaces, a
+//! lost attach or one that sends a wrong item is made again, one ended by a
+//! refusal is that refusal, what a dropped stream sent is dropped, a call
+//! after workspaces restarts reaches the new daemon, and a daemon of another
+//! build ends the frontend saying why.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use mux_frontend_tui::run::{Daemons, Serials, edges};
+use mux_frontend_tui::{Held, TermSize, start};
+use serde_json::{Map, Value, json};
+use tokio::net::UnixListener;
+use tokio::sync::{mpsc, oneshot};
+use wire::{Build, Bytes, Describe, Fault, Path};
+use wire_rpc_socket::{Answer, Handler, serve};
+
+/// The build the frontend runs.
+const BUILD: &str = "test-1";
+/// How long the stand-in workspaces' `end` takes to answer.
+const END_TAKES: Duration = Duration::from_secs(2);
+
+/// Every call a stand-in answered, and the senders of the streams it holds open.
+#[derive(Default)]
+struct Record {
+    calls: Vec<(String, Map<String, Value>)>,
+    attaches: Vec<mpsc::Sender<Result<Value, Fault>>>,
+    watches: Vec<mpsc::Sender<Result<Value, Fault>>>,
+}
+
+type Shared = Arc<Mutex<Record>>;
+
+/// A stream that sends `items` and stays open while its sender is kept.
+fn stream(items: Vec<Value>) -> (mpsc::Sender<Result<Value, Fault>>, Answer) {
+    let (tx, rx) = mpsc::channel(16);
+    for item in items {
+        let _ = tx.try_send(Ok(item));
+    }
+    (tx, Answer::Stream(rx))
+}
+
+struct Mux {
+    describe: Describe,
+    record: Shared,
+}
+
+impl Handler for Mux {
+    fn describe(&self) -> &Describe {
+        &self.describe
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        _caller: Path,
+        params: Map<String, Value>,
+    ) -> Result<Answer, Fault> {
+        let mut record = self.record.lock().expect("not poisoned");
+        record.calls.push((method.into(), params));
+        let view = json!({"tabs": ["/"]});
+        if method == "watch" {
+            let (tx, answer) = stream(vec![view]);
+            record.watches.push(tx);
+            return Ok(answer);
+        }
+        Ok(Answer::Value(view))
+    }
+}
+
+struct Workspaces {
+    describe: Describe,
+    record: Shared,
+}
+
+impl Handler for Workspaces {
+    fn describe(&self) -> &Describe {
+        &self.describe
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        _caller: Path,
+        params: Map<String, Value>,
+    ) -> Result<Answer, Fault> {
+        if method == "end" {
+            self.record
+                .lock()
+                .expect("not poisoned")
+                .calls
+                .push((method.into(), params));
+            // As workspaces' end does, waiting out a process's grace.
+            tokio::time::sleep(END_TAKES).await;
+            return Ok(Answer::Value(Value::Null));
+        }
+        let mut record = self.record.lock().expect("not poisoned");
+        record.calls.push((method.into(), params));
+        match method {
+            "watch" => {
+                let a = json!({"Changed": {
+                    "path": "/a",
+                    "command": {"argv": ["sh"], "env": []},
+                    "status": "Running",
+                }});
+                let (tx, answer) = stream(vec![a, json!("Live")]);
+                record.watches.push(tx);
+                Ok(answer)
+            }
+            "attach" => {
+                let size = json!({"rows": 22, "cols": 80});
+                let screen = json!({"Screen": [size, Bytes(b"$ ".to_vec())]});
+                let (tx, answer) = stream(vec![screen]);
+                record.attaches.push(tx);
+                Ok(answer)
+            }
+            _ => Ok(Answer::Value(Value::Null)),
+        }
+    }
+}
+
+/// A daemon served on a runtime of its own, on a thread of its own, so that
+/// stopping it, by dropping this, closes every connection it holds, as a
+/// daemon's exit does.
+struct Apart {
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn apart<H: Handler>(socket: &PathBuf, build: Build, handler: H) -> Apart {
+    let listener = std::os::unix::net::UnixListener::bind(socket).expect("binds");
+    listener.set_nonblocking(true).expect("does not block");
+    let (stop, stopped) = oneshot::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async move {
+            let listener = UnixListener::from_std(listener).expect("a listener");
+            tokio::select! {
+                () = serve(listener, build, Arc::new(handler)) => {}
+                _ = stopped => {}
+            }
+        });
+    });
+    Apart {
+        stop: Some(stop),
+        thread: Some(thread),
+    }
+}
+
+impl Drop for Apart {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Stand-in mux and workspaces daemons serving as `build`; workspaces is
+/// served apart, so a test can restart it.
+struct Stand {
+    daemons: Daemons,
+    build: Build,
+    mux: Shared,
+    workspaces: Shared,
+    serving: Option<Apart>,
+    _dir: tempfile::TempDir,
+}
+
+fn workspaces_on(socket: &PathBuf, build: &Build, record: &Shared) -> Apart {
+    let handler = Workspaces {
+        describe: workspaces::calls::describe(),
+        record: Arc::clone(record),
+    };
+    apart(socket, build.clone(), handler)
+}
+
+fn stand_in(build: &str) -> Stand {
+    let dir = tempfile::tempdir().expect("a dir");
+    let daemons = Daemons {
+        mux: dir.path().join("mux.sock"),
+        workspaces: dir.path().join("workspaces.sock"),
+    };
+    let (mux, workspaces) = (Shared::default(), Shared::default());
+    let build = Build(build.into());
+    tokio::spawn(serve(
+        UnixListener::bind(&daemons.mux).expect("binds"),
+        build.clone(),
+        Arc::new(Mux {
+            describe: mux::describe(),
+            record: Arc::clone(&mux),
+        }),
+    ));
+    let serving = Some(workspaces_on(&daemons.workspaces, &build, &workspaces));
+    Stand {
+        daemons,
+        build,
+        mux,
+        workspaces,
+        serving,
+        _dir: dir,
+    }
+}
+
+impl Stand {
+    /// Stops the stand-in workspaces and serves it again on its socket,
+    /// recording to the same record.
+    fn restart_workspaces(&mut self) {
+        drop(self.serving.take());
+        std::fs::remove_file(&self.daemons.workspaces).expect("the socket is removed");
+        let socket = &self.daemons.workspaces;
+        self.serving = Some(workspaces_on(socket, &self.build, &self.workspaces));
+    }
+}
+
+/// A writer whose bytes a test reads.
+#[derive(Clone, Default)]
+struct Written(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("not poisoned")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Written {
+    fn len(&self) -> usize {
+        self.0.lock().expect("not poisoned").len()
+    }
+
+    /// What was written from byte `from` on, as text.
+    fn since(&self, from: usize) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("not poisoned")[from..]).into_owned()
+    }
+}
+
+/// Starts the frontend of view `main` on the stand-ins; keys go in through
+/// the sender.
+fn frontend(
+    stand: &Stand,
+) -> (
+    tokio::task::JoinHandle<Result<(), String>>,
+    mpsc::Sender<Event>,
+) {
+    frontend_to(stand, std::io::sink())
+}
+
+/// As [`frontend`], drawing to `out`.
+fn frontend_to<W: Write + Send + 'static>(
+    stand: &Stand,
+    out: W,
+) -> (
+    tokio::task::JoinHandle<Result<(), String>>,
+    mpsc::Sender<Event>,
+) {
+    let (model, effects) = start("main", false, TermSize { rows: 24, cols: 80 }).expect("starts");
+    let (keys, events) = mpsc::channel(8);
+    let daemons = Daemons {
+        mux: stand.daemons.mux.clone(),
+        workspaces: stand.daemons.workspaces.clone(),
+    };
+    let running = tokio::spawn(edges(
+        model,
+        effects,
+        daemons,
+        Build(BUILD.into()),
+        events,
+        out,
+    ));
+    (running, keys)
+}
+
+fn count(record: &Shared, method: &str) -> usize {
+    let record = record.lock().expect("not poisoned");
+    record.calls.iter().filter(|(m, _)| m == method).count()
+}
+
+/// Waits until `done` holds, for at most `within`.
+async fn until(within: Duration, done: impl Fn() -> bool) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < within {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    done()
+}
+
+#[tokio::test]
+async fn a_typed_key_reaches_send() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    keys.send(Event::Key(x))
+        .await
+        .expect("the frontend reads keys");
+    let sent = || {
+        let record = ws.lock().expect("not poisoned");
+        record.calls.iter().any(|(m, p)| {
+            m == "send" && p["path"] == "/a" && p["bytes"] == json!(Bytes(b"x".to_vec()))
+        })
+    };
+    assert!(until(Duration::from_secs(5), sent).await, "no send of x");
+    assert!(count(&stand.mux, "watch") >= 1);
+}
+
+fn press(code: KeyCode, modifiers: KeyModifiers) -> Event {
+    Event::Key(KeyEvent::new(code, modifiers))
+}
+
+fn sent(record: &Shared, bytes: &[u8]) -> bool {
+    let record = record.lock().expect("not poisoned");
+    record
+        .calls
+        .iter()
+        .any(|(m, p)| m == "send" && p["bytes"] == json!(Bytes(bytes.to_vec())))
+}
+
+#[tokio::test]
+async fn a_slow_end_does_not_hold_up_typing() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+
+    let none = KeyModifiers::NONE;
+    for key in [
+        press(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        press(KeyCode::Char('e'), none),
+        press(KeyCode::Char('y'), none),
+    ] {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+    assert!(until(Duration::from_secs(5), || count(ws, "end") == 1).await);
+    keys.send(press(KeyCode::Char('x'), none))
+        .await
+        .expect("the frontend reads keys");
+    assert!(
+        until(Duration::from_millis(500), || sent(ws, b"x")).await,
+        "a key typed while end runs waits for it"
+    );
+}
+
+#[tokio::test]
+async fn an_ended_attach_is_made_again() {
+    let stand = stand_in(BUILD);
+    let (_running, _keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+
+    // Ending the stand-in's attach stream ends the frontend's attach.
+    ws.lock().expect("not poisoned").attaches.clear();
+    assert!(
+        until(Duration::from_secs(1), || count(ws, "attach") == 2).await,
+        "no new attach within 1 s"
+    );
+}
+
+/// Sends `item` on the stand-in's first attach stream.
+async fn on_the_attach(ws: &Shared, item: Result<Value, Fault>) {
+    let attach = ws.lock().expect("not poisoned").attaches[0].clone();
+    attach.send(item).await.expect("the attach is open");
+}
+
+/// An attach the stand-in ends with `NotRunning` is that refusal: the pane is
+/// saved, so it is not made again and takes no keys.
+#[tokio::test]
+async fn an_attach_ended_by_a_refusal_is_that_refusal() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+
+    let refused = Fault::Refused {
+        name: "NotRunning".into(),
+        text: "it is saved".into(),
+    };
+    on_the_attach(ws, Err(refused)).await;
+    assert!(
+        !until(Duration::from_secs(1), || count(ws, "attach") > 1).await,
+        "the refused attach was taken as lost"
+    );
+    keys.send(press(KeyCode::Char('x'), KeyModifiers::NONE))
+        .await
+        .expect("the frontend reads keys");
+    assert!(
+        !until(Duration::from_millis(500), || sent(ws, b"x")).await,
+        "a saved pane took a key"
+    );
+}
+
+/// An attach item not of an attach's shape ends it as failed, so it is made
+/// again.
+#[tokio::test]
+async fn an_attach_sending_what_it_does_not_send_is_made_again() {
+    let stand = stand_in(BUILD);
+    let (_running, _keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+
+    on_the_attach(ws, Ok(json!("not an output"))).await;
+    assert!(
+        until(Duration::from_secs(1), || count(ws, "attach") == 2).await,
+        "no new attach within 1 s"
+    );
+}
+
+#[tokio::test]
+async fn a_daemon_of_another_build_ends_the_frontend_saying_why() {
+    let stand = stand_in("other");
+    let (running, _keys) = frontend(&stand);
+    let ended = tokio::time::timeout(Duration::from_secs(5), running)
+        .await
+        .expect("the frontend ends")
+        .expect("it does not panic");
+    let why = ended.expect_err("an error");
+    assert!(why.contains("restart"), "{why}");
+}
+
+/// Once workspaces is stopped and served again, and the frontend's watch of
+/// it is made again, the next key reaches the new daemon: no call goes on a
+/// connection to the stopped one, and none fails.
+#[tokio::test]
+async fn a_call_after_a_restart_reaches_the_new_daemon() {
+    let mut stand = stand_in(BUILD);
+    let written = Written::default();
+    let (_running, keys) = frontend_to(&stand, written.clone());
+    let ws = Arc::clone(&stand.workspaces);
+    assert!(until(Duration::from_secs(5), || count(&ws, "attach") == 1).await);
+    let key = |c| press(KeyCode::Char(c), KeyModifiers::NONE);
+    keys.send(key('x')).await.expect("the frontend reads keys");
+    assert!(until(Duration::from_secs(5), || sent(&ws, b"x")).await);
+
+    let restarted = written.len();
+    stand.restart_workspaces();
+    let made_again = || count(&ws, "watch") == 2 && count(&ws, "attach") == 2;
+    assert!(
+        until(Duration::from_secs(5), made_again).await,
+        "the watch and the attach are made again"
+    );
+    keys.send(key('y')).await.expect("the frontend reads keys");
+    assert!(
+        until(Duration::from_secs(2), || sent(&ws, b"y")).await,
+        "the key after the restart was lost"
+    );
+    let shown = written.since(restarted);
+    assert!(!shown.contains("failed"), "a call failed: {shown:?}");
+}
+
+/// The params of the stand-in's first `method` call, once one is made.
+async fn first(record: &Shared, method: &str) -> Option<Map<String, Value>> {
+    until(Duration::from_secs(5), || count(record, method) >= 1).await;
+    let record = record.lock().expect("not poisoned");
+    record
+        .calls
+        .iter()
+        .find(|(m, _)| m == method)
+        .map(|(_, p)| p.clone())
+}
+
+/// A run of a saved pane and a typed start reach workspaces, past its
+/// contract's checks, at the size of the pane's area.
+#[tokio::test]
+async fn a_run_and_a_start_reach_workspaces() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let refused = Fault::Refused {
+        name: "NotRunning".into(),
+        text: "it is saved".into(),
+    };
+    on_the_attach(ws, Err(refused)).await;
+
+    let (none, enter) = (
+        KeyModifiers::NONE,
+        press(KeyCode::Enter, KeyModifiers::NONE),
+    );
+    let ctrl_space = || press(KeyCode::Char(' '), KeyModifiers::CONTROL);
+    // The pane is saved once the refusal arrives, which no call shows: ask
+    // for the run until it is made.
+    let began = Instant::now();
+    while count(ws, "run") == 0 && began.elapsed() < Duration::from_secs(5) {
+        for key in [ctrl_space(), press(KeyCode::Char('r'), none)] {
+            keys.send(key).await.expect("the frontend reads keys");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let mut typed = vec![ctrl_space(), press(KeyCode::Char('s'), none), enter.clone()];
+    typed.extend("b sh -i".chars().map(|c| press(KeyCode::Char(c), none)));
+    typed.push(enter);
+    for key in typed {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+
+    let run = first(ws, "run").await.expect("a run");
+    assert_eq!(run["path"], "/a");
+    assert_eq!(run["size"], json!({"rows": 22, "cols": 80}));
+    let start = first(ws, "start").await.expect("a start");
+    assert_eq!(start["path"], "/b");
+    assert_eq!(start["command"], json!({"argv": ["sh", "-i"], "env": []}));
+    assert!(start.contains_key("size"), "{start:?}");
+}
+
+/// What a held stream sent before it was dropped, or before one made again
+/// at the same path replaced it, is not admitted, so it never reaches `step`
+/// as the new stream's; what came from no stream always is.
+#[test]
+fn an_old_streams_items_are_dropped() {
+    let mut serials = Serials::default();
+    let attach = Held::Attach(Path::parse("/a").expect("a path"));
+    let from = |held: &Held, serial| Some((held.clone(), serial));
+    let old = serials.begin(&attach);
+    assert!(serials.admit(from(&attach, old).as_ref()));
+    let new = serials.begin(&attach);
+    assert!(
+        !serials.admit(from(&attach, old).as_ref()),
+        "a replaced stream's item"
+    );
+    assert!(serials.admit(from(&attach, new).as_ref()));
+    let tree = serials.begin(&Held::Tree);
+    assert!(
+        serials.admit(from(&attach, new).as_ref()),
+        "another stream is apart"
+    );
+    serials.end(&attach);
+    assert!(
+        !serials.admit(from(&attach, new).as_ref()),
+        "a dropped stream's item"
+    );
+    assert!(serials.admit(from(&Held::Tree, tree).as_ref()));
+    assert!(serials.admit(None), "an input from no stream");
+}

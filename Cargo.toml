@@ -1,5 +1,5 @@
 [workspace]
-members = ["godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty"]
+members = ["godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty"]
 resolver = "3"
 
 [workspace.package]
@@ -9,15 +9,19 @@ publish = false
 
 [workspace.dependencies]
 base64 = "0.23.1"
+crossterm = "0.29.0"
 directories = "6.0.0"
 futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
+insta = "1.49.0"
 jsonschema = { version = "0.60.2", default-features = false }
 proptest = "1.12.0"
 pty-process = { version = "0.5.4", features = ["async"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+shell-words = "1.1.1"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false }
@@ -29,6 +33,7 @@ hub-clock-system = { path = "hub/adapters/clock-system" }
 hub-datastore-sqlite = { path = "hub/adapters/datastore-sqlite" }
 hub-live-tokio = { path = "hub/adapters/live-tokio" }
 hub-rpc-socket = { path = "hub/adapters/rpc-socket" }
+mux = { path = "mux" }
 wire = { path = "wire" }
 wire-rpc-socket = { path = "wire/adapters/rpc-socket" }
 workspaces = { path = "workspaces" }

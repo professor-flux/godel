@@ -1,0 +1,30 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: "shown(&picking, 24, 80)"
+---
+"[/]                                                                             "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"start in:  /  [/a]  /b                                                          "
+
+cursor: 0,1

@@ -1,0 +1,12 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: "shown(&model, 6, 40)"
+---
+"[/]                                     "
+"                    b                   "
+"                                        "
+"                                        "
+"                                        "
+"                                        "
+
+cursor: 0,0

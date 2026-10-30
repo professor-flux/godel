@@ -1,0 +1,30 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: "shown(&typing, 24, 80)"
+---
+"[/]                                                                             "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"                                                                                "
+"start in /a: wx                                                                 "
+
+cursor: 15,23
