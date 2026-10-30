@@ -78,8 +78,16 @@ server or a frontend; a driving adapter may run in an OS process of its own and
 reach its core over the call format. State an adapter keeps, such as a
 frontend's focus, is pure logic of its own beside its effects.
 
+**A core names no other part.** What a part needs from a part below it is a
+port in its own terms, such as workspaces' "keep my tree", and the adapter that
+fills it is the only code that knows the other part: it translates to that
+part's contract, which the part's core exports at its root, and reaches the
+running part over the call format. A change inside one part then touches at most
+the adapters at its border, never another core.
+
 The runtime picks each core's adapters and wires them. Every part offers its
-calls through one server that serves any core, and the command line and agent
+calls through one server that serves any core, answered for that core by a
+driving adapter of its own, `<part>-rpc-socket`; the command line and agent
 tools are built from one description of those calls. Adapters are named and
 placed as the [conventions](conventions.md#crates) say.
 
@@ -99,9 +107,10 @@ layer 0     hub          depends on no part
 foundation  wire ◀────── every part
 ```
 
-A part depends only on parts in layers below it, and on the foundation; an
-adapter, only on its own core, what that core may use, the socket adapter
-`wire-rpc-socket`, and the crates its port needs. Parts in one layer
+A part depends only on parts in layers below it, and on the foundation, and
+only through its adapters: a core depends on the foundation alone; an adapter,
+on its own core, the foundation, the cores of parts below it for their
+contracts, the socket adapter `wire-rpc-socket`, and the crates its port needs. Parts in one layer
 never depend on each other, so each layer's parts are built side by side, lowest
 first. The runtime holds no behaviour of its own: it only wires cores to adapters
 and starts each in its role.
@@ -121,7 +130,10 @@ godel workspaces    workspaces core + its terminals, scopes + its server
   └─ holder         one per process, each in a scope of its own
 godel mux           mux core + its server; its views saved in the hub
 godel [view]        the user's frontend: a driving mux adapter that draws
-                    a view, `main` unless named
+                    a view, `main` unless named; no view takes a
+                    part's name, so `godel <part>` is always the part
+                    (planned guard: the frontend refuses a view
+                    named as a part)
 godel <part> <call> one call, from the command line
 ```
 
@@ -135,8 +147,11 @@ bridge runs for its agent, started by that agent's harness.
 **Upgrading.** The user restarts the daemons after replacing `godel`; holders keep
 every process running across it (invariant 1). Every connection starts by
 comparing builds, and a caller and a daemon of different builds make no call
-rather than misread one. A part reads state it kept under an older shape through
-the hub's versions (invariant 3).
+rather than misread one. A holder is the one exception: it is reached by the
+version of its own calls in place of the build, so a holder started before an
+upgrade stays reachable while those calls are unchanged (workspaces test
+`holder_calls_match_their_version`). A part reads state it kept under an older
+shape through the hub's versions (invariant 3).
 
 ## Topologies
 
@@ -252,11 +267,11 @@ command ──▶ godel ──▶ hub                           publish, subscri
 | Invariant | Failure it prevents | Guard |
 |---|---|---|
 | 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_server`, `an_unreadable_holder_keeps_its_process`; planned: a process keeps running and stays attachable after every godel daemon restarts |
-| 2 | a change inside one part breaks another | planned: structure check: a core's manifest names no part's crate but the foundation and the cores below it, and an adapter's no part's crate but its own core's, what that core may name, and `wire-rpc-socket` |
+| 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
 | 4 | one process corrupting another's data or ending another's process | hub and workspaces tests `access` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one` |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire only, the foundation every core names); planned: per part, a check that its core's manifest, and everything it pulls in, names no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire only, the foundation every core names); planned: per part, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.
@@ -290,6 +305,9 @@ The rules that span parts, each guarded in the part that keeps it:
   the tree,** so a start then is kept only once the hub is back, and a machine
   restart meanwhile loses it.
 - **An agent that rearranges a view moves panes under the user's eyes.**
+- **A change to a holder's own calls strands the holders started before it:** their
+  processes keep running, but no daemon of the new version reaches them until
+  they end.
 - **The daemons' footprint is unmeasured.** An idle daemon is expected to use no
   CPU, and each process a holder of a few megabytes. Planned guards: idle daemons
   add no CPU time over ten seconds, and twenty processes stay within a memory

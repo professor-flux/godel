@@ -41,7 +41,7 @@ build    : Build → Matched(Build) | Mismatch(Build)
 | `Malformed` | the request itself was wrong, by JSON-RPC's own errors |
 | `Schema` | a JSON Schema (2020-12) |
 | `Describe` | every call a part offers, what each takes, what it answers, and, for a stream, what each item is; `caller` is never among a call's params, no call is named `build`, no name repeats, and no required param follows an optional one |
-| `build` | the first call on every connection: the caller gives its build, and the daemon answers its own, as `Matched` or `Mismatch` |
+| `build` | the first call on every connection: the caller gives its build, and the daemon answers its own, as `Matched` or `Mismatch`; a build is text wire never reads, and the server is reached by whichever one it gives |
 
 - **A request's fields are named,** the same names as in its part's contract, so a
   call reads the same as JSON, as a command line and as an agent tool.

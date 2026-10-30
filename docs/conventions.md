@@ -26,11 +26,16 @@ Cargo.toml                    workspace: members, shared dependency versions, li
 wire/                         foundation: the call format, types only
 wire/adapters/rpc-socket/           crate wire-rpc-socket: serves any core, and calls any part
 hub/                          core
+hub/adapters/rpc-socket/            crate hub-rpc-socket
 hub/adapters/datastore-sqlite/      crate hub-datastore-sqlite
+hub/adapters/live-tokio/            crate hub-live-tokio
+hub/adapters/clock-system/          crate hub-clock-system
 workspaces/                   core
+workspaces/adapters/rpc-socket/     crate workspaces-rpc-socket
 workspaces/adapters/tree-hub/       crate workspaces-tree-hub
 workspaces/adapters/<port>-<adapter>/   crate workspaces-<port>-<adapter>
 mux/                          core
+mux/adapters/rpc-socket/            crate mux-rpc-socket
 mux/adapters/views-hub/             crate mux-views-hub
 mux/adapters/frontend-tui/          crate mux-frontend-tui
 bridge/                       core
@@ -40,22 +45,27 @@ godel/                        binary: wires cores to adapters; every OS process 
 
 - **Every part is a core crate, and each adapter its own crate named
   `<component>-<port>-<adapter>`,** in `<component>/adapters/<port>-<adapter>/`.
-  The port is what the core needs or offers (`datastore`, `terminal`, `scope`,
-  `tree`, `views`, `frontend`, `rpc`); the adapter is what fills it (`sqlite`,
-  `pty`, `systemd`, `tui`, `socket`), or the part it reaches, as `hub` in
-  `workspaces-tree-hub`. Why: a name says which core it serves and which port it fills, a
+  The port is what the core needs or offers (`datastore`, `live`, `clock`,
+  `terminal`, `screen`, `scope`, `holders`, `tree`, `views`, `frontend`, `rpc`);
+  the adapter is what fills it (`sqlite`, `tokio`, `system`, `pty`, `vt100`,
+  `systemd`, `tui`, `socket`), or the part it reaches, as `hub` in
+  `workspaces-tree-hub`. Every core is served by its own
+  `<component>-rpc-socket`, which implements `wire-rpc-socket`'s `Handler` for
+  it. Why: a name says which core it serves and which port it fills, a
   second adapter for a port sits beside the first, and one session owns a
   component's directory whole.
 - **Every crate is a library; `godel` is the only binary.** Why: parts are reused
   as code but run as one executable, one per role (`godel hub`, `godel mux`, …).
-- **A core's manifest names no part's crate but `wire` and the cores below it in
-  the dependency order** (design, invariant 2), and no runtime, socket, store or
-  terminal crate (invariant 6); pure libraries such as `serde` or `thiserror` it may
-  name. It uses only what those parts export at their root. An adapter's names no
-  part's crate but its own core's, what that core may name, and `wire-rpc-socket`,
-  beside the crates its port needs. Why: Cargo then refuses any other dependency at
-  build time, no core reaches an adapter, and no adapter reaches a part its core
-  may not.
+- **A core's normal dependencies name no part's crate but `wire`** (design,
+  invariant 2), and no runtime, socket, store or terminal crate (invariant 6);
+  pure libraries such as `serde` or `thiserror` it may name. Its dev-dependencies
+  may name its own adapters, so one test suite runs against each. An adapter's
+  dependencies name no part's crate but its own core's, `wire`, `wire-rpc-socket`, and the
+  cores of parts below its own in the dependency order, of which it uses only the
+  contract they export at their root, beside the crates its port needs. Why:
+  Cargo then refuses any other dependency at build time, no core reaches an
+  adapter or another part, and only the adapters at a border change when a part
+  below changes.
 - **Dependency versions live once, in the root `[workspace.dependencies]`;** a
   part names a dependency with `workspace = true`. Why: no two parts drift onto
   different versions of one crate.
