@@ -15,6 +15,13 @@ fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> Refused {
     }
 }
 
+/// Whether the process `pid` has stopped on a signal.
+fn is_stopped(pid: u32) -> bool {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("a process's stat");
+    stat.rsplit_once(") ")
+        .is_some_and(|(_, rest)| rest.starts_with('T'))
+}
+
 #[tokio::test]
 async fn end_removes_the_subtree() {
     let fx = Fixture::new();
@@ -192,6 +199,16 @@ async fn end_takes_a_frozen_holder() {
         .status()
         .unwrap();
     assert!(stopped.success());
+    // The signal reaches one thread; until that thread runs, the holder's
+    // others answer.
+    let frozen_by = tokio::time::Instant::now() + WAIT;
+    while !is_stopped(holder) {
+        assert!(
+            tokio::time::Instant::now() < frozen_by,
+            "the holder never stopped"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
 
     let end = tokio::spawn({
         let (ws, path) = (ws.clone(), path.clone());
