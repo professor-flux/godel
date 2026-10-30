@@ -1,4 +1,4 @@
-//! End takes the subtree; a lost holder ends its process.
+//! End takes the subtree; a lost holder saves its process.
 
 mod support;
 
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use support::*;
-use workspaces::{Error, Event, Refused};
+use workspaces::{Error, Event, Refused, Status};
 
 fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> Refused {
     match result {
@@ -112,34 +112,66 @@ async fn end_kills_descendants() {
 }
 
 #[tokio::test]
-async fn holder_death_ends_its_process() {
+async fn holder_death_saves_its_process() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/h");
-    // The process ignores the hangup its terminal's close sends, so only its
-    // holder's scope stopping ends it.
-    let script = "trap '' HUP; echo \"holder=$PPID. process=$$.\"; exec sleep 1000";
-    ws.start(&user(), &path, sh(script), None).await.unwrap();
-    let view = View::attach(&ws, &user(), &path).await;
-    view.until_text("process=").await;
-    view.until(|v| v.contents().matches('.').count() >= 2).await;
-    let (holder, process) = (
-        number(&view.contents(), "holder="),
-        number(&view.contents(), "process="),
-    );
+    let (holder, process) = start_held(&ws, &path).await;
     let mut watch = Watch::open(&ws, &user(), &path).await;
     watch.until_live().await;
 
-    let killed = std::process::Command::new("kill")
-        .args(["-KILL", &holder.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
-
-    let ended = Event::Ended(path.clone());
-    watch.until(|e| *e == ended).await;
+    kill(holder);
+    watch.until(changed_to(&path, Status::Saved)).await;
+    assert!(
+        !watch.events.contains(&Event::Ended(path.clone())),
+        "{:?}",
+        watch.events
+    );
     assert!(gone(process).await, "the process outlived its holder");
+    assert_eq!(fx.scopes(), 0);
+    let mut now = Watch::open(&ws, &user(), &path).await;
+    now.until_live().await;
+    assert!(
+        now.events.iter().any(changed_to(&path, Status::Saved)),
+        "{:?}",
+        now.events
+    );
+
+    // A run brings it back: its kept command, in a holder of its own.
+    let run = ws.run(&user(), &path, None).await.unwrap();
+    assert_eq!(run.command, sh(HELD));
+    assert_eq!(run.status, Status::Running);
+    watch.until(changed_to(&path, Status::Running)).await;
+    let view = View::attach(&ws, &user(), &path).await;
+    view.until(|v| v.contents().matches('.').count() >= 2).await;
+    let again = number(&view.contents(), "process=");
+    assert_ne!(again, process);
+    assert!(alive(again));
+    assert_eq!(fx.scopes(), 1);
+}
+
+#[tokio::test]
+async fn end_removes_a_saved_process() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let path = p("/s");
+    let (holder, _) = start_held(&ws, &path).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+    kill(holder);
+    watch.until(changed_to(&path, Status::Saved)).await;
+
+    ws.end(&user(), &path).await.unwrap();
+    watch.until(|e| *e == Event::Ended(path.clone())).await;
     assert_eq!(refused(ws.attach(&user(), &path).await), Refused::Unknown);
+    assert_eq!(
+        refused(ws.run(&user(), &path, None).await),
+        Refused::Unknown
+    );
+    assert_eq!(refused(ws.end(&user(), &path).await), Refused::Unknown);
+    let mut now = Watch::open(&ws, &user(), &p("/")).await;
+    now.until_live().await;
+    assert!(now.changed().is_empty(), "{:?}", now.events);
     assert_eq!(fx.scopes(), 0);
 }
 
@@ -148,25 +180,51 @@ async fn end_takes_a_frozen_holder() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/frozen");
-    let script = "trap '' HUP; echo \"holder=$PPID. process=$$.\"; exec sleep 1000";
-    ws.start(&user(), &path, sh(script), None).await.unwrap();
-    let view = View::attach(&ws, &user(), &path).await;
-    view.until(|v| v.contents().matches('.').count() >= 2).await;
-    let (holder, process) = (
-        number(&view.contents(), "holder="),
-        number(&view.contents(), "process="),
-    );
-    drop(view);
+    let (holder, process) = start_held(&ws, &path).await;
+    // A saved process below it, which a run would start again.
+    let below = p("/frozen/saved");
+    let mut watch = Watch::open(&ws, &user(), &below).await;
+    let (below_holder, _) = start_held(&ws, &below).await;
+    kill(below_holder);
+    watch.until(changed_to(&below, Status::Saved)).await;
     let stopped = std::process::Command::new("kill")
         .args(["-STOP", &holder.to_string()])
         .status()
         .unwrap();
     assert!(stopped.success());
 
-    tokio::time::timeout(WAIT, ws.end(&user(), &path))
-        .await
+    let end = tokio::spawn({
+        let (ws, path) = (ws.clone(), path.clone());
+        async move { tokio::time::timeout(WAIT, ws.end(&user(), &path)).await }
+    });
+    // While the end waits on the frozen holder, the path is ending: what
+    // starts or runs below it is refused, ahead of whether it exists. A run
+    // where nothing is, refused `Unknown` until the end claims the path,
+    // shows when it has; a run of the saved process would start it.
+    let none = p("/frozen/none");
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while refused(ws.run(&user(), &none, None).await) != Refused::Ending {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the end never claimed its path"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(!end.is_finished(), "the end did not wait on its holder");
+    assert_eq!(
+        refused(ws.run(&user(), &below, None).await),
+        Refused::Ending
+    );
+    let start = ws.start(&user(), &none, sh("true"), None).await;
+    assert_eq!(refused(start), Refused::Ending);
+
+    end.await
+        .unwrap()
         .expect("an end waited on a frozen holder")
         .unwrap();
     assert!(gone(process).await, "the process outlived the end");
     assert_eq!(refused(ws.attach(&user(), &path).await), Refused::Unknown);
+    assert_eq!(refused(ws.attach(&user(), &below).await), Refused::Unknown);
+    watch.until(|e| *e == Event::Ended(below.clone())).await;
+    assert_eq!(fx.scopes(), 0);
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "wire", "wire/adapters/rpc-socket", "workspaces"]
+members = ["godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty"]
 resolver = "3"
 
 [workspace.package]
@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 base64 = "0.23.1"
 directories = "6.0.0"
+futures = { version = "0.3.34", default-features = false, features = ["std", "async-await"] }
 jsonschema = { version = "0.60.2", default-features = false }
 proptest = "1.12.0"
 pty-process = { version = "0.5.4", features = ["async"] }
@@ -30,6 +31,12 @@ hub-live-tokio = { path = "hub/adapters/live-tokio" }
 hub-rpc-socket = { path = "hub/adapters/rpc-socket" }
 wire = { path = "wire" }
 wire-rpc-socket = { path = "wire/adapters/rpc-socket" }
+workspaces = { path = "workspaces" }
+workspaces-holders-socket = { path = "workspaces/adapters/holders-socket" }
+workspaces-rpc-socket = { path = "workspaces/adapters/rpc-socket" }
+workspaces-scope-systemd = { path = "workspaces/adapters/scope-systemd" }
+workspaces-screen-vt100 = { path = "workspaces/adapters/screen-vt100" }
+workspaces-terminal-pty = { path = "workspaces/adapters/terminal-pty" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

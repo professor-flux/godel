@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "KeptCommand": {
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "env": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "argv",
+        "env"
+      ],
+      "type": "object"
+    },
+    "KeptProcess": {
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/KeptCommand"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "command"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "items": {
+    "$ref": "#/$defs/KeptProcess"
+  },
+  "title": "Array_of_KeptProcess",
+  "type": "array"
+}

@@ -58,7 +58,7 @@ async fn no_nesting_variables_reach_a_process() {
     let mut env: Vec<(&str, &str)> = NESTING.iter().map(|name| (*name, "set")).collect();
     env.push(("CLAUDE_CODE_FOO", "kept"));
     env.push(("TERM", "dumb"));
-    let _server = fx.serve("/n", &["sh", "-c", "env > env.txt; echo end > end"], &env);
+    let _daemon = fx.serve("/n", &["sh", "-c", "env > env.txt; echo end > end"], &env);
     fx.file("end", "end").await;
     let text = std::fs::read_to_string(fx.config.root.join("env.txt")).unwrap();
     let vars: Vec<(&str, &str)> = text.lines().filter_map(|l| l.split_once('=')).collect();

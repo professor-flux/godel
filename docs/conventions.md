@@ -32,7 +32,7 @@ hub/adapters/live-tokio/            crate hub-live-tokio
 hub/adapters/clock-system/          crate hub-clock-system
 workspaces/                   core
 workspaces/adapters/rpc-socket/     crate workspaces-rpc-socket
-workspaces/adapters/tree-hub/       crate workspaces-tree-hub
+workspaces/adapters/tree-hub/       crate workspaces-tree-hub (deferred)
 workspaces/adapters/<port>-<adapter>/   crate workspaces-<port>-<adapter>
 mux/                          core
 mux/adapters/rpc-socket/            crate mux-rpc-socket

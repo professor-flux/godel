@@ -72,14 +72,22 @@ async fn slow_watcher_is_dropped() {
     }
 
     let mut received = 0;
+    let mut failed = None;
     let drained = tokio::time::timeout(WAIT, async {
-        while slow.next().await.is_some() {
-            received += 1;
+        while let Some(event) = slow.next().await {
+            match event {
+                Ok(_) => received += 1,
+                Err(e) => failed = Some(e),
+            }
         }
     })
     .await;
     assert!(drained.is_ok(), "the slow watcher's stream never ended");
     assert!(received < 2 * starts, "the slow watcher got every change");
+    assert!(
+        failed.is_some(),
+        "the slow watcher's stream ended with no failure"
+    );
     assert!(
         pace.events.len() > 2 * starts,
         "the reading watcher was dropped"

@@ -1,0 +1,16 @@
+[package]
+name = "workspaces-screen-vt100"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+vt100.workspace = true
+workspaces.workspace = true
+
+[dev-dependencies]
+wire.workspace = true
+
+[lints]
+workspace = true

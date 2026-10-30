@@ -1,9 +1,9 @@
 //! A process's environment.
 
-use std::collections::BTreeMap;
-use std::ffi::OsString;
+use wire::Path;
 
-use crate::{Command, Path};
+use crate::Command;
+use crate::ports::EnvPlan;
 
 /// The variables that mark a terminal multiplexer or an agent session as a
 /// process's parent, as observed from a running agent CLI. A list, never a
@@ -33,24 +33,21 @@ pub(crate) const NESTING: &[&str] = &[
 /// Marks a process as a holder, naming its files; never reaches a process.
 pub(crate) const HOLDER: &str = "GODEL_WORKSPACES_HOLDER";
 
-/// `base` without the nesting variables, then the command's, then
-/// `GODEL_PATH` and `TERM`; never `HOLDER`.
-pub(crate) fn process_env(
-    base: impl IntoIterator<Item = (OsString, OsString)>,
-    command: &Command,
-    path: &Path,
-) -> BTreeMap<OsString, OsString> {
-    let mut env: BTreeMap<OsString, OsString> = base
-        .into_iter()
-        .filter(|(name, _)| !NESTING.iter().any(|n| name == n))
+/// What a process's environment is made of: the names removed from the
+/// environment the holder started with, then the variables added. The
+/// command's come before `GODEL_PATH` and `TERM`; none is `HOLDER`.
+pub(crate) fn plan(command: &Command, path: &Path) -> EnvPlan {
+    let mut remove: Vec<String> = NESTING.iter().map(|n| (*n).to_owned()).collect();
+    remove.push(HOLDER.to_owned());
+    let mut add: Vec<(String, String)> = command
+        .vars()
+        .iter()
+        .filter(|(name, _)| name != HOLDER)
+        .cloned()
         .collect();
-    for (name, value) in command.vars() {
-        env.insert(name.into(), value.into());
-    }
-    env.remove(std::ffi::OsStr::new(HOLDER));
-    env.insert("GODEL_PATH".into(), path.to_string().into());
-    env.insert("TERM".into(), "xterm-256color".into());
-    env
+    add.push(("GODEL_PATH".to_owned(), path.to_string()));
+    add.push(("TERM".to_owned(), "xterm-256color".to_owned()));
+    EnvPlan { remove, add }
 }
 
 #[cfg(test)]
@@ -58,29 +55,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn removes_nesting_keeps_the_rest_and_adds_place() {
-        let base = [
-            ("TMUX", "x"),
-            ("CLAUDECODE", "1"),
-            ("CLAUDE_CODE_FOO", "kept"),
-            ("TERM", "dumb"),
-            ("HOME", "/h"),
-            (HOLDER, "/run/x"),
-        ]
-        .map(|(n, v)| (OsString::from(n), OsString::from(v)));
+    fn plan_strips_and_adds() {
         let command = Command::new("x")
             .env("HOME", "/other")
             .env("A", "b")
             .env(HOLDER, "/run/y");
-        let env = process_env(base, &command, &Path::parse("/a/b").unwrap());
-        let get = |n: &str| env.get(&OsString::from(n)).and_then(|v| v.to_str());
-        assert_eq!(get("TMUX"), None);
-        assert_eq!(get("CLAUDECODE"), None);
-        assert_eq!(get(HOLDER), None);
-        assert_eq!(get("CLAUDE_CODE_FOO"), Some("kept"));
-        assert_eq!(get("HOME"), Some("/other"));
-        assert_eq!(get("A"), Some("b"));
-        assert_eq!(get("GODEL_PATH"), Some("/a/b"));
-        assert_eq!(get("TERM"), Some("xterm-256color"));
+        let plan = plan(&command, &Path::parse("/a/b").unwrap());
+        let mut removed: Vec<&str> = NESTING.to_vec();
+        removed.push(HOLDER);
+        assert_eq!(plan.remove, removed);
+        let pair = |n: &str, v: &str| (n.to_owned(), v.to_owned());
+        assert_eq!(
+            plan.add,
+            vec![
+                pair("HOME", "/other"),
+                pair("A", "b"),
+                pair("GODEL_PATH", "/a/b"),
+                pair("TERM", "xterm-256color"),
+            ]
+        );
     }
 }

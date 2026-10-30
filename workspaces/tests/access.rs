@@ -3,7 +3,7 @@
 mod support;
 
 use support::*;
-use workspaces::{Command, Error, Path, Refused, Segment};
+use workspaces::{Command, Error, Refused};
 
 fn refused(result: Result<impl std::fmt::Debug, Error>) -> Refused {
     match result {
@@ -22,7 +22,7 @@ async fn access() {
             .unwrap();
     }
 
-    // control: start and end reach a path below the caller.
+    // control: start, run and end reach a path below the caller.
     let a = p("/a");
     ws.start(&a, &p("/a/c"), Command::new("cat"), None)
         .await
@@ -30,7 +30,11 @@ async fn access() {
     for path in ["/a", "/b", "/x/y"] {
         let why = refused(ws.start(&a, &p(path), Command::new("cat"), None).await);
         assert_eq!(why, Refused::OutOfReach, "start {path} as /a");
+        let why = refused(ws.run(&a, &p(path), None).await);
+        assert_eq!(why, Refused::OutOfReach, "run {path} as /a");
     }
+    // Run reaches as start does: /a/c is in reach, and running.
+    assert_eq!(refused(ws.run(&a, &p("/a/c"), None).await), Refused::Exists);
     assert_eq!(refused(ws.end(&p("/x"), &a).await), Refused::OutOfReach);
     assert_eq!(
         refused(ws.end(&p("/a/b"), &p("/a/bc")).await),
@@ -62,12 +66,16 @@ async fn access() {
         assert_eq!(why, Refused::OutOfReach, "resize {path} as {caller}");
     }
 
-    // The user reaches every path with every call, but start and end at /,
+    // The user reaches every path with every call, but start, run and end at /,
     // where no process is.
     ws.send(&user(), &p("/a/b"), b"ok\n").await.unwrap();
     ws.resize(&user(), &p("/a/b"), size(24, 80)).await.unwrap();
     let why = refused(ws.start(&user(), &p("/"), Command::new("cat"), None).await);
     assert_eq!(why, Refused::OutOfReach);
+    assert_eq!(
+        refused(ws.run(&user(), &p("/"), None).await),
+        Refused::OutOfReach
+    );
     assert_eq!(refused(ws.end(&user(), &p("/")).await), Refused::OutOfReach);
 
     // A refused call changes nothing: no process is ended, no folder made,
@@ -77,6 +85,14 @@ async fn access() {
     ws.send(&user(), &a, b"").await.unwrap();
     let why = refused(ws.start(&a, &p("/q/r"), Command::new("cat"), None).await);
     assert_eq!(why, Refused::OutOfReach);
+    assert_eq!(
+        refused(ws.run(&a, &p("/x"), None).await),
+        Refused::OutOfReach
+    );
+    assert_eq!(
+        refused(ws.run(&user(), &p("/x"), None).await),
+        Refused::Exists
+    );
     assert!(
         !fx.config.root.join("q").exists(),
         "a refused start made a folder"
@@ -102,6 +118,14 @@ async fn access() {
     );
     assert_eq!(refused(ws.end(&a, &p("/nope")).await), Refused::OutOfReach);
     assert_eq!(
+        refused(ws.run(&a, &p("/nope"), None).await),
+        Refused::OutOfReach
+    );
+    assert_eq!(
+        refused(ws.run(&user(), &p("/nope"), None).await),
+        Refused::Unknown
+    );
+    assert_eq!(
         refused(ws.send(&user(), &p("/nope"), b"").await),
         Refused::Unknown
     );
@@ -124,18 +148,4 @@ async fn access() {
         refused(ws.attach(&user(), &p("/a/b")).await),
         Refused::Unknown
     );
-}
-
-#[test]
-fn bad_segment_is_refused() {
-    for bad in ["", ".", "..", "a/b", "/", "a\0b", "\0"] {
-        assert_eq!(Segment::new(bad), Err(Refused::BadPath), "{bad:?}");
-        assert_eq!(Path::new(["ok", bad]), Err(Refused::BadPath), "{bad:?}");
-    }
-    for bad in ["/..", "/a/../b", "/a//b", "/./a", "a", "/a/"] {
-        assert_eq!(Path::parse(bad), Err(Refused::BadPath), "{bad:?}");
-    }
-    for good in ["...", ".a", "a b", "-", "é"] {
-        assert!(Segment::new(good).is_ok(), "{good:?}");
-    }
 }

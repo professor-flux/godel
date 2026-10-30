@@ -1,11 +1,13 @@
 //! The access rule: what a caller reaches with each kind of call.
 
-use crate::{Caller, Path, Refused};
+use wire::Path;
+
+use crate::{Caller, Refused};
 
 /// The kinds of call, by what they reach.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Reach {
-    /// `start`, `end`: a path below the caller.
+    /// `start`, `run`, `end`: a path below the caller.
     Control,
     /// `attach`, `watch`: a path at or below the caller's workspace.
     View,

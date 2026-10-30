@@ -1,11 +1,13 @@
-//! Late attach sees now; attach has no gap; no viewer stalls a process.
+//! Late attach sees now; attach has no gap; no viewer stalls a process; a
+//! saved process is not running; a flood holds no other call.
 
 mod support;
 
 use std::time::Duration;
 
 use support::*;
-use workspaces::Output;
+use workspaces::calls::fault;
+use workspaces::{Error, Output, Refused, Status};
 
 #[tokio::test]
 async fn late_attach_sees_current_screen() {
@@ -56,16 +58,17 @@ async fn attach_has_no_gap() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/count");
-    let last = 20000;
-    // Bursts of 500 lines with a pause after each, so attaches land mid-run.
+    let last = 40000;
+    // Bursts of 2000 lines with a pause after each, so attaches land mid-run,
+    // most while lines are written; enough attaches to span the run.
     let script = format!(
         "i=0; while [ $i -le {last} ]; do echo $i; i=$((i+1)); \
-         [ $((i % 500)) = 0 ] && sleep 0.05; done; exec sleep 1000"
+         [ $((i % 2000)) = 0 ] && sleep 0.02; done; exec sleep 1000"
     );
     ws.start(&user(), &path, sh(&script), None).await.unwrap();
 
     let mut views = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..80 {
         let view = View::attach(&ws, &user(), &path).await;
         let screen = view.contents();
         let col = view.seen().screen.screen().cursor_position().1;
@@ -115,16 +118,23 @@ async fn slow_viewer_never_stalls_a_process() {
     }
 
     let mut received = 0;
+    let mut failed = None;
     let drained = tokio::time::timeout(WAIT, async {
         while let Some(output) = slow.next().await {
-            if let Output::Bytes(bytes) = output {
-                received += bytes.len();
+            match output {
+                Ok(Output::Bytes(bytes)) => received += bytes.len(),
+                Ok(_) => {}
+                Err(e) => failed = Some(e),
             }
         }
     })
     .await;
     assert!(drained.is_ok(), "the slow viewer's stream never ended");
     assert!(received < 30_000_000, "the slow viewer got everything");
+    assert!(
+        failed.is_some(),
+        "the slow viewer's stream ended with no failure"
+    );
 }
 
 /// The holder's open descriptors.
@@ -148,8 +158,13 @@ async fn dropped_attach_lets_go() {
     drop(view);
 
     let before = descriptors(holder);
+    // Each dropped once its screen is read, so nothing more comes to show
+    // the daemon it has gone.
     for _ in 0..50 {
-        drop(ws.attach(&user(), &path).await.unwrap());
+        let mut attach = ws.attach(&user(), &path).await.unwrap();
+        let screen = tokio::time::timeout(WAIT, attach.next()).await.unwrap();
+        assert!(matches!(screen, Some(Ok(Output::Screen(..)))), "{screen:?}");
+        drop(attach);
     }
     let deadline = tokio::time::Instant::now() + WAIT;
     while descriptors(holder) > before + 5 {
@@ -160,4 +175,229 @@ async fn dropped_attach_lets_go() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+#[tokio::test]
+async fn attach_to_saved_is_not_running() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let path = p("/saved");
+    let (holder, _) = start_held(&ws, &path).await;
+    let mut watch = Watch::open(&ws, &user(), &path).await;
+    watch.until_live().await;
+    kill(holder);
+    watch.until(changed_to(&path, Status::Saved)).await;
+
+    let not_running = Some(Error::Refused(Refused::NotRunning));
+    assert_eq!(ws.attach(&user(), &path).await.err(), not_running);
+    match ws.stream(&user(), "attach", &path).await {
+        Err(wire_rpc_socket::Error::Fault(f)) => assert_eq!(f, fault(Refused::NotRunning.into())),
+        Err(other) => panic!("{other}"),
+        Ok(_) => panic!("an attach to a saved process was served"),
+    }
+    assert_eq!(ws.send(&user(), &path, b"x").await.err(), not_running);
+    let resize = ws.resize(&user(), &path, size(5, 5)).await.err();
+    assert_eq!(resize, not_running);
+}
+
+/// A daemon with fake ports, holding one holder that floods every attach.
+mod flood {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::task::Poll;
+    use std::time::Duration;
+
+    use futures::future::BoxFuture;
+    use futures::stream::BoxStream;
+    use futures::{FutureExt, StreamExt};
+    use serde_json::{Map, Value, json};
+    use wire::{Fault, Path};
+    use workspaces::ports::{Found, HolderConn, Holders, Scope};
+    use workspaces::{Failed, Slot};
+
+    /// How far the flood runs ahead of its viewer: less than a viewer's
+    /// queue, so the daemon never waits to pass an output on.
+    const AHEAD: usize = 4;
+
+    /// How far the viewer has read, and whether the test is over.
+    #[derive(Default)]
+    pub struct Pace {
+        pub read: AtomicUsize,
+        pub over: AtomicBool,
+    }
+
+    /// Ends the flood when it drops, even by a panic, so no task spins on.
+    pub struct Over(pub Arc<Pace>);
+
+    impl Drop for Over {
+        fn drop(&mut self) {
+            self.0.over.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct Conn {
+        path: Path,
+        pace: Arc<Pace>,
+    }
+
+    impl HolderConn for Conn {
+        fn call(
+            &self,
+            method: &str,
+            _params: Map<String, Value>,
+            _within: Duration,
+        ) -> BoxFuture<'_, Result<Value, Fault>> {
+            let answer = match method {
+                "info" => Ok(json!({
+                    "process": {
+                        "path": self.path.to_string(),
+                        "command": { "argv": ["flood"], "env": [] },
+                        "status": "Running",
+                    },
+                    "ending": false,
+                })),
+                _ => Err(Fault::Failed(format!("no {method} here"))),
+            };
+            async move { answer }.boxed()
+        }
+
+        fn stream(
+            &self,
+            method: &str,
+            _params: Map<String, Value>,
+            _within: Duration,
+        ) -> BoxFuture<'_, Result<BoxStream<'static, Result<Value, Failed>>, Fault>> {
+            let items = match method {
+                // Always ready, as a process that writes without pause, yet
+                // never further ahead of its viewer than `AHEAD`.
+                "attach" => {
+                    let pace = self.pace.clone();
+                    let bytes = json!({ "Bytes": wire::Bytes(vec![b'x'; 64]) });
+                    let mut sent = 0;
+                    futures::stream::poll_fn(move |_| {
+                        while sent >= pace.read.load(Ordering::SeqCst) + AHEAD {
+                            if pace.over.load(Ordering::SeqCst) {
+                                return Poll::Ready(None);
+                            }
+                            std::hint::spin_loop();
+                        }
+                        sent += 1;
+                        Poll::Ready(Some(Ok(bytes.clone())))
+                    })
+                    .boxed()
+                }
+                _ => futures::stream::pending().boxed(),
+            };
+            async move { Ok(items) }.boxed()
+        }
+
+        fn died(&self) -> BoxFuture<'static, ()> {
+            futures::future::pending().boxed()
+        }
+
+        fn recorded(&self) -> Option<Path> {
+            Some(self.path.clone())
+        }
+    }
+
+    /// The one holder, found as the daemon opens.
+    pub struct One {
+        pub slot: Slot,
+        pub path: Path,
+        pub pace: Arc<Pace>,
+    }
+
+    impl Holders for One {
+        async fn lock_daemon(&self) -> Result<(), Failed> {
+            Ok(())
+        }
+
+        async fn slots(&self) -> Result<Vec<Slot>, Failed> {
+            Ok(vec![self.slot.clone()])
+        }
+
+        async fn find(&self, _slot: &Slot, _within: Duration) -> Found {
+            Found::Holding(Box::new(Conn {
+                path: self.path.clone(),
+                pace: self.pace.clone(),
+            }))
+        }
+
+        async fn started(&self, _slot: &Slot, _within: Duration, _each: Duration) -> Found {
+            Found::Dead
+        }
+
+        fn follow_other(
+            &self,
+            _slot: &Slot,
+            _after: Duration,
+        ) -> impl Future<Output = ()> + Send + 'static {
+            futures::future::pending()
+        }
+    }
+
+    pub struct NoScope;
+
+    impl Scope for NoScope {
+        async fn launch(&self, _slot: &Slot) -> Result<(), Failed> {
+            Ok(())
+        }
+
+        async fn stop(&self, _slot: &Slot) -> Result<(), Failed> {
+            Ok(())
+        }
+    }
+}
+
+/// A process that writes without pause, read by a viewer that keeps up,
+/// holds none of the daemon's other calls, though they share its one
+/// background future. Fake ports, so no runtime's budget hides a task that
+/// never waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flood_holds_no_daemon_call() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = workspaces::DaemonConfig {
+        root: root.path().join("godel"),
+        runtime_dir: root.path().join("run"),
+    };
+    let path = p("/flood");
+    let pace = Arc::new(flood::Pace::default());
+    let over = flood::Over(pace.clone());
+    let holders = flood::One {
+        slot: workspaces::Slot::of(&config.runtime_dir, &path),
+        path: path.clone(),
+        pace: pace.clone(),
+    };
+    let tree = workspaces::ports::NoTree;
+    let (ws, background) = workspaces::Daemon::open(config, flood::NoScope, holders, tree)
+        .await
+        .unwrap();
+    tokio::spawn(background);
+
+    // A viewer that keeps up, on a thread of its own.
+    let mut attach = ws.attach(&user(), &path).await.unwrap();
+    let viewer = std::thread::spawn({
+        let pace = pace.clone();
+        move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().build();
+            runtime.unwrap().block_on(async {
+                while attach.next().await.is_some() {
+                    pace.read.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        }
+    });
+    while pace.read.load(Ordering::SeqCst) < 1000 {
+        tokio::task::yield_now().await;
+    }
+
+    let none = p("/none");
+    let run = tokio::time::timeout(Duration::from_secs(3), ws.run(&user(), &none, None)).await;
+    let run = run.expect("a run waited on a flood");
+    assert_eq!(run.err(), Some(Error::Refused(Refused::Unknown)));
+    drop(over);
+    viewer.join().unwrap();
 }

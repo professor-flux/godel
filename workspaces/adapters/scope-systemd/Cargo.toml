@@ -1,0 +1,17 @@
+[package]
+name = "workspaces-scope-systemd"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "rt"] }
+workspaces.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+wire.workspace = true
+
+[lints]
+workspace = true

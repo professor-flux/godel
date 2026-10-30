@@ -1,0 +1,370 @@
+//! The tree is kept: after each call that changes it, an outage loses no
+//! kept start, an older tree is read and a newer one never overwritten,
+//! and after the machine restarts every kept process is saved.
+
+mod support;
+
+use std::time::Duration;
+
+use serde_json::Value;
+use support::*;
+use workspaces::kept::{Kept, shape};
+use workspaces::{Command, Error, Event, Refused, Status};
+
+/// The kept tree of `processes`, as the hub holds it.
+fn kept(processes: &[(&str, &Command)]) -> Value {
+    let kept = Kept::of(processes.iter().map(|(path, c)| (p(path), (*c).clone())));
+    serde_json::to_value(kept).expect("a kept tree is a value")
+}
+
+fn sleeper(marker: &str) -> Command {
+    Command::new("sleep").arg("1000").env("MARKER", marker)
+}
+
+fn failed<T: std::fmt::Debug>(result: &Result<T, Error>) -> bool {
+    matches!(result, Err(Error::Failed(_)))
+}
+
+/// Waits until the fake holds `value`.
+async fn until_kept(tree: &FakeTree, value: &Value) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while tree.value().as_ref() != Some(value) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the fake holds {:?}, not {value}",
+            tree.value()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_tree_is_kept_after_each_call() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    tree.set_delay(Duration::from_millis(300));
+    let ws = fx.open_with(tree.clone()).await;
+    let (a, b) = (sleeper("a"), Command::new("true"));
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+
+    ws.start(&user(), &p("/a"), a.clone(), None).await.unwrap();
+    assert_eq!(tree.value(), Some(kept(&[("/a", &a)])));
+    ws.start(&user(), &p("/b"), b.clone(), None).await.unwrap();
+    assert_eq!(tree.value(), Some(kept(&[("/a", &a), ("/b", &b)])));
+    watch
+        .until(|e| matches!(e, Event::Changed(p) if p.status == Status::Exited(workspaces::Code::Exit(0))))
+        .await;
+    ws.run(&user(), &p("/b"), None).await.unwrap();
+    assert_eq!(tree.value(), Some(kept(&[("/a", &a), ("/b", &b)])));
+    ws.end(&user(), &p("/a")).await.unwrap();
+    assert_eq!(tree.value(), Some(kept(&[("/b", &b)])));
+}
+
+#[tokio::test]
+async fn a_first_daemon_keeps_from_empty() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    let ws = fx.open_with(tree.clone()).await;
+    assert_eq!(tree.calls(), [Call::Latest]);
+
+    let a = sleeper("a");
+    ws.start(&user(), &p("/a"), a.clone(), None).await.unwrap();
+    assert_eq!(
+        tree.calls(),
+        [
+            Call::Latest,
+            Call::Declare(shape()),
+            Call::Publish(kept(&[("/a", &a)]))
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_outage_loses_no_kept_start() {
+    let fx = Fixture::new();
+    let (old, new) = (sleeper("old"), sleeper("new"));
+    let tree = FakeTree::holding(1, shape(), kept(&[("/old", &old)]));
+    tree.set_unreachable(true);
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+
+    ws.start(&user(), &p("/new"), new.clone(), None)
+        .await
+        .unwrap();
+    let attach = ws.attach(&user(), &p("/old")).await;
+    assert!(failed(&attach), "{attach:?}");
+    let run = ws.run(&user(), &p("/old"), None).await;
+    assert!(failed(&run), "{run:?}");
+    assert_eq!(tree.value(), Some(kept(&[("/old", &old)])));
+
+    tree.set_unreachable(false);
+    watch.until(changed_to(&p("/old"), Status::Saved)).await;
+    until_kept(&tree, &kept(&[("/new", &new), ("/old", &old)])).await;
+    let attach = ws.attach(&user(), &p("/old")).await;
+    assert!(
+        matches!(attach, Err(Error::Refused(Refused::NotRunning))),
+        "{attach:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_end_before_the_read_removes_the_kept() {
+    let fx = Fixture::new();
+    let (old, keep) = (sleeper("old"), sleeper("keep"));
+    let tree = FakeTree::holding(1, shape(), kept(&[("/w/old", &old), ("/keep", &keep)]));
+    tree.set_unreachable(true);
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+
+    ws.start(&user(), &p("/w/new"), sleeper("new"), None)
+        .await
+        .unwrap();
+    ws.end(&user(), &p("/w")).await.unwrap();
+    // Nothing is held below it, and the tree that might keep it is unread.
+    let end = ws.end(&user(), &p("/keep")).await;
+    assert!(failed(&end), "{end:?}");
+
+    tree.set_unreachable(false);
+    watch.until(changed_to(&p("/keep"), Status::Saved)).await;
+    until_kept(&tree, &kept(&[("/keep", &keep)])).await;
+    let attach = ws.attach(&user(), &p("/w/old")).await;
+    assert!(
+        matches!(attach, Err(Error::Refused(Refused::Unknown))),
+        "{attach:?}"
+    );
+    assert!(
+        !watch.changed().contains(&p("/w/old")),
+        "{:?}",
+        watch.events
+    );
+}
+
+/// An end its holder was told of, cut short by the daemon stopping, is
+/// finished by the next daemon: nothing kept for it comes back saved.
+#[tokio::test]
+async fn a_told_end_drops_what_is_kept() {
+    let fx = Fixture::new();
+    let (told, keep) = (Command::new("sleep").arg("1000"), sleeper("keep"));
+    let tree = FakeTree::holding(1, shape(), kept(&[("/told", &told), ("/keep", &keep)]));
+    let daemon = fx.serve("/told", &["sleep", "1000"], &[]);
+    daemon.stop();
+    fx.tell_ending(&fx.only_holder()).await;
+
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+    assert!(!watch.changed().contains(&p("/told")), "{:?}", watch.events);
+    let attach = ws.attach(&user(), &p("/told")).await;
+    assert!(
+        matches!(attach, Err(Error::Refused(Refused::Unknown))),
+        "{attach:?}"
+    );
+    until_kept(&tree, &kept(&[("/keep", &keep)])).await;
+    assert_eq!(
+        fx.scopes(),
+        0,
+        "an end its holder was told of was not finished"
+    );
+}
+
+#[tokio::test]
+async fn a_start_before_the_read_wins() {
+    let fx = Fixture::new();
+    let (before, after) = (sleeper("before"), sleeper("after"));
+    let tree = FakeTree::holding(1, shape(), kept(&[("/a", &before)]));
+    tree.set_unreachable(true);
+    let ws = fx.open_with(tree.clone()).await;
+
+    let started = ws
+        .start(&user(), &p("/a"), after.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(started.status, Status::Running);
+
+    tree.set_unreachable(false);
+    until_kept(&tree, &kept(&[("/a", &after)])).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+    assert_eq!(watch.events, [Event::Changed(started), Event::Live]);
+}
+
+#[tokio::test]
+async fn the_writer_sends_only_the_latest() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    tree.set_delay(Duration::from_millis(200));
+    let ws = fx.open_with(tree.clone()).await;
+
+    let paths: Vec<String> = (0..50).map(|i| format!("/p{i:02}")).collect();
+    let (me, at): (_, Vec<_>) = (user(), paths.iter().map(|path| p(path)).collect());
+    let command = sleeper("many");
+    let starts = at
+        .iter()
+        .map(|path| ws.start(&me, path, command.clone(), None));
+    for started in futures::future::join_all(starts).await {
+        started.unwrap();
+    }
+
+    let all: Vec<(&str, &Command)> = paths.iter().map(|path| (path.as_str(), &command)).collect();
+    let published = tree.published();
+    assert_eq!(published.last(), Some(&kept(&all)));
+    // Only starts were made, so an older tree never lands after a newer one.
+    for (older, newer) in published.iter().zip(published.iter().skip(1)) {
+        let (older, newer) = (older.as_array().unwrap(), newer.as_array().unwrap());
+        assert!(
+            older.iter().all(|p| newer.contains(p)),
+            "{older:?} was published before {newer:?}"
+        );
+    }
+    assert!(
+        published.len() < paths.len(),
+        "{} publishes for {} starts",
+        published.len(),
+        paths.len()
+    );
+}
+
+#[tokio::test]
+async fn an_older_kept_shape_is_read() {
+    let fx = Fixture::new();
+    let (old, new) = (sleeper("old"), sleeper("new"));
+    let tree = FakeTree::holding(3, shape(), kept(&[("/old", &old)]));
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+    assert!(
+        watch.events.iter().any(|e| matches!(e,
+            Event::Changed(process) if process.path == p("/old")
+                && process.status == Status::Saved
+                && process.command == old)),
+        "{:?}",
+        watch.events
+    );
+
+    ws.start(&user(), &p("/new"), new.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(tree.value(), Some(kept(&[("/new", &new), ("/old", &old)])));
+}
+
+#[tokio::test]
+async fn a_newer_kept_shape_is_never_overwritten() {
+    let fx = Fixture::new();
+    let newer = serde_json::json!({ "title": "the tree as a newer build keeps it" });
+    let value = serde_json::json!({ "processes": [] });
+    let tree = FakeTree::holding(9, newer, value.clone());
+    let ws = fx.open_with(tree.clone()).await;
+
+    ws.start(&user(), &p("/a"), sleeper("a"), None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(tree.calls(), [Call::Latest]);
+    // It stays unread: what a path it does not hold keeps is not known.
+    let run = ws.run(&user(), &p("/b"), None).await;
+    assert!(failed(&run), "{run:?}");
+    ws.end(&user(), &p("/a")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(tree.calls(), [Call::Latest]);
+    assert_eq!(tree.value(), Some(value));
+}
+
+#[tokio::test]
+async fn a_holder_of_another_version_stays_kept() {
+    let fx = Fixture::new();
+    fx.launch_old_holder(&fx.holder_id());
+    let (old, new) = (
+        sleeper("old").arg("as-the-old-build-ran-it"),
+        sleeper("new"),
+    );
+    let tree = FakeTree::holding(1, shape(), kept(&[("/old", &old)]));
+    let ws = fx.open_with(tree.clone()).await;
+
+    ws.start(&user(), &p("/new"), new.clone(), None)
+        .await
+        .unwrap();
+    assert_eq!(tree.value(), Some(kept(&[("/new", &new), ("/old", &old)])));
+    let attach = ws.attach(&user(), &p("/old")).await;
+    assert!(failed(&attach), "{attach:?}");
+}
+
+/// A holder this daemon cannot read, its own command in the kept tree,
+/// dies: its process is saved with that command.
+async fn an_unread_holder_dies(stalled: bool) {
+    let fx = Fixture::new();
+    let id = fx.holder_id();
+    let pid = if stalled {
+        fx.launch_stalled_holder(&id)
+    } else {
+        fx.launch_old_holder(&id)
+    };
+    let old = sleeper("old");
+    let tree = FakeTree::holding(1, shape(), kept(&[("/old", &old)]));
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+
+    kill(fx.old_holder_pid(&id));
+    watch
+        .until(|e| {
+            matches!(e,
+            Event::Changed(process) if process.path == p("/old")
+                && process.status == Status::Saved
+                && process.command == old)
+        })
+        .await;
+    assert!(
+        !watch.events.contains(&Event::Ended(p("/old"))),
+        "{:?}",
+        watch.events
+    );
+    assert!(gone(pid).await, "the process outlived its holder");
+    assert_eq!(fx.scopes(), 0);
+    assert_eq!(tree.value(), Some(kept(&[("/old", &old)])));
+}
+
+#[tokio::test]
+async fn a_holder_of_another_version_that_dies_is_saved() {
+    an_unread_holder_dies(false).await;
+}
+
+#[tokio::test]
+async fn a_holder_that_stopped_answering_and_dies_is_saved() {
+    an_unread_holder_dies(true).await;
+}
+
+#[tokio::test]
+async fn a_restart_runs_nothing() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    let ws = fx.open_with(tree.clone()).await;
+    let (_, a) = start_held(&ws, &p("/a")).await;
+    let (_, b) = start_held(&ws, &p("/a/b")).await;
+    ws.stop().await;
+    fx.restart_machine();
+    assert!(
+        gone(a).await && gone(b).await,
+        "a process outlived the restart"
+    );
+
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+    for path in [p("/a"), p("/a/b")] {
+        assert!(
+            watch.events.iter().any(changed_to(&path, Status::Saved)),
+            "{:?}",
+            watch.events
+        );
+        let attach = ws.attach(&user(), &path).await;
+        assert!(
+            matches!(attach, Err(Error::Refused(Refused::NotRunning))),
+            "{attach:?}"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fx.scopes(), 0, "a kept process ran again unasked");
+}

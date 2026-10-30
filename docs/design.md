@@ -126,8 +126,8 @@ segment, and each part writes its own as the user.
 
 ```
 godel hub           hub core + its adapters + its server
-godel workspaces    workspaces core + its terminals, scopes + its server
-  └─ holder         one per process, each in a scope of its own
+godel workspaces    workspaces core + its adapters + its server
+  └─ holder         one per process, with its terminal and screen, each in a scope of its own
 godel mux           mux core + its server; its views saved in the hub
 godel [view]        the user's frontend: a driving mux adapter that draws
                     a view, `main` unless named; no view takes a
@@ -149,8 +149,9 @@ every process running across it (invariant 1). Every connection starts by
 comparing builds, and a caller and a daemon of different builds make no call
 rather than misread one. A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an
-upgrade stays reachable while those calls are unchanged (workspaces test
-`holder_calls_match_their_version`). A part reads state it kept under an older
+upgrade stays reachable while those calls, and what a daemon finds it by, are
+unchanged (workspaces tests `holder_calls_match_their_version`,
+`holder_files_match_their_version`). A part reads state it kept under an older
 shape through the hub's versions (invariant 3).
 
 ## Topologies
@@ -266,32 +267,33 @@ command ──▶ godel ──▶ hub                           publish, subscri
 
 | Invariant | Failure it prevents | Guard |
 |---|---|---|
-| 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_server`, `an_unreadable_holder_keeps_its_process`; planned: a process keeps running and stays attachable after every godel daemon restarts |
+| 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; planned: a process keeps running and stays attachable after every godel daemon restarts |
 | 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
 | 4 | one process corrupting another's data or ending another's process | hub and workspaces tests `access` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one` |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub); planned: for the other parts, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces); planned: for the other parts, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.
 
 The rules that span parts, each guarded in the part that keeps it:
 
-| rule | guard (planned) |
+| rule | guard |
 |---|---|
-| nothing kept runs again unasked | workspaces: a restart of the machine, simulated, leaves every kept process not running |
-| a part's kept state is current after each operation | workspaces and mux: after each operation, the topic holds what the part holds |
-| a bridge calls only as its agent | bridge: a call naming another caller is made as the agent all the same |
-| only the user moves focus | frontend: no call from outside it changes its focus |
-| the mux is never on the work path | structure: the mux core names no terminal output or input type |
+| nothing kept runs again unasked | workspaces test `a_restart_runs_nothing` (workspaces' share, with a fake tree) |
+| a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); planned: mux, after each operation, the topic holds what the mux holds |
+| a bridge calls only as its agent | planned: bridge: a call naming another caller is made as the agent all the same |
+| only the user moves focus | planned: frontend: no call from outside it changes its focus |
+| the mux is never on the work path | planned: structure: the mux core names no terminal output or input type |
 
 ## Open assumptions
 
-- **Only the hub's core is split from its adapters;** hub-rpc-socket can serve
-  it, but no daemon runs any part yet (deferred: `godel hub`). Workspaces is
-  coded as a library that does its own I/O; every other part is defined in its
-  design before code.
+- **Only the hub's and workspaces' cores are split from their adapters;**
+  hub-rpc-socket and workspaces-rpc-socket can serve them, and workspaces'
+  holders speak the call format, but no daemon runs any part yet (deferred:
+  `godel hub`, `godel workspaces`). Workspaces keeps no tree yet (deferred:
+  `workspaces-tree-hub`). Every other part is defined in its design before code.
 - **A process's screen survives re-attaching**, so a newly opened frontend sees
   its current state. Workspaces guards its share (`late_attach_sees_current_screen`);
   the frontend's is not yet verified.
