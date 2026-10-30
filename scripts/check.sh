@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# The one gate: humans, hooks and agents all run this.
+# The one gate: humans, hooks, agents and CI all run this.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The purity tests read every platform's dependencies offline.
+cargo fetch --locked
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace

@@ -84,9 +84,11 @@ godel/                        binary: wires cores to adapters; every OS process 
 
 ## Checks
 
-- **`scripts/check.sh` is the one gate:** `cargo fmt --check`, `cargo clippy
-  --all-targets -- -D warnings`, `cargo test`, `cargo deny check`. Humans, hooks and
-  agents all run it. Why: one command means everyone passes the same bar.
+- **`scripts/check.sh` is the one gate:** formatting, lints, tests and `cargo
+  deny`, and it needs a running user service manager. Humans, hooks and agents all
+  run it, and CI runs it on every pull request and every push to `main`
+  (`.github/workflows/check.yml`). Why: one command means everyone passes the same
+  bar.
 - **Formatting is `rustfmt` with no config file.** Why: the default is what every
   Rust reader expects; nothing to argue about.
 - **`cargo deny` checks advisories and licences.** Why: a known-vulnerable or
