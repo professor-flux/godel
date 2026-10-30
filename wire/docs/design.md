@@ -27,7 +27,7 @@ Call     { name : Name, help : Text, params : [Param],
            result : Schema, item : Schema? }
 Param    { name : Name, help : Text, schema : Schema, required : Bool }
 
-build    : Build → Build | Mismatch(Build)
+build    : Build → Matched(Build) | Mismatch(Build)
 ```
 
 | term | definition |
@@ -40,38 +40,44 @@ build    : Build → Build | Mismatch(Build)
 | `Failed` | the part could not complete the call; what that leaves behind is the part's contract |
 | `Malformed` | the request itself was wrong, by JSON-RPC's own errors |
 | `Schema` | a JSON Schema (2020-12) |
-| `Describe` | every call a part offers, what each takes, what it answers, and, for a stream, what each item is; `caller` is never among a call's params |
-| `build` | the first call on every connection: the caller gives its build, and the daemon answers its own, or `Mismatch` with its own |
+| `Describe` | every call a part offers, what each takes, what it answers, and, for a stream, what each item is; `caller` is never among a call's params, no call is named `build`, no name repeats, and no required param follows an optional one |
+| `build` | the first call on every connection: the caller gives its build, and the daemon answers its own, as `Matched` or `Mismatch` |
 
 - **A request's fields are named,** the same names as in its part's contract, so a
   call reads the same as JSON, as a command line and as an agent tool.
 - **A call is a stream when it has an `item` schema.** It answers `Result`, then
-  sends `item` notes, then `end`, or closes the connection; the caller closing it
-  stops the stream. A stream holds its connection alone; other calls may share one.
+  sends `item` notes, then `end`, or closes the connection; its `Result` is
+  `null`. The caller closing its side of the connection, even for writing only,
+  stops the stream. A stream holds its
+  connection alone: a request sent while it runs is answered after its `end`,
+  and more than a line's limit sent while it runs is refused as a line past the
+  limit. Other calls may share a connection.
 - **A refusal and a failure are never confused:** a refusal says the caller may not
   or the state does not allow it, and is the caller's to act on; a failure says
   the part broke.
 - **A daemon serves no call on a connection before `build` matched,** and a client
-  calls nothing after a `Mismatch`.
+  calls nothing after a `Mismatch`. A client whose connection was lost stays lost.
 - **A command line and agent tools are built from a `Describe` alone,** and fill in
   `caller` themselves.
 
 ## 2. Guarantees
 
 Every guard is a test in `wire/tests/`, or in `wire-rpc-socket`'s tests where it
-says so; none is written yet.
+says so.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **One path rule** | A path parses only as the system design says, and prints as it parsed. | `only_segments_make_a_path`, `paths_compare_by_whole_segments`, `parse_round_trips` |
-| **Faults round-trip** | Every fault encodes to its JSON-RPC error and decodes back to the same fault; no refusal decodes as a failure, and every other error code decodes as a failure. | `faults_round_trip` |
-| **Values round-trip** | Every shared shape, bytes of any size included, encodes to the JSON below and decodes back the same. | `values_round_trip` |
-| **A stream ends once** | A stream gives its `Result`, its items in order, then `end` once, or none if the connection closes first. | `wire-rpc-socket`: `stream_ends_once` |
-| **A stream holds its connection** | No reply to another call arrives on a connection a stream holds. | `wire-rpc-socket`: `a_stream_holds_its_connection` |
-| **No call before the build matches** | A daemon refuses every call on a connection until `build` matched, and a client refuses to go on after a `Mismatch`. | `wire-rpc-socket`: `builds_must_match` |
+| **One path rule** | A path parses only as the system design says, and prints as it parsed. | `only_segments_make_a_path`, `a_segment_is_exactly_the_rule`, `a_path_is_exactly_segments`, `the_schema_pattern_is_the_rule`, `paths_compare_by_whole_segments`, `parse_round_trips` |
+| **Faults round-trip** | Every fault encodes to its JSON-RPC error and decodes back to the same fault; no refusal decodes as a failure, and every other error code decodes as a failure. | `faults_round_trip`, `every_other_code_is_a_failure`, `a_refusal_without_its_name_is_a_failure` |
+| **Values round-trip** | Every shared shape, bytes of any size included, encodes to the JSON below and decodes back the same. | `values_round_trip`, `messages_round_trip`, `requests_round_trip`, `messages_are_the_lines_the_design_shows` |
+| **A bad request is answered as JSON-RPC says** | Not JSON, not a request, a `null` id or a batch is answered as below; a notification is answered by nothing. | `a_bad_request_is_answered_as_the_design_says`, `wire-rpc-socket`: `notifications_and_a_last_line_without_newline` |
+| **A stream ends once** | A stream gives its `Result`, its items in order, then `end` once, or none if the connection closes first. | `wire-rpc-socket`: `stream_ends_once`, `a_daemon_closing_mid_stream_is_lost` |
+| **A stream holds its connection** | No reply to another call arrives on a connection a stream holds; the caller closing its side, or sending past the limit, stops it. | `wire-rpc-socket`: `a_stream_holds_its_connection`, `a_half_close_stops_a_stream`, `flooding_a_stream_closes_it` |
+| **No call before the build matches** | A daemon refuses every call on a connection until `build` matched, and a client refuses to go on after a `Mismatch`, or once lost. | `wire-rpc-socket`: `builds_must_match`, `a_lost_client_stays_lost` |
 | **A line has a limit** | A line past the limit is refused as `Malformed(Invalid)` and closes the connection; nothing past it is read. | `wire-rpc-socket`: `overlong_line_is_refused` |
-| **The description is the contract** | A command line and the agent tools built from a `Describe` accept exactly the calls and fields it describes, never take `caller` as an argument, and build the request a direct call would. | `command_line_matches_describe`, `tools_match_describe` |
-| **Types only** | wire's own crate, and everything it pulls in, names no runtime, socket or I/O crate. | `wire_core_is_pure` |
+| **No line sent passes the limit** | A client refuses an overlong request unsent; an overlong value or item is sent as `Failed`; an overlong fault's text is cut. | `wire-rpc-socket`: `no_line_sent_passes_the_limit`, `a_client_sends_no_line_past_the_limit` |
+| **The description is the contract** | A daemon serves a request only as its call's `Describe` says, each param valid by its schema; a command line and the agent tools built from a `Describe` accept exactly the calls and fields it describes, never take `caller` as an argument, and build the request a direct call would. | `a_request_is_served_only_as_described`, `a_description_never_takes_caller`, `command_line_matches_describe`, `help_needs_no_daemon_at_every_level`, `tools_match_describe` |
+| **Types only** | wire's crate and everything it pulls in names no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread, process or environment module. | `wire_core_is_pure` |
 
 ## 3. Behaviour
 
@@ -90,7 +96,21 @@ failed    {"jsonrpc":"2.0","id":7,"error":{"code":2,"message":"…"}}
 item      {"jsonrpc":"2.0","method":"item","params":{"value":…}}
 end       {"jsonrpc":"2.0","method":"end"}
 end, why  {"jsonrpc":"2.0","method":"end","params":{"fault":{"code":2,"message":"…"}}}
+build     {"jsonrpc":"2.0","id":0,"method":"build",
+           "params":{"caller":"/","build":"…"}}
+matched   {"jsonrpc":"2.0","id":0,"result":{"Matched":"…"}}
 ```
+
+Any call before `build` matched is refused as `BuildFirst`. A request with no id
+is a notification and is answered by nothing
+([JSON-RPC 2.0 §4.1](https://www.jsonrpc.org/specification#notification)).
+A `build` without its build is answered `BadParams`. An id is a signed 64-bit
+whole number or a string; a `null` id, and a batch,
+which JSON-RPC allows (§4, §6), are refused as `Malformed(Invalid)`, since no
+part's caller sends either. A last line without its newline is read as a line.
+No side sends a line past the limit: a client refuses to as
+`Malformed(Invalid)` without sending, a value or item too long is sent as the
+`Failed` that says so, and a fault whose text is too long has it cut.
 
 **Shapes.**
 
@@ -99,7 +119,7 @@ end, why  {"jsonrpc":"2.0","method":"end","params":{"fault":{"code":2,"message":
 | `Path` | a string, `"/"` or `"/a/b"` |
 | a record | an object of its named fields |
 | a sum | its variant's name alone when it carries nothing, as `"Running"`; else an object of one field, the name, holding what it carries, as `{"Exited":{"Exit":0}}` |
-| bytes | base64 chunks, as an array of strings of at most 64 KiB each |
+| bytes | base64 chunks, as an array of strings, each decoding to at most 64 KiB |
 | an item | the object `{"value": …}` |
 
 **Faults.**
@@ -122,7 +142,8 @@ reply to a request whose id cannot be read carries `null`
 | | rule |
 |---|---|
 | shape | `godel <part> <call>`, then the required params by position in contract order, then each optional one as `--name value` |
-| values | a path or text as written; any other value as JSON text |
+| values | a param whose schema is a string, as a path, as written; any other value as JSON text |
+| flags | `--help` and `--json` are the command line's own, so no param takes those names |
 | output | readable text; `--json` prints the result, or one JSON line per stream item |
 | exit code | `0` done · `1` refused, its text on stderr · `2` failed · `3` no daemon of this build to reach · `64` usage, including a caller path that is not one |
 | help | `--help` at every level, from the `Describe`, with no daemon needed |
@@ -141,3 +162,8 @@ failure is a JSON-RPC error. Which calls a bridge offers is the bridge's.
   learns what it missed only from the part's own resume, where it has one.
 - **The command line's readable text is a default shape per value,** not designed
   per call.
+- **`wire_core_is_pure` checks a list of known I/O crates,** so it does not flag
+  `getrandom`, which `jsonschema` pulls in to seed hash maps; nothing outside a
+  map's order depends on the seed.
+- **Output, exit codes and tool error-marking are deferred** to `godel` and the
+  bridge, which do not yet use wire; no guard pins them yet.

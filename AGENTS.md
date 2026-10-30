@@ -171,3 +171,9 @@ this file; a part has its own `AGENTS.md` only for agent rules of its own. The
 root
 [`docs/design.md`](docs/design.md) and [`docs/conventions.md`](docs/conventions.md)
 hold only what spans the parts.
+
+Before the user is asked to merge a change, it gets two audits, each from a
+fresh context that did not write it: a **docs audit** of every changed canonical
+doc against this file, and a **code audit** of the changed code against
+[`docs/conventions.md`](docs/conventions.md) and the conventions of each part it
+touches. Every finding is fixed, or named in the pull request with why it stays.

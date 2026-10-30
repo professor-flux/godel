@@ -5,7 +5,7 @@ set -euo pipefail
 
 subject=$(sed -n 1p "$1")
 second=$(sed -n 2p "$1")
-parts='godel|hub|workspaces|mux|bridge'
+parts='godel|wire|hub|workspaces|mux|bridge'
 
 fail() { echo "commit-msg: $1" >&2; echo "  got: $subject" >&2; exit 1; }
 

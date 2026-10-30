@@ -256,7 +256,7 @@ command ──▶ godel ──▶ hub                           publish, subscri
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
 | 4 | one process corrupting another's data or ending another's process | hub and workspaces tests `access` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one` |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | planned: per part, a check that its core's manifest, and everything it pulls in, names no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire only, the foundation every core names); planned: per part, a check that its core's manifest, and everything it pulls in, names no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.

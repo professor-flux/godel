@@ -12,7 +12,7 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | errors | `thiserror` in libraries, `anyhow` in `godel` only | a library's errors are part of its seam; only the binary may erase them |
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
 | daemons | one systemd user service per daemon, restarted when it stops | the user's service manager already supervises and restarts; godel adds no supervisor |
-| command line | `clap` (derive), in `godel` and the bridge's command-line adapter only, built from the calls' one description | one command-line surface, never written twice |
+| command line | wire's `Parts::read`, in `godel` and the bridge's command-line adapter, built from the calls' one description; no argument parser crate | the command line and the agent tools read words through one reader, never written twice |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
 | seam wire | JSON-RPC 2.0, one object per line, over a Unix socket, as [wire](../wire/docs/design.md) defines; framed by `tokio-util` `LinesCodec` with a maximum length, in `wire-rpc-socket` only | a standard any tool can speak; a socket reaches only this machine; the framing's runtime stays out of every core |
 

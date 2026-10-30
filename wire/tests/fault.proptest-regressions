@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 90741427703c78f4dff7d71e4ad77a6d88196f75c8af074adeab96dd3d27485a # shrinks to fault = Malformed(Unknown, "")
+cc 37961defe4211e8e3b370efb4f67b161335a5cbf776d94adc1f8739b14323019 # shrinks to fault = Refused { name: "a", text: "" }
