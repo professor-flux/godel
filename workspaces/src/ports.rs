@@ -14,15 +14,28 @@ use wire::{Fault, Path};
 use crate::{Code, Command, Failed, Size, Slot};
 
 /// A control sequence the screen copy did not handle: a question to the
-/// terminal, or something it does not know.
+/// terminal, a change to its keyboard flags, or something it does not know.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Csi {
     /// Its intermediate byte, as in the `>` of `CSI > c`.
     pub intermediate: Option<u8>,
     /// Its first parameter, zero if it has none.
     pub first: u16,
+    /// Its second parameter, zero if it has none.
+    pub second: u16,
     /// Its final character.
     pub last: char,
+}
+
+/// A control sequence the screen copy did not handle, and where it came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unhandled {
+    /// The sequence.
+    pub csi: Csi,
+    /// The cursor's `(row, column)`, from zero.
+    pub cursor: (u16, u16),
+    /// Whether the alternate screen was shown.
+    pub alternate: bool,
 }
 
 /// A copy of what a terminal shows.
@@ -31,9 +44,8 @@ pub trait Screen: Send + 'static {
     fn new(size: Size) -> Self;
 
     /// Reads bytes the process wrote. Returns each control sequence the
-    /// screen did not handle, in order, with the cursor's `(row, column)`,
-    /// from zero, when it came.
-    fn process(&mut self, bytes: &[u8]) -> Vec<(Csi, (u16, u16))>;
+    /// screen did not handle, in order.
+    fn process(&mut self, bytes: &[u8]) -> Vec<Unhandled>;
 
     /// Gives the screen a new size.
     fn resize(&mut self, size: Size);
@@ -247,9 +259,18 @@ pub struct Entry {
 pub enum Reached<T> {
     /// It took the call and answered this.
     Yes(T),
-    /// It did not take the call in time: it is down, of another build, or
-    /// slow.
+    /// It did not take the call: it is down, of another build, or slow, or
+    /// it failed or refused it.
     Unreachable,
+}
+
+/// What became of a write of the tree that was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Published {
+    /// The tree is replaced.
+    Taken,
+    /// Nothing is replaced: where the tree is kept has no such topic.
+    Undeclared,
 }
 
 /// Where the tree is kept.
@@ -263,8 +284,12 @@ pub trait Tree: Send + Sync + 'static {
     fn declare(&self, shape: &Value, within: Duration)
     -> impl Future<Output = Reached<u64>> + Send;
 
-    /// Replaces the kept tree with `value`, taken `within`.
-    fn publish(&self, value: &Value, within: Duration) -> impl Future<Output = Reached<()>> + Send;
+    /// Replaces the kept tree with `value`, answered `within`.
+    fn publish(
+        &self,
+        value: &Value,
+        within: Duration,
+    ) -> impl Future<Output = Reached<Published>> + Send;
 
     /// Resolves once where the tree is kept answers again.
     fn answers(&self) -> impl Future<Output = ()> + Send;
@@ -283,8 +308,8 @@ impl Tree for NoTree {
         Reached::Yes(0)
     }
 
-    async fn publish(&self, _value: &Value, _within: Duration) -> Reached<()> {
-        Reached::Yes(())
+    async fn publish(&self, _value: &Value, _within: Duration) -> Reached<Published> {
+        Reached::Yes(Published::Taken)
     }
 
     async fn answers(&self) {}

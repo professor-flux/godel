@@ -3,7 +3,9 @@
 use crate::ports::Csi;
 
 /// The answer to one question, if it is one the terminal knows: the device
-/// attributes, the cursor position, and its version.
+/// attributes, the cursor position, and its version. The keyboard flags'
+/// question goes unanswered, so a process does not expect keys in a form no
+/// viewer sends.
 pub(crate) fn answer(csi: &Csi, (row, col): (u16, u16)) -> Option<Vec<u8>> {
     let answer = match (csi.intermediate, csi.last, csi.first) {
         (None, 'c', 0) => b"\x1b[?62;22c".to_vec(),
@@ -23,6 +25,7 @@ mod tests {
         Csi {
             intermediate,
             first,
+            second: 0,
             last,
         }
     }

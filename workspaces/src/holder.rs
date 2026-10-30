@@ -17,6 +17,7 @@ use wire::{Fault, Kind, Path};
 
 use crate::answers::answer;
 use crate::calls::{self, Info, ResizeParams, RunParams, SendParams, WireProcess, WireStatus};
+use crate::keys::Keys;
 use crate::ports::{Answer, HolderCalls, HolderSide, Pty, Screen, Spawn, Terminal};
 use crate::tasks::{Tasks, tasks, yield_now};
 use crate::term::{Running, Term};
@@ -221,6 +222,7 @@ async fn run<T: Terminal, S: Screen, H: HolderSide>(
         process: process.clone(),
         size,
         screen,
+        keys: Keys::default(),
         viewers: Vec::new(),
         running,
     });
@@ -280,11 +282,15 @@ async fn read_output<T: Terminal, S: Screen, H: HolderSide>(
             let Some(term) = state.term.as_mut() else {
                 return;
             };
+            let keys = &mut term.keys;
             let answers: Vec<u8> = term
                 .screen
                 .process(&bytes)
                 .iter()
-                .filter_map(|(csi, cursor)| answer(csi, *cursor))
+                .filter_map(|seen| {
+                    keys.apply(&seen.csi, seen.alternate);
+                    answer(&seen.csi, seen.cursor)
+                })
                 .flatten()
                 .collect();
             if let (false, Some(running)) = (answers.is_empty(), &term.running) {
@@ -360,7 +366,7 @@ fn subscribe<T, S: Screen, H>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ports::Csi;
+    use crate::ports::Unhandled;
 
     struct NoTerminal;
 
@@ -376,7 +382,7 @@ mod tests {
         fn new(_: Size) -> NoScreen {
             NoScreen
         }
-        fn process(&mut self, _: &[u8]) -> Vec<(Csi, (u16, u16))> {
+        fn process(&mut self, _: &[u8]) -> Vec<Unhandled> {
             Vec::new()
         }
         fn resize(&mut self, _: Size) {}

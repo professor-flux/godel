@@ -10,6 +10,7 @@ mod daemon;
 mod env;
 mod holder;
 pub mod kept;
+mod keys;
 pub mod ports;
 mod slot;
 mod tasks;
@@ -218,8 +219,9 @@ impl Default for Size {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Output {
     /// Bytes that redraw the process's current screen, the alternate
-    /// screen if it is shown, cursor and input modes on a blank terminal of
-    /// the given size, the process's when the screen was taken.
+    /// screen if it is shown, cursor, input modes and keyboard flags on a
+    /// blank terminal of the given size, the process's when the screen was
+    /// taken.
     Screen(
         Size,
         #[serde(with = "as_bytes")]

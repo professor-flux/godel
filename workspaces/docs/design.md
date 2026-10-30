@@ -48,12 +48,13 @@ Kept    = [{ path : Path, command : Command }]
 | `Command` | the process's arguments, and the variables added to its environment |
 | `Size?` | a size, or none for 24 rows by 80 columns |
 | `Saved` | the process is kept but no holder holds it, as after the machine restarts; it runs again only when a `run` asks |
-| `Screen` | `Screen(s, b)`: `b` redraws the process's current screen, the alternate screen if it is shown, cursor and input modes on a blank terminal of size `s`, the process's size when the screen was taken |
+| `Screen` | `Screen(s, b)`: `b` redraws the process's current screen, the alternate screen if it is shown, cursor, input modes and keyboard flags on a blank terminal of size `s`, the process's size when the screen was taken |
 | `Resized` | the process's size is now this, from this point in its `Bytes` on, where the screen copy was resized |
 | `Stream T` | `T`s in order, until workspaces or the caller ends it |
 | `Changed` | a process's record as it now is |
 | `Ended` | the process at the path is gone |
 | `Live` | the stream has sent everything that exists; what follows happens as it happens |
+| keyboard flags | the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)'s stack of how a process asked its keys to be sent, one stack for each screen |
 | `Kept` | the tree as the hub keeps it, at the state topic `/workspaces`: every process's path and command, whatever its status |
 | `OutOfReach` | the path is outside the caller's reach |
 | `Exists` | a start or run at a path that is claimed, whose process is running, or whose holder is of another version |
@@ -112,9 +113,10 @@ module, or an adapter's test named by its crate.
 | **An upgrade keeps every holder it can read** | A holder answers a daemon of any build whose holder version is its own, and no other; the version changes whenever the holder's calls do, or what a daemon finds a holder by: its slot, its files, its lock file's record, the daemon's lock and its unit's name. | `holder_calls_match_their_version`, `holder_files_match_their_version` |
 | **A daemon finds its holders** | A daemon that starts stops the holders that never ran a command and those an end told it is ending, dropping what is kept for the latter, and keeps the rest; a holder with no command exits on its own. | `daemon_start_stops_holders_that_never_ran`, `daemon_start_finishes_told_ends`, `a_told_end_drops_what_is_kept`, `holder::tests::a_holder_with_no_command_exits` |
 | **Nothing kept runs again unasked** | After the machine restarts, simulated by stopping every holder with the daemon and emptying the runtime directory, every kept process is saved and none runs until a run asks. Serves the system rule of that name. | `a_restart_runs_nothing`, `run_starts_the_kept_command` |
-| **The tree is kept** | After each call that changes what is kept returns, `/workspaces` holds every process's path and command, when the hub takes the write within its deadline. Serves the system rule *a part's kept state is current*. | `the_tree_is_kept_after_each_call`, `a_first_daemon_keeps_from_empty` |
+| **The tree is kept** | After each call that changes what is kept returns, `/workspaces` holds every process's path and command, when the hub takes the write within its deadline. Serves the system rule *a part's kept state is current*. | `the_tree_is_kept_after_each_call`, `a_first_daemon_keeps_from_empty`, `a_hub_that_forgot_the_topic_is_declared_again` |
 | **An outage loses no kept start** | A daemon never writes the kept tree before it has read it; once it has, what it writes holds every saved process and every start and end made meanwhile, unless the daemon or the machine stopped first. | `an_outage_loses_no_kept_start`, `an_end_before_the_read_removes_the_kept` |
-| **An older tree is read, a newer one never overwritten** | A kept tree in a shape an older build wrote is read; one in a shape this build does not know is never replaced. Serves invariant 3. | `an_older_kept_shape_is_read`, `a_newer_kept_shape_is_never_overwritten`, `kept_shape_is_pinned` |
+| **The hub keeps the tree as the port says** | Through `workspaces-tree-hub`, every call is the user's, on the state topic `/workspaces`; a read gives the version and the shape the tree was written under, and none only when the hub says the topic holds nothing; a write the hub answers `Undeclared` says so; a call the hub does not answer within its deadline, connecting included, or fails or refuses, or one that reaches a hub of another build, is `Unreachable`; and `answers` resolves no sooner than 1 s on, and only once the hub takes a connection. Serves *the tree is kept*. | `workspaces-tree-hub`: `a_tree_is_read_as_it_was_kept`, `an_entry_reads_with_the_shape_it_was_written_under`, `a_topic_never_declared_reads_none`, `a_declared_topic_with_no_entry_reads_none`, `a_failed_read_is_unreachable_not_none`, `a_refused_read_is_unreachable_not_none`, `the_kept_topic_is_a_state`, `every_call_is_the_users_on_the_kept_topic`, `a_silent_hub_is_unreachable_within_the_deadline`, `a_wedged_hub_is_unreachable_within_the_deadline`, `a_failed_or_refused_write_is_unreachable`, `a_publish_to_an_undeclared_topic_says_so`, `a_hub_of_another_build_is_unreachable`, `answers_waits_before_it_tries`, `answers_gives_up_on_a_try_that_hangs`, `answers_once_a_stopped_hub_is_back` |
+| **An older tree is read, a newer one never overwritten** | A kept tree in a shape an older build wrote is read; one read in a shape this build does not know is never replaced, nor is one the tree does not fit, declared after the first write while the hub keeps the topic. Serves invariant 3. | `an_older_kept_shape_is_read`, `a_newer_kept_shape_is_never_overwritten`, `a_shape_declared_after_the_first_write_is_never_overwritten`, `kept_shape_is_pinned` |
 | **One process per path** | Starts and runs racing on one path give one process; the others are refused `Exists`. Only one daemon runs at a time. Serves invariant 5. | `concurrent_starts_give_one`, `one_daemon_at_a_time` |
 | **Access follows the tree** | Every call is checked against the access rule before it touches anything, and a refused call changes nothing. Serves invariant 4. | `access` |
 | **No folder outside the root** | A process runs only in its workspace's folder, made of the root and its segments, so never outside the root, given that a path holds only segments. | `process_runs_in_its_folder` |
@@ -128,6 +130,9 @@ module, or an adapter's test named by its crate.
 | **Attach has no gap** | An attach gets every byte written after its screen, once, in order. | `attach_has_no_gap` |
 | **Watch has no gap** | A watch misses no change between what exists and `Live`. | `watch_has_no_gap` |
 | **A terminal answers with no viewer** | A process's questions to its terminal are answered, once, whether or not anyone is attached. | `queries_answered_once_with_no_viewer` |
+| **Keyboard flags follow the protocol** | Each screen has its own stack, and push, pop and set change it as the [protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) says. | `keys::tests::each_screen_has_its_stack`, `keys::tests::a_pop_goes_back_and_an_empty_stack_resets`, `keys::tests::a_set_follows_its_mode`, `keys::tests::a_full_stack_evicts_its_oldest`, `keys::tests::a_huge_pop_empties_a_full_stack`, `keys::tests::only_known_flags_are_kept`, `workspaces-screen-vt100`: `names_the_screen_and_parameters_of_keyboard_flags` |
+| **A process is promised no keys a viewer does not send** | The keyboard flags' question goes unanswered, so a process that asks uses its older forms. | `keyboard_flags_go_unanswered` |
+| **A late viewer knows the keys** | A viewer attached after a process changed its keyboard flags, on either screen, is given the bytes that build the same stacks, unless its holder is of another version, though no viewer reads them yet; a process that changed none adds nothing to the screen. | `late_attach_sees_keyboard_flags`, `keys::tests::a_replay_gives_back_full_stacks`, `a_process_that_sets_no_flags_gets_no_replay` |
 | **Answers are bounded** | The answers to a process's terminal questions never take its unread input past the limit a send has. | `term::tests::unread_input_is_bounded` |
 | **No viewer stalls a process** | A viewer that does not read never delays a process; its stream ends with `Failed` instead. A viewer that drops its stream is let go at once, even by a quiet process. | `slow_viewer_never_stalls_a_process`, `dropped_attach_lets_go`, `workspaces-rpc-socket`: `forward_lets_a_quiet_stream_go_with_its_caller` |
 | **No watcher stalls the tree** | A watcher that does not read never delays a change, and never silently misses one; its stream ends with `Failed` instead. | `slow_watcher_is_dropped` |
@@ -142,10 +147,9 @@ module, or an adapter's test named by its crate.
 
 **Imports.** The core imports wire alone, for `Path`, `Bytes` and the call
 format. The hub is reached only through the `tree` port, whose adapter,
-`workspaces-tree-hub`, is deferred (§4): it is to read `/workspaces` with
-`latest` and `schema`, declare it as a state topic of the shape `Kept`, and
-publish to it, all as the user `/`, since only the user writes a topic of one
-segment.
+`workspaces-tree-hub`, reads `/workspaces` with `latest` and `schema`,
+declares it as a state topic of the shape `Kept`, and publishes to it, all as
+the user `/`, since only the user writes a topic of one segment.
 
 **Access.** A caller `c` has the workspace `w = parent(c)`. Paths compare as
 the [system design](../../docs/design.md#workspaces) says. The user reaches
@@ -186,7 +190,6 @@ callers ──wire──▶ rpc-socket ──▶ daemon (core)
                                    ├─ holders-socket ─wire─▶ holder (core)
                                    ├─ scope-systemd               ├─ terminal-pty
                                    └─ tree-hub ─wire─▶ hub        └─ screen-vt100
-                                      (deferred)
 ```
 
 | port | what the core needs or offers | adapter |
@@ -194,9 +197,9 @@ callers ──wire──▶ rpc-socket ──▶ daemon (core)
 | `rpc` | the daemon's calls, served as wire says from the core's `Describe`, as the build the runtime gives | `workspaces-rpc-socket`, on `wire-rpc-socket` |
 | `holders` | both ends of the seam between the daemon and its holders: the one-daemon lock; finding the holders that run, by their lock files; calling one; learning when one dies; serving the daemon from a holder | `workspaces-holders-socket`, on `wire-rpc-socket` |
 | `scope` | to start a holder in a cgroup of its own, and stop that cgroup | `workspaces-scope-systemd` |
-| `tree` | to read the kept tree's latest entry, with its version and that version's shape; to declare `Kept`; to replace the tree; to learn when the hub answers again | `workspaces-tree-hub`, on `wire-rpc-socket` (deferred) |
+| `tree` | to read the kept tree's latest entry, with its version and that version's shape; to declare `Kept`; to replace the tree, or learn the hub has no such topic; to learn when the hub answers again | `workspaces-tree-hub`, on `wire-rpc-socket` |
 | `terminal` | to run a command on a terminal in its folder, made if missing, with its environment, and to read, write, resize and wait on it | `workspaces-terminal-pty` |
-| `screen` | a copy of the screen: take bytes, resize, give the bytes that redraw it and the cursor's place, and name each question to the terminal it sees | `workspaces-screen-vt100` |
+| `screen` | a copy of the screen: take bytes, resize, give the bytes that redraw it, and name each sequence it does not handle, with the cursor's place and the screen shown when it came | `workspaces-screen-vt100` |
 
 The core holds every rule and decision: the tree and its claims, access, the
 order of each call, what is kept and when it is written, the answers to a
@@ -229,13 +232,15 @@ compared as JSON: its own, or an older one it reads as its own. A topic never
 declared, or declared with no entry, is read as the empty tree. Until the
 daemon has read the kept tree, it writes nothing; once it has, it writes the
 tree after every call that changes what is kept, declaring `Kept` before its
-first write, and answers that call once the hub has taken the write. One
+first write and again once the hub answers that it has no such topic, and
+answers that call once the hub has taken the write. One
 writer sends only the latest tree (`the_writer_sends_only_the_latest`). A
-write or read the hub does not take within 3 s, whether it is down, of
-another build, or slow, leaves the hub unreachable: the call answers without
+read, declare or write the hub does not take within 3 s, whether it is down,
+of another build, or slow, or a write it answers it has no such topic for,
+leaves the hub unreachable: the call answers without
 it, as every later call does at once until the hub answers again, and the
-writer then writes the tree as it then is. A kept tree in a shape this
-build does not know is never read, declared over or written.
+writer then writes the tree as it then is. A kept tree found in a shape this
+build does not know is never taken as a tree, declared over or written.
 
 Until the daemon has read the kept tree, a path no holder holds may still be
 saved, so a run, attach, send or resize there fails rather than being refused
@@ -249,7 +254,7 @@ too; an end with nothing held below its path fails.
 | `start` | claims the path before starting anything; starts a holder in a new cgroup, first stopping any cgroup a cut-short start left for the path, or for a process that is not running and has a holder uses that holder, which runs the process in its folder on a new terminal of the given size; keeps the command; sends `Changed`. An end that began meanwhile then removes the process |
 | `run` | as a start of the kept command |
 | a process's environment is made | takes that of the daemon that started its holder, removes the nesting variables, adds the command's, then `GODEL_PATH` and `TERM=xterm-256color`; `GODEL_WORKSPACES_HOLDER`, which marks a holder, never reaches a process, even when the command sets it |
-| the process writes | updates the screen copy, answers the process's terminal questions from it, and passes the bytes to each viewer without waiting; an answer is input like any other, dropped if it would take the unread input past its limit |
+| the process writes | updates the screen copy and the keyboard flags, answers the process's terminal questions from the copy, and passes the bytes to each viewer without waiting; an answer is input like any other, dropped if it would take the unread input past its limit |
 | a viewer or watcher falls behind | ends its stream with `Failed` |
 | a holder does not answer a call within 3 s | the call fails; an end stops the holder's cgroup all the same |
 | `send` | queues the bytes for the process without waiting |
@@ -275,14 +280,39 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   so a start whose holder dies at once fails after the 10 s the daemon waits
   for it to listen, not sooner. Default: wait; the failed start stops the
   scope.
-- **The tree is kept nowhere until `workspaces-tree-hub` is written.**
-  Nothing blocks it: it can be built and tested against `hub-rpc-socket`,
-  and it runs for real once `godel hub` and the runtime's roles do. Until
-  then the daemon runs with no `tree` adapter and keeps nothing past its own
-  life: every restart of the daemon, so every upgrade, forgets every saved
-  process; a holder that died while the daemon was down is dropped, not
-  saved; and a restart of the machine loses the tree. The keeping guards are
-  the core's, with a fake `tree` port. Deferred: `workspaces-tree-hub`.
+- **The tree is kept nowhere until the runtime's roles run.**
+  `workspaces-tree-hub` fills the `tree` port, but only `godel workspaces`
+  would hand it to a daemon, beside `godel hub`. Until then a daemon keeps
+  nothing past its own life: every restart of the daemon, so every upgrade,
+  forgets every saved process; a holder that died while the daemon was down
+  is dropped, not saved; and a restart of the machine loses the tree. The
+  keeping guards are the core's, with a fake `tree` port, and the adapter's,
+  with a stand-in hub; no test runs a daemon with the adapter. Deferred: the
+  runtime's roles.
+- **A hub that refuses a call of the tree is taken as unreachable.** The
+  hub refuses one on a bug, such as a value it finds `Mismatch`, or once a
+  process calling as the user has redeclared `/workspaces`, as the
+  [system design](../../docs/design.md#open-assumptions) allows; then every
+  later write is refused `Mismatch` for as long as that shape stands. The
+  adapter answers `Unreachable`, and `answers` resolves no sooner than 1 s
+  on, so a refusal that persists costs one try of the read, the declare or
+  the write each second. Default: retried, never given up on. The retry
+  itself has no guard.
+- **A shape another writer declares before the daemon's first write, or
+  after the hub lost the topic, is declared over.** The hub has no
+  conditional declare, and the daemon reads the topic only when it starts.
+  Default: it is, and the write replaces what that writer kept.
+- **A shape another writer declares that the tree also fits goes
+  unnoticed,** since the hub takes the write. Default: the write lands.
+- **A hub that lost the topic has it back only at the next change,** since
+  the daemon looks at the topic only when it writes. A machine restart
+  before then loses the tree. Default: it waits for the change.
+- **`workspaces-tree-hub` is not run against a real hub.** Its tests serve
+  a stand-in on `wire-rpc-socket` with `hub::describe`, so every call it
+  makes is checked against the hub's contract, but the stand-in's answers
+  (a topic never declared refused `Undeclared`, one declared with no entry
+  read as none, an unchanged declare keeping its version) are written to
+  match the hub's design, not checked against the hub.
 - **The daemon and holder roles exist only in `tests/support`** until the
   runtime, `godel`, starts the roles: `support::role` and `support::open`
   put the core and its adapters together as `godel workspaces` and a holder
@@ -315,12 +345,28 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   agent CLI, side by side with it run directly: the trust prompt, a
   streaming reply, the permission dialog, Shift-Tab, a multi-line paste, a
   resize, detaching mid-reply and attaching again, and quitting then a
-  resumed start. Modified keys such as Shift-Enter are out of it.
+  resumed start. Modified keys such as Shift-Enter are out of it: see
+  *The keyboard flags' question goes unanswered*.
 - **The terminal answers only the questions it knows:** the device
   attributes, the cursor position and its version. Colour and keyboard
-  protocol questions go unanswered, so a process uses its fallback, and a
-  modified key such as Shift-Enter reaches it in the older form. A process
+  flag questions go unanswered, so a process uses its fallback. A process
   that waits on an unanswered question waits.
+- **The keyboard flags' question goes unanswered until a viewer sends keys
+  by them.** Workspaces keeps the flags and does not turn keys into bytes,
+  so an answer would tell a process to expect a form it does not get: by
+  the [protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)'s
+  detection, an answer means support. A process could then offer Shift-Enter
+  for a new line, a key it never receives as one, and drop its fallback. A
+  modified key such as Shift-Enter reaches a process in the older form. A process that sets flags
+  unasked gets the older forms too. Deferred: answering, in the change that
+  has a viewer follow the flags from the `Bytes` and the `Screen`.
+- **A terminal reset (`ESC c`) leaves the keyboard flags as they are,** since
+  the screen copy handles it and does not report it. The protocol states no
+  rule, but expects a typed `reset` to recover a terminal a crashed process
+  left in its mode. Deferred: clearing them. Default: flags outlast a reset,
+  so a later viewer is replayed them.
+- **`?1047h` is not seen as the alternate screen** by the screen copy, so
+  flags set under it go on the main stack. Default: they do.
 - **A late viewer gets the screen, not the terminal's scrollback.** A process
   that leaves output above its screen, rather than redrawing it, loses that
   output for a viewer who attaches later.
@@ -354,7 +400,7 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   it, its own declare and its own write. Default: it waits.
 - **A write the hub applies after the `tree` adapter has given up on it
   can land after a later write.** The hub's `publish` takes no condition,
-  and the adapter opens a new connection for each try, so workspaces cannot
+  and the adapter opens a new connection for each call, so workspaces cannot
   make a late write lose to a newer one; that needs a capability the hub
   does not offer, such as publishing only while the latest entry is still a
   given one. Default: a late write may land; the next write replaces it.

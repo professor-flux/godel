@@ -293,8 +293,8 @@ The rules that span parts, each guarded in the part that keeps it:
   adapters;** hub-rpc-socket, workspaces-rpc-socket and mux-rpc-socket can serve
   them, and workspaces' holders speak the call format, but no `godel` command
   runs a daemon or the frontend yet (deferred: `godel hub`, `godel workspaces`,
-  `godel mux`, `godel [view]`). Workspaces keeps no tree yet (deferred:
-  `workspaces-tree-hub`). Every other part is defined in its design before code.
+  `godel mux`, `godel [view]`), so workspaces' tree is kept in the hub by no
+  daemon yet. Every other part is defined in its design before code.
 - **A process's screen survives re-attaching end to end**, so a newly opened
   frontend sees its current state: workspaces guards its share
   (`late_attach_sees_current_screen`), and the frontend draws each pane from the

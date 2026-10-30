@@ -12,6 +12,7 @@ use serde_json::Value;
 use wire::Fault;
 
 use crate::calls::{self, Out, WireProcess, WireStatus};
+use crate::keys::Keys;
 use crate::ports::{PtyInput, Screen};
 use crate::{Error, Failed, Output, Refused, Size};
 
@@ -29,6 +30,7 @@ pub(crate) struct Term<S: Screen> {
     /// The size of the terminal and the screen copy.
     pub(crate) size: Size,
     pub(crate) screen: S,
+    pub(crate) keys: Keys,
     pub(crate) viewers: Vec<Viewer>,
     /// Some while the process runs.
     pub(crate) running: Option<Running>,
@@ -43,7 +45,8 @@ impl<S: Screen> Term<S> {
         let (sender, outputs) = mpsc::unbounded();
         let behind = Arc::new(AtomicUsize::new(0));
         self.viewers.retain(|v| !v.outputs.is_closed());
-        let screen = self.screen.redraw();
+        let mut screen = self.keys.replay();
+        screen.extend(self.screen.redraw());
         let _ = sender.unbounded_send(Output::Screen(self.size, screen));
         match self.process.status {
             WireStatus::Exited(code) => {

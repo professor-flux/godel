@@ -2183,6 +2183,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "workspaces-tree-hub"
+version = "0.0.0"
+dependencies = [
+ "hub",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "wire",
+ "wire-rpc-socket",
+ "workspaces",
+]
+
+[[package]]
 name = "zerocopy"
 version = "0.8.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"

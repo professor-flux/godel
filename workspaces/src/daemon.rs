@@ -18,7 +18,9 @@ use wire::{Bytes, Path};
 use crate::access::{Reach, check};
 use crate::calls::{self, Info, Out, ResizeParams, RunParams, SendParams, WireProcess};
 use crate::kept::{self, Keeping, Step};
-use crate::ports::{Entry as KeptEntry, Found, HolderConn, Holders, Reached, Scope, Tree};
+use crate::ports::{
+    Entry as KeptEntry, Found, HolderConn, Holders, Published, Reached, Scope, Tree,
+};
 use crate::tasks::{Tasks, tasks, yield_now};
 use crate::{
     Caller, Command, DaemonConfig, Error, Event, Failed, Output, Process, Refused, Size, Slot,
@@ -1079,8 +1081,9 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
 
 /// The one writer of the kept tree: reads it once the hub answers, then
 /// sends the tree as it is whenever a change is due, declaring `Kept`
-/// before its first write. A call the hub does not take leaves it
-/// unreachable until it answers again. It holds the daemon only between
+/// before its first write and again once the hub answers that it has no
+/// such topic. A call the hub does not take leaves it unreachable until it
+/// answers again. It holds the daemon only between
 /// its waits.
 async fn write<S: Scope, H: Holders, T: Tree>(inner: Weak<Inner<S, H, T>>, tree: Arc<T>) {
     let mut declared = false;
@@ -1135,7 +1138,14 @@ async fn write<S: Scope, H: Holders, T: Tree>(inner: Weak<Inner<S, H, T>>, tree:
                     false => Reached::Unreachable,
                 };
                 match published {
-                    Reached::Yes(()) => Reached::Yes(change),
+                    Reached::Yes(Published::Taken) => Reached::Yes(change),
+                    // Only this loss declares again: after any other, a
+                    // declare could make a new version over a shape another
+                    // writer has declared since.
+                    Reached::Yes(Published::Undeclared) => {
+                        declared = false;
+                        Reached::Unreachable
+                    }
                     Reached::Unreachable => Reached::Unreachable,
                 }
             }
@@ -1147,7 +1157,7 @@ async fn write<S: Scope, H: Holders, T: Tree>(inner: Weak<Inner<S, H, T>>, tree:
         match reached {
             Reached::Yes(change) => state.keeping.took(change),
             Reached::Unreachable => {
-                tracing::warn!("the hub did not take the kept tree in time");
+                tracing::warn!("the hub did not take the kept tree");
                 state.keeping.lost();
             }
         }

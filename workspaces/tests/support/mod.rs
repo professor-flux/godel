@@ -596,6 +596,8 @@ pub struct Seen {
     pub fault: Option<wire_rpc_socket::Error>,
     /// Every byte after the screen, as text.
     pub after: String,
+    /// The bytes of the first screen.
+    pub first: Vec<u8>,
 }
 
 impl Seen {
@@ -609,11 +611,11 @@ impl View {
     pub async fn attach<T: Tree>(ws: &Ws<T>, caller: &Caller, path: &Path) -> View {
         let mut stream = ws.stream(caller, "attach", path).await.unwrap();
         let first = tokio::time::timeout(WAIT, stream.next()).await.unwrap();
-        let screen = match first.map(item::<Output>) {
+        let (screen, first) = match first.map(item::<Output>) {
             Some(Ok(Output::Screen(size, bytes))) => {
                 let mut screen = vt100::Parser::new(size.rows(), size.cols(), 0);
                 screen.process(&bytes);
-                screen
+                (screen, bytes)
             }
             other => panic!("an attach began with {other:?}"),
         };
@@ -623,6 +625,7 @@ impl View {
             ended: false,
             fault: None,
             after: String::new(),
+            first,
         }));
         let reader = tokio::spawn({
             let seen = seen.clone();

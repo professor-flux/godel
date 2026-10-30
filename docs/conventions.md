@@ -32,7 +32,7 @@ hub/adapters/live-tokio/            crate hub-live-tokio
 hub/adapters/clock-system/          crate hub-clock-system
 workspaces/                   core
 workspaces/adapters/rpc-socket/     crate workspaces-rpc-socket
-workspaces/adapters/tree-hub/       crate workspaces-tree-hub (deferred)
+workspaces/adapters/tree-hub/       crate workspaces-tree-hub
 workspaces/adapters/<port>-<adapter>/   crate workspaces-<port>-<adapter>
 mux/                          core
 mux/adapters/rpc-socket/            crate mux-rpc-socket
@@ -79,6 +79,10 @@ godel/                        binary: wires cores to adapters; every OS process 
   long-running processes fail by returning errors, never by panicking.
 - **Public items of a part's root are documented** (`missing_docs` warned). Why: a
   part's root is its seam, and the seam is a contract.
+- **An adapter that reaches another part is tested against a stand-in of that
+  part,** served on `wire-rpc-socket` with the part's own `describe()`. Why:
+  every call it makes is checked against the part's contract, and a stand-in can
+  be made to hang, fail or stop on cue.
 - **Unit tests sit beside the code; tests across a part's seam go in its `tests/`.**
   Why: seam tests use only what other parts can use.
 

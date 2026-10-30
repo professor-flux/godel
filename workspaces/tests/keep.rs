@@ -81,6 +81,47 @@ async fn a_first_daemon_keeps_from_empty() {
 }
 
 #[tokio::test]
+async fn a_hub_that_forgot_the_topic_is_declared_again() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    let ws = fx.open_with(tree.clone()).await;
+    let (a, b) = (sleeper("a"), sleeper("b"));
+    ws.start(&user(), &p("/a"), a.clone(), None).await.unwrap();
+    until_kept(&tree, &kept(&[("/a", &a)])).await;
+
+    tree.forget();
+    ws.start(&user(), &p("/b"), b.clone(), None).await.unwrap();
+    until_kept(&tree, &kept(&[("/a", &a), ("/b", &b)])).await;
+}
+
+#[tokio::test]
+async fn a_shape_declared_after_the_first_write_is_never_overwritten() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    let ws = fx.open_with(tree.clone()).await;
+    let a = sleeper("a");
+    ws.start(&user(), &p("/a"), a.clone(), None).await.unwrap();
+    until_kept(&tree, &kept(&[("/a", &a)])).await;
+
+    // A shape the tree does not fit: it is an array.
+    let newer = serde_json::json!({ "type": "object" });
+    let value = serde_json::json!({ "processes": [] });
+    tree.declared_over(newer, value.clone());
+    let tried = tree.published().len();
+    ws.start(&user(), &p("/b"), sleeper("b"), None)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(tree.published().len() > tried, "{:?}", tree.calls());
+    let declares = tree
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, Call::Declare(_)));
+    assert_eq!(declares.count(), 1, "{:?}", tree.calls());
+    assert_eq!(tree.value(), Some(value));
+}
+
+#[tokio::test]
 async fn an_outage_loses_no_kept_start() {
     let fx = Fixture::new();
     let (old, new) = (sleeper("old"), sleeper("new"));

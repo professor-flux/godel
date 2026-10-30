@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
-use workspaces::ports::{Entry, Reached, Tree};
+use workspaces::ports::{Entry, Published, Reached, Tree};
 
 /// A call the fake took.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +24,9 @@ pub struct Held {
     pub declared: Option<(u64, Value)>,
     /// Whether it takes calls; one that does not answers `Unreachable`.
     pub unreachable: bool,
+    /// A shape declared by another writer, which the tree does not fit:
+    /// while it is the one declared, a publish is `Unreachable`.
+    pub foreign: Option<Value>,
     /// How long it takes to answer each call it takes.
     pub delay: Duration,
     /// Every call it took, in order.
@@ -57,6 +60,25 @@ impl FakeTree {
 
     pub fn set_unreachable(&self, unreachable: bool) {
         self.held().unreachable = unreachable;
+    }
+
+    /// Forgets what was declared, as a hub whose store was replaced.
+    pub fn forget(&self) {
+        self.held().declared = None;
+    }
+
+    /// Takes a newer shape and `value`, as another writer's declare and
+    /// publish while the daemon runs.
+    pub fn declared_over(&self, shape: Value, value: Value) {
+        let mut held = self.held();
+        let version = held.declared.as_ref().map_or(1, |(v, _)| v + 1);
+        held.declared = Some((version, shape.clone()));
+        held.entry = Some(Entry {
+            version,
+            shape: shape.clone(),
+            value,
+        });
+        held.foreign = Some(shape);
     }
 
     pub fn set_delay(&self, delay: Duration) {
@@ -114,21 +136,23 @@ impl Tree for FakeTree {
         Reached::Yes(version)
     }
 
-    async fn publish(&self, value: &Value, _within: Duration) -> Reached<()> {
+    async fn publish(&self, value: &Value, _within: Duration) -> Reached<Published> {
         if !self.take(Call::Publish(value.clone())).await {
             return Reached::Unreachable;
         }
         let mut held = self.held();
-        let (version, shape) = held
-            .declared
-            .clone()
-            .expect("a publish to a topic never declared");
+        let Some((version, shape)) = held.declared.clone() else {
+            return Reached::Yes(Published::Undeclared);
+        };
+        if held.foreign.as_ref() == Some(&shape) {
+            return Reached::Unreachable;
+        }
         held.entry = Some(Entry {
             version,
             shape,
             value: value.clone(),
         });
-        Reached::Yes(())
+        Reached::Yes(Published::Taken)
     }
 
     async fn answers(&self) {

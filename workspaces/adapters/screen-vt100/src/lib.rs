@@ -1,26 +1,21 @@
 //! The `Screen` port of workspaces, on `vt100`.
 
 use workspaces::Size;
-use workspaces::ports::{Csi, Screen};
+use workspaces::ports::{Csi, Screen, Unhandled};
 
 /// A screen copy kept by a `vt100` parser.
 pub struct Vt100 {
-    parser: vt100::Parser<Unhandled>,
+    parser: vt100::Parser<Seen>,
 }
 
 impl Screen for Vt100 {
     fn new(size: Size) -> Vt100 {
         Vt100 {
-            parser: vt100::Parser::new_with_callbacks(
-                size.rows(),
-                size.cols(),
-                0,
-                Unhandled::default(),
-            ),
+            parser: vt100::Parser::new_with_callbacks(size.rows(), size.cols(), 0, Seen::default()),
         }
     }
 
-    fn process(&mut self, bytes: &[u8]) -> Vec<(Csi, (u16, u16))> {
+    fn process(&mut self, bytes: &[u8]) -> Vec<Unhandled> {
         self.parser.process(bytes);
         std::mem::take(&mut self.parser.callbacks_mut().seen)
     }
@@ -42,11 +37,11 @@ impl Screen for Vt100 {
 
 /// Collects each sequence the parser does not handle.
 #[derive(Default)]
-struct Unhandled {
-    seen: Vec<(Csi, (u16, u16))>,
+struct Seen {
+    seen: Vec<Unhandled>,
 }
 
-impl vt100::Callbacks for Unhandled {
+impl vt100::Callbacks for Seen {
     fn unhandled_csi(
         &mut self,
         screen: &mut vt100::Screen,
@@ -55,13 +50,18 @@ impl vt100::Callbacks for Unhandled {
         params: &[&[u16]],
         c: char,
     ) {
-        let first = params.first().and_then(|p| p.first()).copied().unwrap_or(0);
+        let param = |at: usize| params.get(at).and_then(|p| p.first()).copied();
         let csi = Csi {
             intermediate: i1,
-            first,
+            first: param(0).unwrap_or(0),
+            second: param(1).unwrap_or(0),
             last: c,
         };
-        self.seen.push((csi, screen.cursor_position()));
+        self.seen.push(Unhandled {
+            csi,
+            cursor: screen.cursor_position(),
+            alternate: screen.alternate_screen(),
+        });
     }
 }
 
@@ -73,7 +73,16 @@ mod tests {
         Csi {
             intermediate,
             first,
+            second: 0,
             last,
+        }
+    }
+
+    fn at(csi: Csi, cursor: (u16, u16)) -> Unhandled {
+        Unhandled {
+            csi,
+            cursor,
+            alternate: false,
         }
     }
 
@@ -88,13 +97,31 @@ mod tests {
         assert_eq!(
             seen,
             vec![
-                (csi(None, 6, 'n'), (1, 4)),
-                (csi(Some(b'>'), 0, 'c'), (1, 4)),
-                (csi(Some(b'?'), 0, 'u'), (1, 4)),
-                (csi(None, 14, 't'), (1, 4)),
+                at(csi(None, 6, 'n'), (1, 4)),
+                at(csi(Some(b'>'), 0, 'c'), (1, 4)),
+                at(csi(Some(b'?'), 0, 'u'), (1, 4)),
+                at(csi(None, 14, 't'), (1, 4)),
             ]
         );
         assert!(screen.process(b"plain \x1b]11;?\x07 text").is_empty());
+    }
+
+    #[test]
+    fn names_the_screen_and_parameters_of_keyboard_flags() {
+        let mut screen = Vt100::new(Size::default());
+        let seen = screen.process(b"\x1b[>1u\x1b[?1049h\x1b[=5;2u\x1b[?1049l\x1b[<2u");
+        let flags: Vec<_> = seen
+            .iter()
+            .map(|s| (s.csi.intermediate, s.csi.first, s.csi.second, s.alternate))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                (Some(b'>'), 1, 0, false),
+                (Some(b'='), 5, 2, true),
+                (Some(b'<'), 2, 0, false),
+            ]
+        );
     }
 
     #[test]

@@ -40,6 +40,75 @@ async fn queries_answered_once_with_no_viewer() {
     assert_eq!(replies, EXPECTED);
 }
 
+/// Pushes keyboard flags on both screens, then says so.
+const KEYS: &str = "printf '\\033[>1u\\033[>5u\\033[?1049h\\033[>2u\\033[?1049l'; \
+     echo pushed.; exec sleep 1000";
+
+/// Asks for the keyboard flags, then the device attributes, and writes what
+/// comes back to `keys.replies`.
+const ASKS_KEYS: &str = "read go; stty raw -echo min 0 time 10; printf '\\033[?u\\033[c'; \
+     head -c 4096 > keys.replies; exec sleep 1000";
+
+#[tokio::test]
+async fn keyboard_flags_go_unanswered() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    ws.start(&user(), &p("/keys"), sh(ASKS_KEYS), None)
+        .await
+        .unwrap();
+    ws.send(&user(), &p("/keys"), b"\n").await.unwrap();
+    // The device attributes' answer shows the question before it was seen.
+    let replies = fx.file("keys.replies", "c").await;
+    assert_eq!(replies, "\x1b[?62;22c");
+}
+
+#[tokio::test]
+async fn late_attach_sees_keyboard_flags() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    ws.start(&user(), &p("/keys"), sh(KEYS), None)
+        .await
+        .unwrap();
+    View::attach(&ws, &user(), &p("/keys"))
+        .await
+        .until_text("pushed.")
+        .await;
+
+    let view = View::attach(&ws, &user(), &p("/keys")).await;
+    let first = view.seen().first.clone();
+    let replay = b"\x1b[=0u\x1b[>1u\x1b[>5u\x1b[?1049h\x1b[=0u\x1b[>2u\x1b[?1049l";
+    assert!(
+        first.starts_with(replay),
+        "{:?}",
+        String::from_utf8_lossy(&first)
+    );
+    // The replay leaves the screen as it is.
+    assert!(view.seen().contents().contains("pushed."));
+    assert!(!view.seen().screen.screen().alternate_screen());
+}
+
+#[tokio::test]
+async fn a_process_that_sets_no_flags_gets_no_replay() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    ws.start(
+        &user(),
+        &p("/plain"),
+        sh("echo plain; exec sleep 1000"),
+        None,
+    )
+    .await
+    .unwrap();
+    let view = View::attach(&ws, &user(), &p("/plain")).await;
+    view.until_text("plain").await;
+    let first = view.seen().first.clone();
+    let text = String::from_utf8_lossy(&first);
+    assert!(
+        !text.contains("u\x1b[?1049") && !text.starts_with("\x1b[="),
+        "{text:?}"
+    );
+}
+
 #[tokio::test]
 async fn latest_resize_sets_the_size() {
     let fx = Fixture::new();
