@@ -1,7 +1,10 @@
 //! The frontend's `step`: inputs in, effects out.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use mux::View;
+use mux::{
+    Arrangement, Change, Direction, Float, Split, View, Weight, adopt, apply, beside, float, hide,
+    move_pane, nudge, settle, tile,
+};
 use mux_frontend_tui::{
     Effect, Field, Held, Input, Mode, Model, Op, PREFIX, PaneState, Reply, TermSize, start, step,
 };
@@ -105,7 +108,7 @@ fn tree(procs: &[(&str, Status)]) -> Vec<Input> {
 }
 
 fn viewed(tabs: &[&str]) -> Input {
-    let json = serde_json::json!({ "tabs": tabs });
+    let json = serde_json::json!({ "tabs": tabs.iter().map(|t| serde_json::json!({"path": t})).collect::<Vec<_>>() });
     Input::Viewed(serde_json::from_value::<View>(json).expect("a view"))
 }
 
@@ -203,8 +206,14 @@ fn keys_reach_only_the_focus() {
     let (model, effects) = feed(model, [prefix(), prefix()]);
     assert_eq!(sends(&effects), vec![(p("/b"), vec![0x00])]);
 
-    let (_, effects) = feed(model, [Input::Paste("hi".into())]);
+    let (model, effects) = feed(model, [Input::Paste("hi".into())]);
     assert_eq!(sends(&effects), vec![(p("/b"), b"hi".to_vec())]);
+
+    let arranging = [prefix(), key('m'), key('h'), key('d'), key('x')];
+    let (model, effects) = feed(model, arranging);
+    assert_eq!(sends(&effects), vec![]);
+    let (_, effects) = feed(model, [code(KeyCode::Esc), key('m')]);
+    assert_eq!(sends(&effects), vec![(p("/a"), b"m".to_vec())]);
 }
 
 #[test]
@@ -246,6 +255,24 @@ fn focus_follows_the_layout() {
     assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
     assert_eq!(model.focus(), Some(&p("/a")));
     assert!(effects.contains(&Effect::Detach(p("/c"))));
+}
+
+#[test]
+fn a_tab_is_laid_out_by_its_arrangement() {
+    let root = Path::root();
+    let view = apply(&View::empty(), &root, &Change::Open(root.clone())).expect("opens");
+    let hiding = Arrangement {
+        hidden: vec![p("/b")],
+        ..Arrangement::default()
+    };
+    let arrange = Change::Arrange(root.clone(), Some(hiding));
+    let view = apply(&view, &root, &arrange).expect("arranges");
+    let inputs = std::iter::once(Input::Viewed(view));
+    let (model, _) = feed(
+        begun(),
+        inputs.chain(tree(&[("/a", RUNNING), ("/b", RUNNING)])),
+    );
+    assert_eq!(drawn(&model), vec![p("/a")]);
 }
 
 /// Review Focus 5: a focus kept for a tab not shown, whose process ended
@@ -301,7 +328,9 @@ fn other_input() -> impl Strategy<Value = Input> {
     ];
     let reply = prop_oneof![
         Just(Reply::Value(serde_json::Value::Null)),
-        Just(Reply::Value(serde_json::json!({ "tabs": ["/", "/x"] }))),
+        Just(Reply::Value(
+            serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/x"}] })
+        )),
         Just(Reply::Refused("Exists".into())),
         Just(Reply::Refused("NotReading".into())),
         Just(Reply::Failed("down".into())),
@@ -328,6 +357,9 @@ fn other_input() -> impl Strategy<Value = Input> {
         (0u64..100_000).prop_map(Input::Tick),
         (op, reply).prop_map(|(op, reply)| Input::Answer(op, reply)),
         held.prop_map(Input::Lost),
+        Just(prefix()),
+        Just(code(KeyCode::Esc)),
+        prop::sample::select(vec!['m', 'h', 'd']).prop_map(key),
     ]
 }
 
@@ -368,7 +400,7 @@ fn any_key() -> impl Strategy<Value = Input> {
     prop_oneof![
         Just(prefix()),
         prop::sample::select(vec![
-            'a', 'p', 'f', 'c', 't', 'n', 's', 'r', 'e', 'q', 'y', 'x', ' '
+            'a', 'p', 'f', 'c', 't', 'n', 's', 'r', 'e', 'q', 'y', 'x', ' ', 'm', 'h', 'd'
         ])
         .prop_map(key),
         prop::sample::select(vec![
@@ -713,7 +745,7 @@ fn an_open_answer_that_is_not_a_view_is_shown() {
 #[test]
 fn an_open_answer_keeps_a_newer_view() {
     let (model, _) = showing(&[("/y", RUNNING), ("/z", RUNNING)]);
-    let older = serde_json::json!({ "tabs": ["/", "/y"] });
+    let older = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/y"}] });
     let (model, _) = feed(
         model,
         [
@@ -721,7 +753,7 @@ fn an_open_answer_keeps_a_newer_view() {
             Input::Answer(Op::Open(p("/y")), Reply::Value(older.clone())),
         ],
     );
-    assert_eq!(model.view().tabs(), &[p("/"), p("/y"), p("/z")]);
+    assert_eq!(model.view().paths(), [&p("/"), &p("/y"), &p("/z")]);
     assert_eq!(model.shown(), Some(&p("/y")));
 
     // The answer first: the tab shows when the watch brings it.
@@ -730,7 +762,7 @@ fn an_open_answer_keeps_a_newer_view() {
         model,
         [Input::Answer(Op::Open(p("/y")), Reply::Value(older))],
     );
-    assert_eq!(model.view().tabs(), &[p("/")]);
+    assert_eq!(model.view().paths(), [&p("/")]);
     assert_eq!(model.shown(), Some(&p("/")));
     let (model, _) = feed(model, [viewed(&["/", "/y"])]);
     assert_eq!(model.shown(), Some(&p("/y")));
@@ -846,8 +878,10 @@ fn an_idle_frontend_resizes_nothing() {
             Input::Output(p("/a"), Output::Resized(sized(9, 30))),
             changed("/a", RUNNING),
             Input::Viewed(
-                serde_json::from_value(serde_json::json!({"tabs": ["/", "/y", "/z"]}))
-                    .expect("a view"),
+                serde_json::from_value(
+                    serde_json::json!({"tabs": [{"path": "/"}, {"path": "/y"}, {"path": "/z"}]}),
+                )
+                .expect("a view"),
             ),
             Input::Answer(Op::Open(p("/z")), Reply::Failed("down".into())),
         ],
@@ -1034,7 +1068,7 @@ fn a_session_starts_with_the_opened_folder_and_opens_its_tab() {
     let value = Reply::Value(serde_json::Value::Null);
     let (model, effects) = feed(model, [start_answered("/api", Kind::Session, value)]);
     assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
-    let opened_view = serde_json::json!({ "tabs": ["/", "/api"] });
+    let opened_view = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/api"}] });
     let answer = Input::Answer(Op::Open(p("/api")), Reply::Value(opened_view));
     let (model, _) = feed(model, [answer, viewed(&["/", "/api"]), session("/api")]);
     assert_eq!(model.shown(), Some(&p("/api")));
@@ -1252,4 +1286,655 @@ fn fold_gives_the_panels_columns_back() {
     assert_eq!(area_of(&model, &p("/a")).cols().get(), 56);
     let (model, _) = feed(model, [prefix(), key('f')]);
     assert_eq!(area_of(&model, &p("/a")).cols().get(), 80);
+}
+
+/// A view of `/` and `tab`, with `tab` arranged by `arrangement`.
+fn arranged(tab: &str, arrangement: Option<Arrangement>) -> Input {
+    let (root, tab) = (Path::root(), p(tab));
+    let view = apply(&View::empty(), &root, &Change::Open(root.clone())).expect("opens");
+    let view = apply(&view, &root, &Change::Open(tab.clone())).expect("opens");
+    let change = Change::Arrange(tab, arrangement);
+    Input::Viewed(apply(&view, &root, &change).expect("arranges"))
+}
+
+/// A frontend showing `/` of a view holding `view`, with these processes.
+fn showing_view(view: Input, procs: &[(&str, Status)]) -> Model {
+    let mut inputs = vec![view];
+    inputs.extend(tree(procs));
+    feed(begun(), inputs).0
+}
+
+/// The tab `/` of these processes, as the default draws it.
+fn adopted(procs: &[&str]) -> Arrangement {
+    let procs: Vec<Path> = procs.iter().map(|path| p(path)).collect();
+    adopt(&Path::root(), &procs)
+}
+
+fn hiding(procs: &[&str], pane: &str) -> Arrangement {
+    hide(&adopted(procs), &p(pane))
+}
+
+fn right(arrangement: &Arrangement, pane: &str) -> Arrangement {
+    move_pane(arrangement, &p(pane), Direction::Right)
+}
+
+fn arranges(effects: &[Effect]) -> Vec<(Path, Option<Arrangement>)> {
+    calls(effects)
+        .into_iter()
+        .filter_map(|op| match op {
+            Op::Arrange(tab, arrangement) => Some((tab, arrangement)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn answered(arrangement: &Arrangement, reply: Reply) -> Input {
+    Input::Answer(Op::Arrange(Path::root(), Some(arrangement.clone())), reply)
+}
+
+fn stored() -> Reply {
+    Reply::Value(serde_json::Value::Null)
+}
+
+const TWO: [(&str, Status); 2] = [("/a", RUNNING), ("/b", RUNNING)];
+const THREE: [(&str, Status); 3] = [("/a", RUNNING), ("/b", RUNNING), ("/c", RUNNING)];
+
+#[test]
+fn the_first_arrow_on_a_default_tab_stores_what_the_screen_shows() {
+    let (model, _) = showing(&TWO);
+    let (model, effects) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    let moved = right(&adopted(&["/a", "/b"]), "/a");
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(moved))]);
+    assert_eq!(sends(&effects), vec![]);
+    assert_eq!(drawn(&model), vec![p("/b"), p("/a")]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+}
+
+#[test]
+fn arrange_keys_reach_no_process() {
+    let (mut model, _) = showing(&THREE);
+    (model, _) = feed(model, [prefix(), key('m')]);
+    let keys = [
+        code(KeyCode::Up),
+        code(KeyCode::Down),
+        code(KeyCode::Left),
+        code(KeyCode::Right),
+        code(KeyCode::Enter),
+        code(KeyCode::Backspace),
+        prefix(),
+        key('x'),
+        key('f'),
+        Input::Paste("hi".into()),
+        key('h'),
+        key('h'),
+        key('d'),
+    ];
+    for input in keys {
+        let effects;
+        (model, effects) = feed(model, [input]);
+        assert_eq!(sends(&effects), vec![]);
+        assert_eq!(model.mode(), &Mode::Arrange);
+    }
+}
+
+#[test]
+fn d_puts_the_tab_back_to_its_default() {
+    let moved = right(&adopted(&["/a", "/b"]), "/a");
+    let model = showing_view(arranged("/", Some(moved)), &TWO);
+    assert_eq!(drawn(&model), vec![p("/b"), p("/a")]);
+    let (model, effects) = feed(model, [prefix(), key('m'), key('d')]);
+    assert_eq!(arranges(&effects), vec![(Path::root(), None)]);
+    assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
+    assert_eq!(model.mode(), &Mode::Arrange);
+}
+
+/// The mux sends no view for a change that changes nothing, so none is made.
+#[test]
+fn a_change_of_nothing_is_not_sent() {
+    let (model, _) = showing(&TWO);
+    let (_, effects) = feed(model, [prefix(), key('m'), key('d')]);
+    assert_eq!(calls(&effects), vec![]);
+    // /a is at the left edge.
+    let model = showing_view(arranged("/", Some(adopted(&["/a", "/b"]))), &TWO);
+    let (_, effects) = feed(model, [prefix(), key('m'), code(KeyCode::Left)]);
+    assert_eq!(calls(&effects), vec![]);
+}
+
+#[test]
+fn an_arrow_at_the_edge_of_a_default_tab_stores_nothing() {
+    let (model, _) = showing(&TWO);
+    let (model, effects) = feed(model, [prefix(), key('m'), code(KeyCode::Left)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.arrangement(&Path::root()), None);
+    // A root pane has nowhere to go.
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let (model, effects) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.arrangement(&Path::root()), None);
+}
+
+#[test]
+fn esc_leaves_arrange() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let (model, _) = feed(model, [prefix(), key('m')]);
+    assert_eq!(model.mode(), &Mode::Arrange);
+    let (model, _) = feed(model, [code(KeyCode::Esc)]);
+    assert_eq!(model.mode(), &Mode::Work);
+    let (_, effects) = feed(model, [key('x')]);
+    assert_eq!(sends(&effects), vec![(p("/a"), b"x".to_vec())]);
+}
+
+/// `/` of `/a` and `/b` with `/a` floating, as `f` floats it on `model`.
+fn floating_a(model: &Model) -> Arrangement {
+    float(&adopted(&["/a", "/b"]), &p("/a"), model.area())
+}
+
+#[test]
+fn f_floats_then_tiles_the_focus() {
+    let (model, _) = showing(&TWO);
+    let (model, effects) = feed(model, [prefix(), key('m'), key('f')]);
+    let floated = floating_a(&model);
+    assert_eq!(
+        arranges(&effects),
+        vec![(Path::root(), Some(floated.clone()))]
+    );
+    assert_eq!(sends(&effects), vec![]);
+    assert_eq!(drawn(&model), vec![p("/b"), p("/a")]);
+    assert_eq!(model.layout().expect("a tab shown").floating, 1);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(model.mode(), &Mode::Arrange);
+
+    let (model, effects) = feed(model, [key('f')]);
+    let tiled = tile(&floated, &p("/a"));
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(tiled))]);
+    assert_eq!(drawn(&model), vec![p("/b"), p("/a")]);
+    assert_eq!(model.layout().expect("a tab shown").floating, 0);
+    assert_eq!(model.focus(), Some(&p("/a")));
+}
+
+#[test]
+fn a_float_gets_its_inside_as_its_size() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(
+        model,
+        [
+            screen("/a", sized(22, 28), b""),
+            screen("/b", sized(22, 28), b""),
+            prefix(),
+            key('m'),
+        ],
+    );
+    let (model, effects) = feed(model, [key('f')]);
+    assert_eq!(area_of(&model, &p("/a")), sized(11, 28));
+    assert!(calls(&effects).contains(&Op::Resize {
+        path: p("/a"),
+        size: sized(11, 28),
+    }));
+    assert!(calls(&effects).contains(&Op::Resize {
+        path: p("/b"),
+        size: sized(22, 56),
+    }));
+}
+
+#[test]
+fn a_float_takes_keys_and_focus_like_any_pane() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(model, [prefix(), key('m'), key('f'), code(KeyCode::Esc)]);
+    assert_eq!(model.layout().expect("a tab shown").floating, 1);
+    let (model, effects) = feed(model, [key('x')]);
+    assert_eq!(sends(&effects), vec![(p("/a"), b"x".to_vec())]);
+
+    let (model, _) = feed(model, [prefix(), key('n')]);
+    assert_eq!(model.focus(), Some(&p("/b")));
+    let (model, _) = feed(model, [prefix(), key('n')]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+}
+
+#[test]
+fn arrows_nudge_a_float_and_move_a_tile() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(model, [prefix(), key('m'), key('f')]);
+    let floated = floating_a(&model);
+    let (model, effects) = feed(model, [code(KeyCode::Down)]);
+    let nudged = nudge(&floated, &p("/a"), Direction::Down, model.area());
+    assert_ne!(nudged, floated);
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(nudged))]);
+    assert_eq!(drawn(&model), vec![p("/b"), p("/a")]);
+}
+
+#[test]
+fn an_arrow_at_the_edge_of_a_float_stores_nothing() {
+    let (model, _) = showing(&TWO);
+    // The float stored already at the top edge, just inside the border: nudging
+    // it up again moves it nowhere, so there is nothing to store.
+    let mut edge = floating_a(&model);
+    for float in &mut edge.floating {
+        float.row = 1;
+    }
+    let model = showing_view(arranged("/", Some(edge.clone())), &TWO);
+    assert_eq!(model.arrangement(&Path::root()), Some(&edge));
+    let (model, _) = feed(model, [prefix(), key('m')]);
+    assert!(edge.floating.iter().any(|f| f.path == p("/a")));
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let (_, effects) = feed(model, [code(KeyCode::Up)]);
+    assert_eq!(arranges(&effects), vec![]);
+}
+
+#[test]
+fn a_hidden_pane_is_not_attached() {
+    let (model, _) = showing(&TWO);
+    let (model, effects) = feed(model, [prefix(), key('m'), key('h')]);
+    let hidden = hiding(&["/a", "/b"], "/a");
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(hidden))]);
+    assert!(effects.contains(&Effect::Detach(p("/a"))));
+    assert_eq!(drawn(&model), vec![p("/b")]);
+    assert_eq!(model.focus(), Some(&p("/b")));
+    assert_eq!(model.mode(), &Mode::Arrange);
+}
+
+#[test]
+fn a_hidden_pane_comes_back_from_the_panel() {
+    let hidden = hiding(&["/a", "/b"], "/b");
+    let inputs = std::iter::once(arranged("/", Some(hidden.clone()))).chain(tree(&TWO));
+    let (model, effects) = feed(begun(), inputs);
+    assert!(!calls(&effects).contains(&Op::Attach(p("/b"))));
+    assert_eq!(drawn(&model), vec![p("/a")]);
+    let keys = [
+        prefix(),
+        key('p'),
+        code(KeyCode::Down),
+        code(KeyCode::Down),
+        code(KeyCode::Enter),
+    ];
+    let (model, effects) = feed(model, keys);
+    let back = beside(&hidden, Some(&p("/a")), &p("/b"));
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(back))]);
+    assert!(calls(&effects).contains(&Op::Attach(p("/b"))));
+    assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(model.mode(), &Mode::Work);
+}
+
+/// `/` shown, with `/api` a tab that hides `hidden`.
+fn api_hiding(hidden: &str) -> (Arrangement, Model) {
+    let live = [p("/api"), p("/api/tests")];
+    let arrangement = hide(&adopt(&p("/api"), &live), &p(hidden));
+    let inputs = vec![
+        arranged("/api", Some(arrangement.clone())),
+        session("/api"),
+        changed("/api/tests", RUNNING),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    (arrangement, model)
+}
+
+#[test]
+fn a_hidden_session_comes_back_from_its_row() {
+    let (_, model) = api_hiding("/api");
+    assert_eq!(model.shown(), Some(&Path::root()));
+    // From another tab its row opens, as a session's does.
+    let keys = [
+        prefix(),
+        key('p'),
+        code(KeyCode::Down),
+        code(KeyCode::Enter),
+    ];
+    let (_, effects) = feed(model, keys);
+    assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
+
+    let (arrangement, model) = api_hiding("/api");
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&p("/api")));
+    assert_eq!(drawn(&model), vec![p("/api/tests")]);
+    let (model, effects) = feed(model, [prefix(), key('p'), code(KeyCode::Enter)]);
+    let back = beside(&arrangement, Some(&p("/api/tests")), &p("/api"));
+    assert_eq!(arranges(&effects), vec![(p("/api"), Some(back))]);
+    assert!(!calls(&effects).contains(&Op::Open(p("/api"))));
+    assert_eq!(drawn(&model).len(), 2);
+}
+
+#[test]
+fn a_hidden_process_comes_back_only_in_the_tab_shown() {
+    let (_, model) = api_hiding("/api/tests");
+    let keys = [
+        prefix(),
+        key('p'),
+        code(KeyCode::Down),
+        code(KeyCode::Down),
+        code(KeyCode::Enter),
+    ];
+    let (model, effects) = feed(model, keys);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.mode(), &Mode::InPanel);
+}
+
+#[test]
+fn a_hidden_pane_comes_back_at_the_end_with_nothing_in_focus() {
+    let all = Arrangement {
+        hidden: vec![p("/a"), p("/b")],
+        ..Arrangement::default()
+    };
+    let model = showing_view(arranged("/", Some(all.clone())), &TWO);
+    assert_eq!(model.focus(), None);
+    let keys = [
+        prefix(),
+        key('p'),
+        code(KeyCode::Down),
+        code(KeyCode::Enter),
+    ];
+    let (model, effects) = feed(model, keys);
+    let back = Arrangement {
+        tiled: Some(Split::Pane(p("/a"))),
+        floating: vec![],
+        hidden: vec![p("/b")],
+    };
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(back))]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+}
+
+/// The focus is a float, so no tile is in focus: the pane comes back at the end
+/// of what is tiled. (A tab never has a tile and no focus at all: a drawn pane
+/// is always in focus.)
+#[test]
+fn a_hidden_pane_comes_back_at_the_end_when_no_tile_is_in_focus() {
+    let size = |n| std::num::NonZeroU16::new(n).expect("non-zero");
+    let stored = Arrangement {
+        tiled: Some(Split::Pane(p("/b"))),
+        floating: vec![Float {
+            path: p("/a"),
+            row: 1,
+            col: 1,
+            rows: size(5),
+            cols: size(10),
+        }],
+        hidden: vec![p("/c")],
+    };
+    let three = [("/a", RUNNING), ("/b", RUNNING), ("/c", RUNNING)];
+    let model = showing_view(arranged("/", Some(stored.clone())), &three);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let keys = [
+        prefix(),
+        key('p'),
+        code(KeyCode::Down),
+        code(KeyCode::Down),
+        code(KeyCode::Down),
+        code(KeyCode::Enter),
+    ];
+    let (_, effects) = feed(model, keys);
+    let back = Arrangement {
+        tiled: Some(Split::Across(vec![
+            (Weight::MIN, Split::Pane(p("/b"))),
+            (Weight::MIN, Split::Pane(p("/c"))),
+        ])),
+        hidden: vec![],
+        ..stored
+    };
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(back))]);
+}
+
+/// The keys that start `name` running `sh` from the foot.
+fn starting(name: char) -> Vec<Input> {
+    let mut inputs = vec![prefix(), key('s'), key(name), key(' '), key('s')];
+    inputs.extend([key('h'), code(KeyCode::Enter)]);
+    inputs
+}
+
+#[test]
+fn a_process_started_in_an_arranged_tab_goes_beside_the_focus() {
+    let tiled = adopted(&["/a", "/b"]);
+    let model = showing_view(arranged("/", Some(tiled.clone())), &TWO);
+    let (model, _) = feed(model, [prefix(), key('f')]);
+    let (model, effects) = feed(model, starting('c'));
+    assert_eq!(arranges(&effects), vec![]);
+    let size = calls(&effects).into_iter().find_map(|op| match op {
+        Op::Start { size, .. } => size,
+        _ => None,
+    });
+    let (model, effects) = feed(model, [changed("/c", RUNNING)]);
+    let placed = beside(&tiled, Some(&p("/a")), &p("/c"));
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(placed))]);
+    assert_eq!(drawn(&model), vec![p("/a"), p("/c"), p("/b")]);
+    assert_eq!(model.focus(), Some(&p("/c")));
+    assert_eq!(size, Some(area_of(&model, &p("/c"))));
+}
+
+#[test]
+fn a_process_started_in_a_default_tab_stores_nothing() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let (model, _) = feed(model, starting('c'));
+    let (_, effects) = feed(model, [changed("/c", RUNNING)]);
+    assert_eq!(arranges(&effects), vec![]);
+}
+
+#[test]
+fn another_screens_process_is_stored_at_the_next_arrange() {
+    let tiled = adopted(&["/a", "/b"]);
+    let model = showing_view(arranged("/", Some(tiled.clone())), &TWO);
+    let (model, effects) = feed(model, [prefix(), key('f'), changed("/c", RUNNING)]);
+    assert_eq!(arranges(&effects), vec![]);
+    assert_eq!(drawn(&model), vec![p("/a"), p("/b"), p("/c")]);
+    let (_, effects) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    let all = [p("/a"), p("/b"), p("/c")];
+    let moved = right(&settle(&tiled, &Path::root(), &all), "/a");
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(moved))]);
+}
+
+/// A process started in one tab, and the user moves to an arranged tab before it
+/// arrives: it is not placed in the tab it was not started in.
+#[test]
+fn a_process_that_arrives_after_a_tab_switch_is_not_stored_in_the_new_tab() {
+    let (root, side) = (Path::root(), p("/s"));
+    let view = apply(&View::empty(), &root, &Change::Open(root.clone())).expect("opens");
+    let view = apply(&view, &root, &Change::Open(side.clone())).expect("opens");
+    let arrangement = adopt(&side, &[p("/s/x"), p("/s/y")]);
+    let change = Change::Arrange(side.clone(), Some(arrangement));
+    let view = apply(&view, &root, &change).expect("arranges");
+    let mut inputs = vec![Input::Viewed(view)];
+    inputs.extend(tree(&[
+        ("/s", RUNNING),
+        ("/s/x", RUNNING),
+        ("/s/y", RUNNING),
+    ]));
+    let (model, _) = feed(begun(), inputs);
+    let (model, _) = feed(model, starting('c'));
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&side));
+    let (model, effects) = feed(model, [changed("/c", RUNNING)]);
+    assert_eq!(arranges(&effects), vec![]);
+    assert_eq!(drawn(&model), vec![p("/s/x"), p("/s/y")]);
+}
+
+#[test]
+fn a_path_gone_from_the_tree_is_not_stored_again() {
+    let model = showing_view(
+        arranged("/", Some(adopted(&["/a", "/b"]))),
+        &[("/a", RUNNING)],
+    );
+    let (_, effects) = feed(model, [prefix(), key('m'), key('h')]);
+    let hidden = hiding(&["/a"], "/a");
+    assert_eq!(arranges(&effects), vec![(Path::root(), Some(hidden))]);
+}
+
+/// Two arrows, no view between, and the views of each arriving in turn.
+#[test]
+fn quick_moves_build_on_each_other() {
+    let (model, _) = showing(&THREE);
+    let arrows = [code(KeyCode::Right), code(KeyCode::Right)];
+    let (model, _) = feed(model, [prefix(), key('f'), prefix(), key('m')]);
+    let (model, effects) = feed(model, arrows);
+    let once = right(&adopted(&["/a", "/b", "/c"]), "/a");
+    let twice = right(&once, "/a");
+    let made = vec![
+        (Path::root(), Some(once.clone())),
+        (Path::root(), Some(twice.clone())),
+    ];
+    assert_eq!(arranges(&effects), made);
+    assert_eq!(drawn(&model), vec![p("/b"), p("/c"), p("/a")]);
+    let (model, _) = feed(model, [arranged("/", Some(once))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+    // The view holds it, so what the view says next stands.
+    let (model, _) = feed(model, [arranged("/", Some(twice.clone()))]);
+    let elsewhere = right(&twice, "/b");
+    let (model, _) = feed(model, [arranged("/", Some(elsewhere.clone()))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&elsewhere));
+}
+
+#[test]
+fn a_failed_arrange_goes_back_to_the_view() {
+    for reply in [
+        Reply::Refused("BadArrangement".into()),
+        Reply::Failed("no mux".into()),
+    ] {
+        let (model, _) = showing(&TWO);
+        let (model, _) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+        assert_eq!(drawn(&model), vec![p("/b"), p("/a")]);
+        let moved = right(&adopted(&["/a", "/b"]), "/a");
+        let (model, _) = feed(model, [answered(&moved, reply)]);
+        assert_eq!(model.arrangement(&Path::root()), None);
+        assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
+        let error = model.error().expect("a message at the foot");
+        assert!(error.starts_with("arrange / "), "{error}");
+    }
+}
+
+/// Only the newest call failing goes back: a newer one is still on its way.
+#[test]
+fn a_failed_arrange_keeps_a_newer_one() {
+    let (model, _) = showing(&THREE);
+    let arrows = [code(KeyCode::Right), code(KeyCode::Right)];
+    let (model, _) = feed(model, [prefix(), key('m')]);
+    let (model, _) = feed(model, arrows);
+    let once = right(&adopted(&["/a", "/b", "/c"]), "/a");
+    let twice = right(&once, "/a");
+    let (model, _) = feed(model, [answered(&once, Reply::Failed("no mux".into()))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+    let (model, _) = feed(model, [answered(&twice, Reply::Failed("no mux".into()))]);
+    assert_eq!(model.arrangement(&Path::root()), None);
+}
+
+/// A view that arrives while the call is out may be from after it, and the
+/// watch can skip a value: a watcher that falls behind has its stream ended,
+/// and the watch made again sends only the view then. So once the calls are
+/// all answered that view stands, and the next key builds on it.
+#[test]
+fn a_view_that_skips_an_arrange_stands() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    let moved = right(&adopted(&["/a", "/b"]), "/a");
+    let elsewhere = hiding(&["/a", "/b"], "/b");
+    // Not answered yet: this view may be from before the call.
+    let (model, _) = feed(model, [arranged("/", Some(elsewhere.clone()))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&moved));
+    let (model, _) = feed(model, [answered(&moved, stored())]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&elsewhere));
+    assert_eq!(drawn(&model), vec![p("/a")]);
+}
+
+/// An answer with no view since the call says nothing of the view: the ask
+/// stands until one comes.
+#[test]
+fn an_answer_with_no_view_since_keeps_the_ask() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    let moved = right(&adopted(&["/a", "/b"]), "/a");
+    let (model, _) = feed(model, [answered(&moved, stored())]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&moved));
+}
+
+/// A view of this frontend's older value, with a newer call out: the newer
+/// ask stands while any call remains.
+#[test]
+fn a_view_of_an_older_arrange_keeps_the_newer_while_calls_remain() {
+    let (model, _) = showing(&THREE);
+    let (model, _) = feed(model, [prefix(), key('m')]);
+    let (model, _) = feed(model, [code(KeyCode::Right), code(KeyCode::Right)]);
+    let once = right(&adopted(&["/a", "/b", "/c"]), "/a");
+    let twice = right(&once, "/a");
+    let (model, _) = feed(model, [arranged("/", Some(once.clone()))]);
+    let (model, _) = feed(model, [answered(&once, stored())]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+    let (model, _) = feed(model, [arranged("/", Some(twice.clone()))]);
+    let (model, _) = feed(model, [answered(&twice, stored())]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+}
+
+/// A view that came before the newest call cannot be from after it, and that
+/// call's own view is still to come.
+#[test]
+fn a_view_before_a_newer_arrange_does_not_end_it() {
+    let (model, _) = showing(&THREE);
+    let (model, _) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    let once = right(&adopted(&["/a", "/b", "/c"]), "/a");
+    let elsewhere = hiding(&["/a", "/b", "/c"], "/b");
+    let (model, _) = feed(model, [arranged("/", Some(elsewhere))]);
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
+    let twice = right(&once, "/a");
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+    let (model, _) = feed(model, [answered(&once, stored())]);
+    let (model, _) = feed(model, [answered(&twice, stored())]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+}
+
+/// The value left, then the value back: the first answer is not the newest's.
+#[test]
+fn an_older_answer_of_the_same_value_is_not_the_newest() {
+    let tiled = adopted(&["/a", "/b"]);
+    let model = showing_view(arranged("/", Some(right(&tiled, "/a"))), &TWO);
+    let (model, _) = feed(model, [prefix(), key('m'), key('d')]);
+    let keys = [code(KeyCode::Right), key('d')];
+    let (model, _) = feed(model, keys);
+    let answer = Input::Answer(Op::Arrange(Path::root(), None), stored());
+    let (model, _) = feed(model, [answer]);
+    let (model, _) = feed(model, [arranged("/", Some(tiled))]);
+    assert_eq!(model.arrangement(&Path::root()), None);
+}
+
+#[test]
+fn a_view_that_holds_the_arrange_before_its_answer_ends_it() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
+    let moved = right(&adopted(&["/a", "/b"]), "/a");
+    // A view without it leaves the ask standing.
+    let elsewhere = hiding(&["/a", "/b"], "/b");
+    let (model, _) = feed(model, [arranged("/", Some(elsewhere))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&moved));
+    let (model, _) = feed(model, [arranged("/", Some(moved.clone()))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&moved));
+    // The call is not answered yet, but the view held it: the ask is over,
+    // so the next view stands at once.
+    let (model, _) = feed(model, [arranged("/", None)]);
+    assert_eq!(model.arrangement(&Path::root()), None);
+    let (model, _) = feed(model, [answered(&moved, stored())]);
+    assert_eq!(model.arrangement(&Path::root()), None);
+}
+
+#[test]
+fn arrange_opens_with_nothing_in_focus() {
+    let (model, _) = showing(&[]);
+    assert_eq!(model.focus(), None);
+    let keys = [prefix(), key('m'), code(KeyCode::Left), key('h')];
+    let (model, effects) = feed(model, keys);
+    assert_eq!(model.mode(), &Mode::Arrange);
+    assert_eq!(calls(&effects), vec![]);
+
+    let all = Arrangement {
+        hidden: vec![p("/a")],
+        ..Arrangement::default()
+    };
+    let model = showing_view(arranged("/", Some(all)), &[("/a", RUNNING)]);
+    assert_eq!(model.focus(), None);
+    let keys = [prefix(), key('m'), code(KeyCode::Left), key('d')];
+    let (model, effects) = feed(model, keys);
+    assert_eq!(arranges(&effects), vec![(Path::root(), None)]);
+    assert_eq!(drawn(&model), vec![p("/a")]);
+}
+
+#[test]
+fn a_pane_hidden_elsewhere_moves_focus() {
+    let (model, _) = showing(&TWO);
+    let hidden = hiding(&["/a", "/b"], "/a");
+    let (model, effects) = feed(model, [arranged("/", Some(hidden))]);
+    assert_eq!(model.focus(), Some(&p("/b")));
+    assert!(effects.contains(&Effect::Detach(p("/a"))));
 }

@@ -2,9 +2,10 @@
 
 use wire::{Call, Describe, Path};
 
+use crate::arrange::Arrangement;
 use crate::view::{Name, View};
 
-/// The mux's four calls. The description is fixed, so it is always one
+/// The mux's five calls. The description is fixed, so it is always one
 /// [`Describe::new`] accepts.
 pub fn describe() -> Describe {
     let calls = vec![
@@ -28,6 +29,17 @@ pub fn describe() -> Describe {
             .param::<String>("name", "the view's name, a segment")
             .param::<Path>("tab", "the path whose tab to remove")
             .returns::<View>(),
+        Call::new(
+            "arrange",
+            "Sets how the path's tab arranges its panes; null goes back to the default.",
+        )
+        .param::<String>("name", "the view's name, a segment")
+        .param::<Path>("tab", "the path of the tab to arrange")
+        .param::<Option<Arrangement>>(
+            "arrangement",
+            "the tiled, floating and hidden panes, all at or below the tab, or null",
+        )
+        .returns::<View>(),
     ];
     match Describe::new(calls) {
         Ok(describe) => describe,

@@ -1,0 +1,20 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: "shown(&model, 14, 60)"
+---
+" /                                                          "
+"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+"ccc┌──────────────┐ccccccccccccccccccccccccccccccccccccccccc"
+"ccc│aaaaaaaaaaaaaa│ccccccccccccccccccccccccccccccccccccccccc"
+"ccc│aaaaaaaaaaaaaa│─────┐ccccccccccccccccccccccccccccccccccc"
+"ccc│aaaaaaaaaaaaaa│bbbbb│ccccccccccccccccccccccccccccccccccc"
+"ccc│aaaaaaaaaaaaaa│bbbbb│ccccccccccccccccccccccccccccccccccc"
+"ccc└──────────────┘bbbbb│ccccccccccccccccccccccccccccccccccc"
+"ccccccccc│bbbbbbbbbbbbbb│ccccccccccccccccccccccccccccccccccc"
+"ccccccccc└──────────────┘ccccccccccccccccccccccccccccccccccc"
+"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+"                                          Ctrl+Space actions"
+
+cursor: 0,0

@@ -41,7 +41,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 |---|---|
 | hub | the shared store of published data |
 | workspaces | the tree of sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
-| mux | the user's views of the tree: tabs, what each shows, and the user's actions on them; a frontend draws them |
+| mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
 | bridge | an agent's way in: the calls it may make, as itself, from a command line or as its tools; for one agent CLI |
 
 Agents and commands are not parts: they are processes that workspaces runs.
@@ -131,8 +131,8 @@ godel daemon        hub, workspaces and mux in one process, each part with
   └─ holder         one per process, with its terminal and screen, each in a scope of its own
 godel [view]        the user's frontend: a driving mux adapter that draws
                     a view, `main` unless named; no view takes a
-                    part's name or `daemon`, so `godel <part>` is always
-                    the part
+                    part's name, `daemon` or `board`, so `godel <part>`
+                    is always the part
                     (guard: `a_view_named_as_a_part_is_refused`)
 godel <part> <call> one call, from the command line
 ```
@@ -198,19 +198,25 @@ Paths compare by whole segments, so `/a/bc` is not below `/a/b`.
 
 ```
 view (one per name)             workspaces tree
-├─ tab
+├─ tab: /                       the plain processes directly under /
 │  ├─ pane ·················▶  process
 │  └─ pane ·················▶  process
-└─ tab
-   └─ pane ·················▶  process
+└─ tab: a session               the session's own process and those below it
+   ├─ pane ·················▶  process
+   └─ hidden pane ··········▶  process
 
-not shown ··················▶  process
+                                a pane is tiled, hidden, or floating
 ```
 
-A pane shows one process; a process is shown in any number of panes, in any number
-of views, or in none. A frontend draws one view, and any number of frontends may
-draw the same one. A view's tabs are its own and never change the
-workspaces tree.
+Only `/` and sessions are tabs, as the frontend offers them. A process is a pane
+of one tab: its session's, or `/` for a plain process directly under it; a
+session's own process is a pane of its session's tab.
+A tab holds how the user arranged its panes, which the mux keeps in the view; a
+tab with none is laid out by a rule from the tree's shape. A hidden pane is not
+drawn, and its process keeps running. A pane shows one process; a process is
+shown in any number of views, or in none. A frontend draws one view, and any
+number of frontends may draw the same one. A view's tabs and their arrangements
+are its own and never change the workspaces tree.
 
 ## Reach
 
@@ -232,8 +238,8 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
 - **Focus is the frontend's alone,** and only the user moves it, or a process, a
-  tab or the layout leaving it. Agents may open and close a view's tabs, through
-  the calls their bridge offers.
+  tab or the layout leaving it. Agents may open, close and arrange a view's tabs
+  within their reach, through the calls their bridge offers.
 
 ## Data flow
 
@@ -242,10 +248,10 @@ user ──keys──▶ frontend ──input──▶ workspaces ──▶ proc
 user ◀─screen─ frontend ◀─output── workspaces ◀── process
 
 user ──action──▶ frontend ──▶ workspaces           start, end processes
-                         └──▶ mux ──▶ hub           open, close, save the view
+                         └──▶ mux ──▶ hub           open, close, arrange, save the view
 workspaces ──▶ hub                                  keep the tree
 
-agent ──▶ bridge ──▶ mux                            open and close tabs
+agent ──▶ bridge ──▶ mux                            open, close, arrange tabs
                  ├─▶ workspaces                     start, end, watch processes
                  └─▶ hub                            publish its state and data, read
 
@@ -351,7 +357,8 @@ The rules that span parts, each guarded in the part that keeps it:
 - **While a call to the hub fails, workspaces keeps every process running but
   cannot keep the tree,** so a start then is kept only once a call succeeds, and a
   machine restart meanwhile loses it.
-- **An agent that opens or closes a tab changes a view under the user's eyes.**
+- **An agent that opens, closes or arranges a tab changes a view under the user's
+  eyes.**
 - **A change to a holder's own calls strands the holders started before it:** their
   processes keep running, but no daemon of the new version reaches them until
   they end.

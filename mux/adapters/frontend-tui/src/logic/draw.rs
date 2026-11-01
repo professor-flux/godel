@@ -26,6 +26,7 @@ const PREFIX_KEYS: Keys = &[
     ("c", "close"),
     ("t", "tab"),
     ("n", "pane"),
+    ("m", "arrange"),
     ("r", "run"),
     ("e", "end"),
     ("q", "quit"),
@@ -36,6 +37,13 @@ const PANEL_KEYS: Keys = &[
     ("Space", "fold"),
     ("e", "end"),
     ("Esc", "leave"),
+];
+const ARRANGE_KEYS: Keys = &[
+    ("arrows", "move it"),
+    ("h", "hide it"),
+    ("f", "float it, or tile it again"),
+    ("d", "this tab back to its default"),
+    ("Esc", "done"),
 ];
 const LINE_KEYS: Keys = &[("Enter", "ok"), ("Esc", "cancel")];
 const CONFIRM_KEYS: Keys = &[("y", "end"), ("other", "cancels")];
@@ -48,7 +56,9 @@ const QUIET: Color = Color::DarkGray;
 const ACCENT: Color = Color::Cyan;
 
 /// Draws the model: the panel, the tab line, each drawn process's screen in
-/// its area, the foot bar, and the cursor of the process in focus.
+/// its area, with the floating ones over the tiled and the one in focus over
+/// the rest, each in its border, the foot bar, and the cursor of the process in
+/// focus.
 pub fn draw(model: &Model, frame: &mut Frame) {
     let screen = frame.area();
     if screen.is_empty() {
@@ -62,17 +72,31 @@ pub fn draw(model: &Model, frame: &mut Frame) {
     if layout.as_ref().is_none_or(|l| l.drawn.is_empty()) {
         let area = model.area();
         let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
-        put(buf, bounds, 1, 0, EMPTY, Style::new().fg(ACCENT));
-    }
-    for (path, area) in layout.iter().flat_map(|l| &l.drawn) {
-        let Some(pane) = model.pane(path) else {
-            continue;
+        let text = match model.hidden().len() {
+            0 => EMPTY.to_string(),
+            n => format!("{n} hidden: Ctrl+Space, p, then Enter on one"),
         };
-        pane_cells(pane, area, buf);
-        mark(model, path, pane, area, buf);
-        if model.focus() == Some(path) {
-            cursor = pane_cursor(pane, area);
-        }
+        put(buf, bounds, 1, 0, &text, Style::new().fg(ACCENT));
+    }
+    let (tiled, floating) = layout.as_ref().map_or((&[][..], &[][..]), |l| {
+        l.drawn.split_at(l.drawn.len().saturating_sub(l.floating))
+    });
+    for (path, area) in tiled {
+        cursor = process(model, path, area, buf).or(cursor);
+    }
+    // A float covers a tiled cursor as it covers the cell.
+    cursor = cursor.filter(|(x, y)| {
+        let at = Position::new(*x, *y);
+        !floating
+            .iter()
+            .any(|(_, area)| float_frame(model, area).0.contains(at))
+    });
+    let mut stacked: Vec<_> = floating.iter().collect();
+    // Stable, so the rest stay in their order.
+    stacked.sort_by_key(|(path, _)| model.focus() == Some(path));
+    for (path, area) in stacked {
+        cursor = process(model, path, area, buf).or(cursor);
+        border(model, path, area, buf);
     }
     if let Some(left) = layout.map(|l| l.left).filter(|n| *n > 0) {
         let text = format!("+{left} not shown ");
@@ -94,6 +118,70 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         && y < screen.height
     {
         frame.set_cursor_position(Position::new(x, y));
+    }
+}
+
+/// A drawn process's screen and mark, and its cursor if it is in focus.
+fn process(model: &Model, path: &Path, area: &Area, buf: &mut Buffer) -> Option<(u16, u16)> {
+    let pane = model.pane(path)?;
+    pane_cells(pane, area, buf);
+    mark(model, path, pane, area, buf);
+    pane_cursor(pane, area).filter(|_| model.focus() == Some(path))
+}
+
+/// What the float with inside `area` covers, and the sides of it that are
+/// border: each the tab has room for, which is all four in a tab of 3 by 3 or
+/// more.
+fn float_frame(model: &Model, area: &Area) -> (Rect, Borders) {
+    let tab = model.area();
+    let top = area.row > tab.row;
+    let left = area.col > tab.col;
+    let bottom = area.row + area.rows.get() < tab.row + tab.rows.get();
+    let right = area.col + area.cols.get() < tab.col + tab.cols.get();
+    let sides = [
+        (top, Borders::TOP),
+        (left, Borders::LEFT),
+        (bottom, Borders::BOTTOM),
+        (right, Borders::RIGHT),
+    ];
+    let borders = sides
+        .into_iter()
+        .filter(|(room, _)| *room)
+        .fold(Borders::NONE, |borders, (_, side)| borders | side);
+    let frame = Rect::new(
+        area.col - u16::from(left),
+        area.row - u16::from(top),
+        area.cols.get() + u16::from(left) + u16::from(right),
+        area.rows.get() + u16::from(top) + u16::from(bottom),
+    );
+    (frame, borders)
+}
+
+/// The border of the float with inside `area`. A wide character the border
+/// cuts draws blank, as at a pane's edge.
+fn border(model: &Model, path: &Path, area: &Area, buf: &mut Buffer) {
+    let (frame, borders) = float_frame(model, area);
+    let colour = if model.focus() == Some(path) {
+        ACCENT
+    } else {
+        QUIET
+    };
+    Block::new()
+        .borders(borders)
+        .border_style(Style::reset().fg(colour))
+        .render(frame, buf);
+    for y in frame.rows().map(|row| row.y) {
+        let before = frame.x.checked_sub(1).map(|x| Position::new(x, y));
+        if let Some(cell) = before.and_then(|pos| buf.cell_mut(pos))
+            && width(cell.symbol()) > 1
+        {
+            cell.set_symbol(" ");
+        }
+        if let Some(cell) = buf.cell_mut(Position::new(frame.right(), y))
+            && cell.symbol().is_empty()
+        {
+            cell.set_symbol(" ");
+        }
     }
 }
 
@@ -148,6 +236,12 @@ fn item(model: &Model, path: &Path) -> TreeItem<'static, String> {
     } else {
         name.to_string()
     };
+    let style = if model.is_hidden(path) {
+        Style::new().fg(QUIET)
+    } else {
+        Style::new()
+    };
+    let text = Line::styled(text, style);
     let children = model
         .children(path)
         .into_iter()
@@ -214,6 +308,9 @@ fn pane_cells(pane: &Pane, area: &Area, buf: &mut Buffer) {
             let Some(out) = buf.cell_mut(pos) else {
                 continue;
             };
+            // A float lies over cells already drawn, and a style only adds
+            // to the attributes of the cell it is set on.
+            out.reset();
             match row.checked_sub(top).and_then(|r| screen.cell(r, col)) {
                 Some(cell) if cell.is_wide_continuation() => {
                     out.set_symbol("");
@@ -226,10 +323,7 @@ fn pane_cells(pane: &Pane, area: &Area, buf: &mut Buffer) {
                     out.set_symbol(if text.is_empty() || cut { " " } else { text });
                     out.set_style(cell_style(cell));
                 }
-                None => {
-                    out.set_symbol(" ");
-                    out.set_style(Style::reset());
-                }
+                None => {}
             }
         }
     }
@@ -310,6 +404,7 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work => (WORK_KEYS, String::new(), None),
         Mode::Prefix => (PREFIX_KEYS, String::new(), None),
         Mode::InPanel => (PANEL_KEYS, String::new(), None),
+        Mode::Arrange => (ARRANGE_KEYS, String::new(), None),
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {tab}: "),
@@ -327,15 +422,16 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
             (CONFIRM_KEYS, text, None)
         }
     };
-    let keys = key_line(keys, screen.width);
+    // An error outranks the words, which give way first.
+    let error = model.error().filter(|_| typed.is_none() && left.is_empty());
+    let room = screen.width.saturating_sub(error.map_or(0, width));
+    let keys = key_line(keys, room);
     let wide = u16::try_from(keys.width()).unwrap_or(u16::MAX);
     let x = screen.width.saturating_sub(wide);
     let plain = Style::new();
-    match (typed, model.error()) {
-        (Some(_), _) => put(buf, screen, 0, y, &left, plain),
-        (None, _) if !left.is_empty() => put(buf, screen, 0, y, &left, plain),
-        (None, Some(error)) => put(buf, screen, 0, y, error, Style::new().fg(Color::Red)),
-        (None, None) => {}
+    match error {
+        Some(error) => put(buf, screen, 0, y, error, Style::new().fg(Color::Red)),
+        None => put(buf, screen, 0, y, &left, plain),
     }
     // A line too long for the room shows its end, where the cursor is.
     let typed = typed.map(|text| {
@@ -349,21 +445,26 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
     typed.map(|text| (width(&left).saturating_add(width(&text)), y))
 }
 
-/// The keys as they fit in `room`: each with what it does, or else the keys alone.
+/// The keys as they fit in `room`, in order: every key, and what it does for
+/// as many of the leading keys as there is room for.
 fn key_line(keys: Keys, room: u16) -> Line<'static> {
     let key = |key: &str| Span::styled(format!(" {key}"), Style::new().fg(ACCENT));
-    let full: Line = keys
+    let does = |does: &str| Span::styled(format!(" {does}"), Style::new().fg(QUIET));
+    let alone: usize = keys.iter().map(|(k, _)| key(k).width()).sum();
+    let left = usize::from(room).saturating_sub(alone);
+    let worded = keys
         .iter()
-        .flat_map(|(k, does)| {
-            [
-                key(k),
-                Span::styled(format!(" {does}"), Style::new().fg(QUIET)),
-            ]
+        .scan(0, |words, (_, what)| {
+            *words += does(what).width();
+            Some(*words)
         })
-        .collect();
-    if full.width() <= usize::from(room) {
-        full
-    } else {
-        keys.iter().map(|(k, _)| key(k)).collect()
-    }
+        .take_while(|words| *words <= left)
+        .count();
+    keys.iter()
+        .enumerate()
+        .flat_map(|(at, (k, what))| {
+            let words = (at < worded).then(|| does(what));
+            std::iter::once(key(k)).chain(words)
+        })
+        .collect()
 }

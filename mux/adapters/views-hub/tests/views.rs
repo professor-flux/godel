@@ -4,7 +4,7 @@ mod support;
 
 use std::time::Duration;
 
-use mux::{Change, Failed, Kept, Name, View, Views, apply};
+use mux::{Arrangement, Change, Failed, Float, Kept, Name, Split, View, Views, Weight, apply};
 use mux_views_hub::HubViews;
 use serde_json::json;
 use support::hub::{BUILD, Hub};
@@ -47,7 +47,10 @@ async fn a_saved_view_with_a_repeated_tab_is_empty() {
     let hub = Hub::start();
     let views = views(&hub);
     views.save(&name("x"), &View::empty()).await.expect("saves");
-    hub.publish("/mux-x", json!({"tabs": ["/a", "/a"]}));
+    hub.publish(
+        "/mux-x",
+        json!({"tabs": [{"path": "/a", "arrangement": null}, {"path": "/a", "arrangement": null}]}),
+    );
     assert_eq!(views.load(&name("x")).await, Ok(Kept::Empty));
 }
 
@@ -62,6 +65,60 @@ async fn an_unknown_shape_is_empty() {
         .expect("saves");
     hub.declare_newer("/mux-x");
     hub.publish("/mux-x", json!({"tabs": ["/a"]}));
+    assert_eq!(views.load(&name("x")).await, Ok(Kept::Empty));
+}
+
+#[tokio::test]
+async fn an_arranged_view_survives_a_save() {
+    let hub = Hub::start();
+    let views = views(&hub);
+    let pane = |text| Split::Pane(Path::parse(text).expect("a path"));
+    let arrangement = Arrangement {
+        tiled: Some(Split::Across(vec![
+            (Weight::MIN, pane("/a/x")),
+            (Weight::MIN, pane("/a/y")),
+        ])),
+        floating: vec![Float {
+            path: Path::parse("/a/f").expect("a path"),
+            row: 1,
+            col: 2,
+            rows: Weight::MIN,
+            cols: Weight::MIN,
+        }],
+        hidden: vec![Path::parse("/a/h").expect("a path")],
+    };
+    let tab = Path::parse("/a").expect("a path");
+    let view = apply(
+        &opened(&["/a"]),
+        &Path::root(),
+        &Change::Arrange(tab, Some(arrangement)),
+    )
+    .expect("arranges");
+    views.save(&name("x"), &view).await.expect("saves");
+    assert_eq!(views.load(&name("x")).await, Ok(Kept::Found(view)));
+}
+
+#[tokio::test]
+async fn an_old_view_shape_is_empty() {
+    // An entry kept under the shape from before a tab held an arrangement.
+    let hub = Hub::start();
+    let views = views(&hub);
+    hub.declare_newer("/mux-x");
+    hub.publish("/mux-x", json!({"tabs": ["/a"]}));
+    assert_eq!(views.load(&name("x")).await, Ok(Kept::Empty));
+}
+
+#[tokio::test]
+async fn a_view_under_an_old_version_is_empty() {
+    // A value that decodes today, kept under a version the hub has since
+    // left: only the version says it is not ours.
+    let hub = Hub::start();
+    let views = views(&hub);
+    hub.declare_newer("/mux-x");
+    hub.publish(
+        "/mux-x",
+        json!({"tabs": [{"path": "/a", "arrangement": null}]}),
+    );
     assert_eq!(views.load(&name("x")).await, Ok(Kept::Empty));
 }
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use mux::{Area, Layout, Name, View};
+use mux::{Area, Arrangement, Layout, Name, Tab, View, beside, settle};
 use wire::{Path, Segment};
 use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
 
@@ -34,6 +34,8 @@ pub enum Op {
     Open(Path),
     /// The mux's `close` of a tab.
     Close(Path),
+    /// The mux's `arrange` of a tab; none is the default.
+    Arrange(Path, Option<Arrangement>),
     /// Workspaces' `start`; no size is workspaces' default.
     Start {
         /// Where.
@@ -157,6 +159,8 @@ pub enum Mode {
     Prefix,
     /// It moves in the panel.
     InPanel,
+    /// It arranges the tab shown, on the process in focus.
+    Arrange,
     /// It edits the line typed at the foot.
     Line(Field, String),
     /// `y` ends these processes; any other key cancels.
@@ -210,6 +214,14 @@ impl Pane {
     }
 }
 
+/// How `view` arranges `tab`; none is the default, or no such tab.
+pub(crate) fn viewed_arrangement<'a>(view: &'a View, tab: &Path) -> Option<&'a Arrangement> {
+    view.tabs()
+        .iter()
+        .find(|t| t.path() == tab)
+        .and_then(Tab::arrangement)
+}
+
 pub(crate) fn cells(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
@@ -240,6 +252,15 @@ pub struct Model {
     pub(crate) name: Name,
     pub(crate) size: TermSize,
     pub(crate) view: View,
+    /// What this frontend last asked each tab to be, drawn in place of the
+    /// view's until a watched view holds it, a view comes once the calls are
+    /// all answered, the calls are all answered with a view come since the
+    /// last was made, or the last call fails.
+    pub(crate) arranging: BTreeMap<Path, Option<Arrangement>>,
+    /// How many `arrange` calls of each tab are not answered yet.
+    pub(crate) unanswered: BTreeMap<Path, usize>,
+    /// The tabs whose ask a view not holding it came after, with calls out.
+    pub(crate) overtaken: BTreeSet<Path>,
     pub(crate) tree: BTreeMap<Path, Process>,
     /// The tree a watch is sending, until it is `Live`.
     pub(crate) incoming: Option<BTreeMap<Path, Process>>,
@@ -271,6 +292,9 @@ impl Model {
             name,
             size,
             view: View::empty(),
+            arranging: BTreeMap::new(),
+            unanswered: BTreeMap::new(),
+            overtaken: BTreeSet::new(),
             tree: BTreeMap::new(),
             incoming: Some(BTreeMap::new()),
             shown: None,
@@ -303,6 +327,15 @@ impl Model {
         &self.view
     }
 
+    /// How `tab` is arranged: as this frontend last asked, or else as the view
+    /// says; none is the default.
+    pub fn arrangement(&self, tab: &Path) -> Option<&Arrangement> {
+        match self.arranging.get(tab) {
+            Some(asked) => asked.as_ref(),
+            None => viewed_arrangement(&self.view, tab),
+        }
+    }
+
     /// The processes the frontend knows, in tree order.
     pub fn tree(&self) -> &BTreeMap<Path, Process> {
         &self.tree
@@ -313,8 +346,8 @@ impl Model {
     /// started keeps its tab until the tree shows it.
     pub fn tabs(&self) -> Vec<&Path> {
         self.view
-            .tabs()
-            .iter()
+            .paths()
+            .into_iter()
             .filter(|tab| {
                 tab.is_root()
                     || self.incoming.is_some()
@@ -414,7 +447,7 @@ impl Model {
 
     /// The processes the tab `tab` draws: a session and its processes, or for
     /// `/` the plain processes directly under it.
-    fn draws(&self, tab: &Path) -> Vec<Path> {
+    pub(crate) fn draws(&self, tab: &Path) -> Vec<Path> {
         self.tree
             .iter()
             .filter(|(path, process)| {
@@ -428,12 +461,42 @@ impl Model {
             .collect()
     }
 
+    /// The processes the tab shown hides, of those the tree holds.
+    pub fn hidden(&self) -> Vec<&Path> {
+        let Some(tab) = self.shown.as_ref() else {
+            return Vec::new();
+        };
+        let live = self.draws(tab);
+        self.arrangement(tab)
+            .map(|a| a.hidden.iter().filter(|p| live.contains(p)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether any tab hides the process at `path`.
+    pub fn is_hidden(&self, path: &Path) -> bool {
+        self.view
+            .paths()
+            .into_iter()
+            .filter_map(|tab| self.arrangement(tab))
+            .any(|a| a.hidden.contains(path))
+    }
+
+    /// The arrangement of the tab shown with `new` beside the focus; none for
+    /// a default tab, which stores nothing.
+    pub(crate) fn placed(&self, new: &Path) -> Option<Arrangement> {
+        let tab = self.shown.as_ref()?;
+        let settled = settle(self.arrangement(tab)?, tab, &self.draws(tab));
+        Some(beside(&settled, self.focus(), new))
+    }
+
     /// The layout of the tab shown, with what it draws plus `extra`.
     pub(crate) fn layout_with(&self, extra: Option<&Path>) -> Option<Layout> {
         let tab = self.shown.as_ref()?;
         let mut procs = self.draws(tab);
         procs.extend(extra.cloned());
-        Some(mux::layout(tab, &procs, self.area()))
+        let placed = extra.and_then(|new| self.placed(new));
+        let arrangement = placed.as_ref().or(self.arrangement(tab));
+        Some(mux::layout(tab, arrangement, &procs, self.area()))
     }
 
     /// The layout of the tab shown.

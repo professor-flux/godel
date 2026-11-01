@@ -17,7 +17,7 @@ fn params(v: Value) -> Map<String, Value> {
 /// The tabs of an answered view.
 fn tabs(answer: &Value) -> Vec<String> {
     let view: View = serde_json::from_value(answer.clone()).expect("a view");
-    view.tabs().iter().map(ToString::to_string).collect()
+    view.paths().into_iter().map(ToString::to_string).collect()
 }
 
 /// The next stream item as tabs.
@@ -60,14 +60,34 @@ async fn the_topic_holds_the_view_after_each_call() {
     let memory = Memory::default();
     let served = start(&memory);
     let mut c = client(&served, "/").await;
-    for (method, tab) in [("open", "/a"), ("open", "/b"), ("close", "/a")] {
-        let answer = c
-            .call(method, params(json!({"name": "main", "tab": tab})))
-            .await
-            .expect("answers");
+    let arrangement = json!({
+        "tiled": {"Pane": "/b/x"},
+        "floating": [{"path": "/b/f", "row": 1, "col": 2, "rows": 3, "cols": 4}],
+        "hidden": ["/b/h"],
+    });
+    for (method, tab, more) in [
+        ("open", "/a", json!({})),
+        ("open", "/b", json!({})),
+        ("arrange", "/b", json!({"arrangement": arrangement})),
+        ("close", "/a", json!({})),
+    ] {
+        let mut call = params(json!({"name": "main", "tab": tab}));
+        call.extend(params(more));
+        let answer = c.call(method, call).await.expect("answers");
         let (name, saved) = memory.last_save().expect("saved");
         assert_eq!(name.as_str(), "main");
-        assert_eq!(serde_json::to_value(saved).expect("json"), answer);
+        let saved = serde_json::to_value(saved).expect("json");
+        assert_eq!(saved, answer);
+        if method == "arrange" {
+            // The arrangement sent is what the answer and the saved value hold.
+            for value in [&answer, &saved] {
+                let held = value["tabs"]
+                    .as_array()
+                    .and_then(|tabs| tabs.iter().find(|t| t["path"] == tab))
+                    .map(|t| t["arrangement"].clone());
+                assert_eq!(held, Some(arrangement.clone()));
+            }
+        }
     }
 }
 

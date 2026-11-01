@@ -1,11 +1,16 @@
 //! The mux core: views, the access rule and the layout rule. See `mux/docs/design.md`.
 
+mod arrange;
 mod calls;
 mod layout;
 mod port;
 mod view;
 
+pub use arrange::{
+    Arrangement, Direction, Float, Split, Weight, adopt, beside, check, float, hide, move_pane,
+    nudge, settle, tile,
+};
 pub use calls::{describe, topic};
 pub use layout::{Area, Layout, MIN_COLS, MIN_ROWS, layout};
 pub use port::{Failed, Kept, Views};
-pub use view::{Change, Name, Refused, View, apply, see};
+pub use view::{Change, Name, Refused, Tab, View, apply, see};

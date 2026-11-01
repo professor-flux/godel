@@ -140,6 +140,17 @@ fn a_process_and_its_view_outlive_the_daemon() {
     assert_eq!(code(&started), Some(0), "{started:?}");
     let opened = home.godel(&["mux", "open", "main", KEPT]);
     assert_eq!(code(&opened), Some(0), "{opened:?}");
+    let arrangement = serde_json::json!({
+        "tiled": {"Across": [
+            [2, {"Pane": KEPT}],
+            [1, {"Down": [[1, {"Pane": "/kept/a"}], [1, {"Pane": "/kept/b"}]]}],
+        ]},
+        "floating": [{"path": "/kept/f", "row": 1, "col": 2, "rows": 3, "cols": 4}],
+        "hidden": ["/kept/h"],
+    });
+    let words = ["mux", "arrange", "main", KEPT, &arrangement.to_string()];
+    let arranged = home.godel(&words);
+    assert_eq!(code(&arranged), Some(0), "{arranged:?}");
 
     home.stop();
     home.start();
@@ -148,7 +159,9 @@ fn a_process_and_its_view_outlive_the_daemon() {
     assert!(watched.contains(KEPT), "{watched}");
     assert!(watched.contains("Running"), "{watched}");
     let view = home.godel(&["mux", "view", "main", "--json"]);
-    assert!(String::from_utf8_lossy(&view.stdout).contains(KEPT));
+    let view: serde_json::Value = serde_json::from_slice(&view.stdout).unwrap();
+    assert_eq!(view["tabs"][0]["path"], KEPT, "{view}");
+    assert_eq!(view["tabs"][0]["arrangement"], arrangement, "{view}");
     assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
 }
 

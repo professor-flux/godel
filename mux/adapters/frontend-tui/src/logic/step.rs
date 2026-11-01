@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use mux::{Area, Layout, View};
+use mux::{
+    Area, Arrangement, Direction, Layout, View, float, hide, move_pane, nudge, settle, tile,
+};
 use wire::{Fault, Path, Segment};
 use workspaces::calls::fault;
 use workspaces::{
@@ -14,7 +16,7 @@ use workspaces::{
 use super::encode::{Modes, encode_key, encode_paste};
 use super::model::{
     Effect, Field, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply, Retry, TermSize,
-    Wait,
+    Wait, viewed_arrangement,
 };
 
 /// The parts' names, the daemon's word and the board's, which no view takes.
@@ -78,6 +80,13 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
                 fx.push(Effect::Call(Op::Open(Path::root())));
             }
             adopt(&mut model, view);
+            // What it holds is done, and with no call out it stands; what is
+            // left has a call out, so may be overtaken; see `arrange_answered`.
+            model.arranging.retain(|tab, asked| {
+                model.unanswered.contains_key(tab)
+                    && asked.as_ref() != viewed_arrangement(&model.view, tab)
+            });
+            model.overtaken = model.arranging.keys().cloned().collect();
         }
         Input::Answer(op, reply) => on_answer(&mut model, op, reply, &mut fx),
         Input::Lost(held) => {
@@ -147,6 +156,7 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         Mode::Prefix if is_prefix(&key) => send(model, |m| encode_key(&key, m), fx),
         Mode::Prefix => action(model, &key, fx),
         Mode::InPanel => in_panel(model, &key, fx),
+        Mode::Arrange => in_arrange(model, &key, fx),
         Mode::Line(field, mut text) => match key.code {
             KeyCode::Enter => line_done(model, field, &text, fx),
             KeyCode::Esc => {}
@@ -186,7 +196,12 @@ fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
                 .tree
                 .get(&row)
                 .is_some_and(|p| p.kind == Kind::Session);
-            if row.is_root() || session {
+            if model.hidden().contains(&&row) {
+                model.mode = Mode::Work;
+                if let (Some(tab), Some(placed)) = (model.shown.clone(), model.placed(&row)) {
+                    arrange(model, &tab, Some(placed), fx);
+                }
+            } else if row.is_root() || session {
                 model.mode = Mode::Work;
                 fx.push(Effect::Call(Op::Open(row)));
             }
@@ -194,6 +209,86 @@ fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
         (KeyCode::Char('e'), Some(row)) if !row.is_root() => confirm_end(model, &row),
         _ => {}
     }
+}
+
+/// A key in arrange mode. Every key but `Esc` stays in it, and those it does
+/// not bind are dropped.
+fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    model.mode = Mode::Arrange;
+    if key.modifiers != KeyModifiers::NONE {
+        return;
+    }
+    let shown = model.shown.clone();
+    let focus = model.focus().cloned();
+    match (key.code, shown, focus) {
+        (KeyCode::Esc, _, _) => model.mode = Mode::Work,
+        (KeyCode::Char('d'), Some(tab), _) => arrange(model, &tab, None, fx),
+        (KeyCode::Char('h'), Some(tab), Some(focus)) => {
+            let hidden = hide(&current(model, &tab), &focus);
+            arrange(model, &tab, Some(hidden), fx);
+        }
+        (KeyCode::Char('f'), Some(tab), Some(focus)) => {
+            let from = current(model, &tab);
+            let changed = if floats(&from, &focus) {
+                tile(&from, &focus)
+            } else {
+                float(&from, &focus, model.area())
+            };
+            arrange(model, &tab, Some(changed), fx);
+        }
+        (code, Some(tab), Some(focus)) => {
+            if let Some(direction) = direction(code) {
+                let from = current(model, &tab);
+                let moved = if floats(&from, &focus) {
+                    nudge(&from, &focus, direction, model.area())
+                } else {
+                    move_pane(&from, &focus, direction)
+                };
+                if moved != from {
+                    arrange(model, &tab, Some(moved), fx);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `arrangement` floats `pane`.
+fn floats(arrangement: &Arrangement, pane: &Path) -> bool {
+    arrangement.floating.iter().any(|f| f.path == *pane)
+}
+
+fn direction(code: KeyCode) -> Option<Direction> {
+    match code {
+        KeyCode::Up => Some(Direction::Up),
+        KeyCode::Down => Some(Direction::Down),
+        KeyCode::Left => Some(Direction::Left),
+        KeyCode::Right => Some(Direction::Right),
+        _ => None,
+    }
+}
+
+/// What a change to `tab` starts from: its arrangement for the processes now,
+/// or on a default tab what the default draws.
+fn current(model: &Model, tab: &Path) -> Arrangement {
+    let processes = model.draws(tab);
+    match model.arrangement(tab) {
+        Some(arrangement) => settle(arrangement, tab, &processes),
+        None => mux::adopt(tab, &processes),
+    }
+}
+
+/// Asks that `tab` be arranged so, and draws it so meanwhile; moves faster
+/// than the watch build on it. The mux sends no view for a change of nothing,
+/// so none is asked. A view seen before this call cannot have overtaken it.
+fn arrange(model: &mut Model, tab: &Path, arrangement: Option<Arrangement>, fx: &mut Vec<Effect>) {
+    if model.arrangement(tab) == arrangement.as_ref() {
+        return;
+    }
+    model.overtaken.remove(tab);
+    *model.unanswered.entry(tab.clone()).or_default() += 1;
+    model.arranging.insert(tab.clone(), arrangement.clone());
+    fx.push(Effect::Call(Op::Arrange(tab.clone(), arrangement)));
 }
 
 fn toggle_fold(model: &mut Model, row: Path) {
@@ -235,6 +330,7 @@ fn action(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
             let at = tabs.iter().position(|t| **t == tab).map_or(0, |i| i + 1);
             model.shown = tabs.get(at % tabs.len().max(1)).map(|t| (*t).clone());
         }
+        ('m', Some(_), _) => model.mode = Mode::Arrange,
         ('n', Some(tab), Some(focus)) => {
             let drawn = drawn(model);
             let at = drawn.iter().position(|p| *p == focus).map_or(0, |i| i + 1);
@@ -426,7 +522,7 @@ fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
             model.panel.folded.remove(&path);
             // Only an end closes a tab: a path merely missing from the tree
             // may be saved and not read yet, or a holder not read.
-            if model.incoming.is_none() && model.view.tabs().contains(&path) {
+            if model.incoming.is_none() && model.view.holds(&path) {
                 fx.push(Effect::Call(Op::Close(path)));
             }
         }
@@ -450,23 +546,41 @@ fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
 /// `view` holds it; a shown tab no longer in it gives way to the next tab, the
 /// first after the last, or none when the view is empty.
 fn adopt(model: &mut Model, view: View) {
-    let tabs = view.tabs();
-    if let Some(tab) = model.showing.take_if(|t| tabs.contains(t)) {
+    let tabs = view.paths();
+    if let Some(tab) = model.showing.take_if(|t| tabs.contains(&&*t)) {
         model.shown = Some(tab);
     }
-    let kept = model.shown.as_ref().is_some_and(|s| tabs.contains(s));
+    let kept = model.shown.as_ref().is_some_and(|s| tabs.contains(&s));
     if !kept {
         let at = model
             .shown
             .as_ref()
-            .and_then(|s| model.view.tabs().iter().position(|t| t == s))
+            .and_then(|s| model.view.paths().iter().position(|t| *t == s))
             .unwrap_or(0);
-        model.shown = tabs.get(at).or(tabs.first()).cloned();
+        model.shown = tabs.get(at).or(tabs.first()).copied().cloned();
     }
     model.view = view;
 }
 
+/// A call of `arrange` of `tab` answered. The watch can skip a value, since a
+/// watcher that falls behind has its stream ended and the one made again sends
+/// only the view then, so with none left unanswered the next view stands
+/// whether it holds this value or not. If the last call was not stored, or a
+/// view came while it was out and may be the last there is, the view is what
+/// is true now.
+fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
+    let left = model.unanswered.remove(tab).unwrap_or(1).saturating_sub(1);
+    if left > 0 {
+        model.unanswered.insert(tab.clone(), left);
+    } else if model.overtaken.remove(tab) || !stored {
+        model.arranging.remove(tab);
+    }
+}
+
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
+    if let Op::Arrange(tab, _) = &op {
+        arrange_answered(model, tab, matches!(reply, Reply::Value(_)));
+    }
     match reply {
         Reply::Value(value) => {
             // A session's tab opens once it has started.
@@ -482,7 +596,7 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             // an answer may be older than the one watched last.
             if let Op::Open(tab) = op {
                 match serde_json::from_value::<View>(value) {
-                    Ok(_) if model.view.tabs().contains(&tab) => {
+                    Ok(_) if model.view.holds(&tab) => {
                         model.showing = None;
                         model.shown = Some(tab);
                     }
@@ -574,6 +688,7 @@ fn label(op: &Op) -> String {
         Op::WatchTree => "the tree watch".into(),
         Op::Open(p) => format!("open {p}"),
         Op::Close(p) => format!("close {p}"),
+        Op::Arrange(p, _) => format!("arrange {p}"),
         Op::Start { path, .. } => format!("start {path}"),
         Op::Run { path, .. } => format!("run {path}"),
         Op::End(p) => format!("end {p}"),
@@ -665,14 +780,14 @@ fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
 /// keeps the panel's selection on a row.
 fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
     let tabs: Vec<Path> = model.tabs().into_iter().cloned().collect();
-    let view = model.view.tabs();
+    let view = model.view.paths();
     if !model.shown.as_ref().is_some_and(|s| tabs.contains(s)) {
         let at = model
             .shown
             .as_ref()
-            .and_then(|s| view.iter().position(|t| t == s))
+            .and_then(|s| view.iter().position(|t| *t == s))
             .unwrap_or(0);
-        let next = view.iter().skip(at).find(|t| tabs.contains(t));
+        let next = view.iter().skip(at).copied().find(|t| tabs.contains(t));
         model.shown = next.or(tabs.first()).cloned();
     }
     if tabs.is_empty() && !view.is_empty() && model.showing.is_none() {
@@ -683,12 +798,19 @@ fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
     model.panel.selected = model.panel.selected.min(last);
 }
 
-/// Lays out the tab shown again: attaches what is newly drawn, detaches what
-/// no longer is, and keeps focus on a drawn process. When this frontend is in
-/// use or its layout changed, resizes each running process drawn whose size
-/// differs from its area, unless that size is already asked.
+/// Lays out the tab shown again: places what just arrived in an arranged tab,
+/// attaches what is newly drawn, detaches what no longer is, and keeps focus on
+/// a drawn process. When this frontend is in use or its layout changed, resizes
+/// each running process drawn whose size differs from its area, unless that
+/// size is already asked.
 fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
     follow_tree(model, fx);
+    if let (Some(new), Some(tab)) = (model.arrived.clone(), model.shown.clone())
+        && model.draws(&tab).contains(&new)
+        && let Some(placed) = model.placed(&new)
+    {
+        arrange(model, &tab, Some(placed), fx);
+    }
     let layout: Vec<(Path, Area)> = model.layout().map(|l| l.drawn).unwrap_or_default();
     let resizes = in_use || layout != model.laid;
     model.laid.clone_from(&layout);

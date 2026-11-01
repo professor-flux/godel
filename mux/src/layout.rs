@@ -4,12 +4,16 @@ use std::num::NonZeroU16;
 
 use wire::Path;
 
+use crate::arrange::{Arrangement, Float, Split, Weight, panes, settle};
+
 /// The fewest rows an area has, unless the tab's area has fewer: then each
 /// area takes every row.
 pub const MIN_ROWS: u16 = 5;
 /// The fewest columns an area has, unless the tab's area has fewer: then only
 /// the first top process is drawn, across every column.
 pub const MIN_COLS: u16 = 20;
+/// The cells a floating pane's border takes on each side.
+const BORDER: u16 = 1;
 
 /// A rectangle of terminal cells; never empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,13 +31,17 @@ pub struct Area {
 /// Where processes go, and how many have no room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// The processes drawn, each with its area.
+    /// The processes drawn, each with its area, the floating ones last and
+    /// bottom first.
     pub drawn: Vec<(Path, Area)>,
+    /// How many of the last of `drawn` float, each area being the inside of
+    /// its border.
+    pub floating: usize,
     /// The processes at or below the tab that are left out.
     pub left: usize,
 }
 
-fn cells(n: u16) -> NonZeroU16 {
+pub(crate) fn cells(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
 
@@ -50,24 +58,165 @@ fn parts(total: u16, n: u16) -> impl Iterator<Item = (u16, u16)> {
     })
 }
 
-/// Lays out the `processes` at or below `tab` in `area`.
-pub fn layout(tab: &Path, processes: &[Path], area: Area) -> Layout {
-    let mut tab: Vec<&Path> = processes.iter().filter(|p| p.is_at_or_below(tab)).collect();
-    tab.sort();
-    tab.dedup();
+/// The `processes` at or below `tab`, each once, in tree order.
+pub(crate) fn members<'a>(tab: &Path, processes: &'a [Path]) -> Vec<&'a Path> {
+    let mut members: Vec<&Path> = processes.iter().filter(|p| p.is_at_or_below(tab)).collect();
+    members.sort();
+    members.dedup();
+    members
+}
 
-    let tops: Vec<&Path> = tab
+/// Each top process among `members`, with the processes below it.
+pub(crate) fn groups<'a>(members: &[&'a Path]) -> Vec<(&'a Path, Vec<&'a Path>)> {
+    let tops = members
         .iter()
         .copied()
-        .filter(|p| !tab.iter().any(|q| p.is_below(q)))
-        .collect();
-    let groups: Vec<(&Path, Vec<&Path>)> = tops
-        .iter()
-        .map(|&top| {
-            let below = tab.iter().copied().filter(|p| p.is_below(top)).collect();
-            (top, below)
+        .filter(|p| !members.iter().any(|q| p.is_below(q)));
+    tops.map(|top| {
+        let below = members
+            .iter()
+            .copied()
+            .filter(|p| p.is_below(top))
+            .collect();
+        (top, below)
+    })
+    .collect()
+}
+
+/// Lays out the `processes` at or below `tab` in `area`: by `arrangement`,
+/// settled first, or by the default rule if there is none.
+pub fn layout(
+    tab: &Path,
+    arrangement: Option<&Arrangement>,
+    processes: &[Path],
+    area: Area,
+) -> Layout {
+    let Some(arrangement) = arrangement else {
+        return by_default(tab, processes, area);
+    };
+    let settled = settle(arrangement, tab, processes);
+    let mut laid = Layout {
+        drawn: Vec::new(),
+        floating: settled.floating.len(),
+        left: 0,
+    };
+    if let Some(split) = &settled.tiled {
+        tile(split, area, &mut laid);
+    }
+    for float in &settled.floating {
+        laid.drawn.push((float.path.clone(), placed(float, area)));
+    }
+    laid
+}
+
+/// Where `float` is drawn in `area`: what is stored, moved and shrunk to fit.
+fn placed(float: &Float, area: Area) -> Area {
+    let (row, rows) = fit(float.row, float.rows, area.rows);
+    let (col, cols) = fit(float.col, float.cols, area.cols);
+    Area {
+        row: area.row.saturating_add(row),
+        col: area.col.saturating_add(col),
+        rows,
+        cols,
+    }
+}
+
+/// The offset and size a floating pane's inside takes along one side of an area
+/// of `total` cells, wanting offset `at` and `size`, so that it and its border
+/// lie in `total`. Too few cells for a border on both sides leaves it none.
+pub(crate) fn fit(at: u16, size: NonZeroU16, total: NonZeroU16) -> (u16, NonZeroU16) {
+    let total = total.get();
+    let border = if total > 2 * BORDER { BORDER } else { 0 };
+    let room = total - 2 * border;
+    let size = size.get().min(room);
+    (at.clamp(border, border + room - size), cells(size))
+}
+
+/// Lays out `split` in `area`.
+fn tile(split: &Split, area: Area, laid: &mut Layout) {
+    match split {
+        Split::Pane(path) => laid.drawn.push((path.clone(), area)),
+        Split::Across(children) => {
+            let part = |at, size| Area {
+                col: area.col + at,
+                cols: cells(size),
+                ..area
+            };
+            tile_children(children, area.cols.get(), MIN_COLS, part, laid);
+        }
+        Split::Down(children) => {
+            let part = |at, size| Area {
+                row: area.row + at,
+                rows: cells(size),
+                ..area
+            };
+            tile_children(children, area.rows.get(), MIN_ROWS, part, laid);
+        }
+    }
+}
+
+/// Lays out the `children` that fit in `total` cells at `min` each, in the area
+/// `part` gives at an offset and size; the panes of the rest are left out.
+fn tile_children(
+    children: &[(Weight, Split)],
+    total: u16,
+    min: u16,
+    part: impl Fn(u16, u16) -> Area,
+    laid: &mut Layout,
+) {
+    let shares = shares(total, children, min);
+    for ((_, child), &(at, size)) in children.iter().zip(&shares) {
+        tile(child, part(at, size), laid);
+    }
+    for (_, child) in &children[shares.len()..] {
+        let mut left = Vec::new();
+        panes(child, &mut left);
+        laid.left += left.len();
+    }
+}
+
+/// Each child's offset and size in `total` cells: `weight × unit`, where `unit`
+/// is `total` over the weights, the remainder going to the last. While a
+/// child's size before the remainder is under `min` and more than one is left,
+/// the last goes and the split runs again. Testing it before the remainder is
+/// the default rule's test, so an adopted tab leaves out the same panes.
+fn shares(total: u16, children: &[(Weight, Split)], min: u16) -> Vec<(u16, u16)> {
+    let unit = |kept: &[(Weight, Split)]| {
+        let sum: u32 = kept.iter().map(|(weight, _)| u32::from(weight.get())).sum();
+        u32::from(total) / sum.max(1)
+    };
+    let fits = |kept: &[(Weight, Split)]| {
+        let unit = unit(kept);
+        let under = |(weight, _): &(Weight, Split)| u32::from(weight.get()) * unit < u32::from(min);
+        !kept.iter().any(under)
+    };
+
+    let mut kept = children;
+    while kept.len() > 1 && !fits(kept) {
+        kept = &kept[..kept.len() - 1];
+    }
+    let unit = unit(kept);
+    let mut at = 0;
+    kept.iter()
+        .enumerate()
+        .map(|(i, (weight, _))| {
+            let size = if i + 1 == kept.len() {
+                total - at
+            } else {
+                (u32::from(weight.get()) * unit) as u16
+            };
+            let share = (at, size);
+            at += size;
+            share
         })
-        .collect();
+        .collect()
+}
+
+/// The default rule: the top processes side by side, each with those below it
+/// stacked at its right.
+fn by_default(tab: &Path, processes: &[Path], area: Area) -> Layout {
+    let tab = members(tab, processes);
+    let groups = groups(&tab);
 
     let mut drawn = Vec::new();
     let fit = (area.cols.get() / MIN_COLS).clamp(1, groups.len().max(1) as u16);
@@ -108,5 +257,6 @@ pub fn layout(tab: &Path, processes: &[Path], area: Area) -> Layout {
     Layout {
         left: tab.len() - drawn.len(),
         drawn,
+        floating: 0,
     }
 }

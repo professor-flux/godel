@@ -4,35 +4,67 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use wire::Path;
 
+use crate::arrange::{Arrangement, check};
+
 /// The name of a view.
 pub type Name = wire::Segment;
 
-/// The tabs a caller reaches, in the order opened; no path is in it twice.
+/// A place in the tree kept as a tab, with how it arranges its panes; none is
+/// the default arrangement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Tab {
+    path: Path,
+    arrangement: Option<Arrangement>,
+}
+
+impl Tab {
+    /// The tab's place in the tree.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// How the tab arranges its panes; none is the default.
+    pub fn arrangement(&self) -> Option<&Arrangement> {
+        self.arrangement.as_ref()
+    }
+}
+
+/// The tabs a caller reaches, in the order opened; no path is in it twice, and
+/// every arrangement is well formed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "ViewFields")]
 pub struct View {
-    tabs: Vec<Path>,
+    tabs: Vec<Tab>,
 }
 
-/// The wire shape of a [`View`], before its tabs are checked for repeats.
+/// The wire shape of a [`View`], before its tabs are checked.
 #[derive(Deserialize, JsonSchema)]
 #[schemars(rename = "View")]
 struct ViewFields {
-    tabs: Vec<Path>,
+    tabs: Vec<Tab>,
 }
 
-/// A view that lists a tab twice.
+/// A view that lists a tab twice, or arranges one badly.
 #[derive(Debug, thiserror::Error)]
-#[error("tab {0} is listed twice")]
-struct RepeatedTab(Path);
+enum BadView {
+    #[error("tab {0} is listed twice")]
+    Repeated(Path),
+    #[error("tab {0} has a bad arrangement")]
+    Arranged(Path),
+}
 
 impl TryFrom<ViewFields> for View {
-    type Error = RepeatedTab;
+    type Error = BadView;
 
-    fn try_from(fields: ViewFields) -> Result<View, RepeatedTab> {
+    fn try_from(fields: ViewFields) -> Result<View, BadView> {
         for (i, tab) in fields.tabs.iter().enumerate() {
-            if fields.tabs[..i].contains(tab) {
-                return Err(RepeatedTab(tab.clone()));
+            if fields.tabs[..i].iter().any(|t| t.path == tab.path) {
+                return Err(BadView::Repeated(tab.path.clone()));
+            }
+            if let Some(arrangement) = &tab.arrangement
+                && check(&tab.path, arrangement).is_err()
+            {
+                return Err(BadView::Arranged(tab.path.clone()));
             }
         }
         Ok(View { tabs: fields.tabs })
@@ -46,18 +78,30 @@ impl View {
     }
 
     /// The tabs, in the order opened.
-    pub fn tabs(&self) -> &[Path] {
+    pub fn tabs(&self) -> &[Tab] {
         &self.tabs
+    }
+
+    /// The tabs' paths, in the order opened.
+    pub fn paths(&self) -> Vec<&Path> {
+        self.tabs.iter().map(Tab::path).collect()
+    }
+
+    /// Whether `path` is a tab of the view.
+    pub fn holds(&self, path: &Path) -> bool {
+        self.tabs.iter().any(|t| t.path == *path)
     }
 }
 
 /// A change to a view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// Add a tab at the end; already open is no change.
+    /// Add a tab at the end; already open is no change, and keeps its arrangement.
     Open(Path),
-    /// Remove a tab.
+    /// Remove a tab, and its arrangement.
     Close(Path),
+    /// Set a tab's arrangement; none is the default.
+    Arrange(Path, Option<Arrangement>),
 }
 
 /// Why a change was refused.
@@ -69,6 +113,10 @@ pub enum Refused {
     /// The view has no such tab.
     #[error("the view has no such tab")]
     NoTab,
+    /// The arrangement repeats a path, holds one outside the tab, or has a
+    /// split that is not normal.
+    #[error("the arrangement is not well formed")]
+    BadArrangement,
 }
 
 impl Refused {
@@ -77,26 +125,38 @@ impl Refused {
         match self {
             Refused::OutOfReach => "OutOfReach",
             Refused::NoTab => "NoTab",
+            Refused::BadArrangement => "BadArrangement",
         }
     }
 }
 
-/// Apply `change` for `caller`: reach is checked first, then the tab.
+/// Apply `change` for `caller`: reach is checked first, then the tab, then
+/// the arrangement.
 pub fn apply(view: &View, caller: &Path, change: &Change) -> Result<View, Refused> {
-    let (Change::Open(target) | Change::Close(target)) = change;
+    let (Change::Open(target) | Change::Close(target) | Change::Arrange(target, _)) = change;
     if !target.is_at_or_below(caller) {
         return Err(Refused::OutOfReach);
     }
     let mut tabs = view.tabs.clone();
+    let at = tabs.iter().position(|t| t.path == *target);
     match change {
         Change::Open(t) => {
-            if !tabs.contains(t) {
-                tabs.push(t.clone());
+            if at.is_none() {
+                tabs.push(Tab {
+                    path: t.clone(),
+                    arrangement: None,
+                });
             }
         }
-        Change::Close(t) => {
-            let at = tabs.iter().position(|x| x == t).ok_or(Refused::NoTab)?;
-            tabs.remove(at);
+        Change::Close(_) => {
+            tabs.remove(at.ok_or(Refused::NoTab)?);
+        }
+        Change::Arrange(t, arrangement) => {
+            let at = at.ok_or(Refused::NoTab)?;
+            if let Some(arrangement) = arrangement {
+                check(t, arrangement)?;
+            }
+            tabs[at].arrangement = arrangement.clone();
         }
     }
     Ok(View { tabs })
@@ -109,7 +169,7 @@ pub fn see(caller: &Path, view: &View) -> View {
         tabs: view
             .tabs
             .iter()
-            .filter(|t| t.is_at_or_below(&reach))
+            .filter(|t| t.path.is_at_or_below(&reach))
             .cloned()
             .collect(),
     }
@@ -132,7 +192,7 @@ mod tests {
         let v = apply(&View::empty(), &root(), &Change::Open(p("/a"))).unwrap();
         let v = apply(&v, &root(), &Change::Open(p("/b"))).unwrap();
         assert_eq!(apply(&v, &root(), &Change::Open(p("/a"))).unwrap(), v);
-        assert_eq!(v.tabs(), &[p("/a"), p("/b")]);
+        assert_eq!(v.paths(), [&p("/a"), &p("/b")]);
     }
 
     #[test]
@@ -168,15 +228,22 @@ mod tests {
 
     #[test]
     fn a_view_with_a_repeated_tab_does_not_decode() {
-        assert!(serde_json::from_str::<View>(r#"{"tabs":["/a","/a"]}"#).is_err());
+        let text =
+            r#"{"tabs":[{"path":"/a","arrangement":null},{"path":"/a","arrangement":null}]}"#;
+        assert!(serde_json::from_str::<View>(text).is_err());
     }
 
     #[test]
     fn a_view_round_trips_as_tabs() {
         let v = apply(&View::empty(), &root(), &Change::Open(p("/a"))).unwrap();
         let text = serde_json::to_string(&v).unwrap();
-        assert_eq!(text, r#"{"tabs":["/a"]}"#);
+        assert_eq!(text, r#"{"tabs":[{"path":"/a","arrangement":null}]}"#);
         assert_eq!(serde_json::from_str::<View>(&text).unwrap(), v);
+    }
+
+    #[test]
+    fn the_old_shape_does_not_decode() {
+        assert!(serde_json::from_str::<View>(r#"{"tabs":["/a"]}"#).is_err());
     }
 
     #[test]
@@ -189,5 +256,6 @@ mod tests {
     fn refusals_are_named_on_the_wire() {
         assert_eq!(Refused::OutOfReach.name(), "OutOfReach");
         assert_eq!(Refused::NoTab.name(), "NoTab");
+        assert_eq!(Refused::BadArrangement.name(), "BadArrangement");
     }
 }

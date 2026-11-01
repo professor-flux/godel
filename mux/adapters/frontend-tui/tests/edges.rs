@@ -4,8 +4,8 @@
 //! `send`, also while a slow `end` runs, a start and a run reach workspaces, a
 //! lost attach or one that sends a wrong item is made again, one ended by a
 //! refusal is that refusal, what a dropped stream sent is dropped, a call
-//! after workspaces restarts reaches the new daemon, and a daemon of another
-//! build ends the frontend saying why.
+//! after workspaces restarts reaches the new daemon, an arrange reaches the
+//! mux, and a daemon of another build ends the frontend saying why.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -64,7 +64,7 @@ impl Handler for Mux {
     ) -> Result<Answer, Fault> {
         let mut record = self.record.lock().expect("not poisoned");
         record.calls.push((method.into(), params));
-        let view = json!({"tabs": ["/"]});
+        let view = json!({"tabs": [{"path": "/"}]});
         if method == "watch" {
             let (tx, answer) = stream(vec![view]);
             record.watches.push(tx);
@@ -558,6 +558,35 @@ async fn a_session_reaches_workspaces() {
     assert_eq!(start["kind"], "Session");
     assert_eq!(start["folder"], "/work");
     assert!(until(Duration::from_secs(5), || count(&stand.mux, "open") >= 1).await);
+}
+
+/// An arrangement and the default each reach the mux, in the order made, past
+/// its contract's checks.
+#[tokio::test]
+async fn an_arrange_reaches_the_mux() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let none = KeyModifiers::NONE;
+    for key in [
+        press(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        press(KeyCode::Char('m'), none),
+        press(KeyCode::Char('h'), none),
+        press(KeyCode::Char('d'), none),
+    ] {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+    let mux = &stand.mux;
+    assert!(until(Duration::from_secs(5), || count(mux, "arrange") == 2).await);
+    let record = mux.lock().expect("not poisoned");
+    let mut arranges = record.calls.iter().filter(|(m, _)| m == "arrange");
+    let (_, first) = arranges.next().expect("a first arrange");
+    assert_eq!(first["name"], "main");
+    assert_eq!(first["tab"], "/");
+    assert_eq!(first["arrangement"]["hidden"], json!(["/a"]));
+    let (_, second) = arranges.next().expect("a second arrange");
+    assert_eq!(second.get("arrangement"), Some(&Value::Null));
 }
 
 /// What a held stream sent before it was dropped, or before one made again

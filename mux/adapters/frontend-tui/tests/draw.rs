@@ -1,12 +1,12 @@
 //! The frontend's `draw`: snapshots of what the terminal shows.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use mux::View;
+use mux::{Arrangement, Change, Float, Split, View, adopt, apply};
 use mux_frontend_tui::{Held, Input, Model, Op, PREFIX, Reply, TermSize, draw, start, step};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use wire::Path;
 use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
 
@@ -42,7 +42,7 @@ fn session(path: &str) -> Input {
 }
 
 fn viewed(tabs: &[&str]) -> Input {
-    let json = serde_json::json!({ "tabs": tabs });
+    let json = serde_json::json!({ "tabs": tabs.iter().map(|t| serde_json::json!({"path": t})).collect::<Vec<_>>() });
     Input::Viewed(serde_json::from_value::<View>(json).expect("a view"))
 }
 
@@ -299,6 +299,10 @@ fn the_foot_bar_is_always_drawn() {
     );
     assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc cancel"));
     assert!(foot(vec![Input::Key(PREFIX), key('e')]).contains("y end"));
+    assert!(foot(vec![Input::Key(PREFIX)]).contains("m arrange"));
+    assert!(foot(vec![Input::Key(PREFIX), key('m')]).contains("Esc done"));
+    let hiding = vec![Input::Key(PREFIX), key('m'), key('h'), key('d')];
+    assert!(foot(hiding).contains("Esc done"));
     let error = Input::Answer(Op::Close(p("/")), Reply::Failed("gone".into()));
     let failed = foot(vec![error]);
     assert!(
@@ -376,6 +380,7 @@ fn chrome_uses_ansi_colours() {
         vec![Input::Key(PREFIX), key('p')],
         vec![Input::Key(PREFIX), key('s')],
         vec![Input::Key(PREFIX), key('e')],
+        vec![Input::Key(PREFIX), key('m')],
     ];
     for inputs in inputs {
         let buffer = buffer(&feed(themed(), inputs), 24, 100);
@@ -383,14 +388,44 @@ fn chrome_uses_ansi_colours() {
             .flat_map(|y| (0..100u16).map(move |x| (x, y)))
             .filter(|(x, y)| *x < 24 || *y == 0 || *y == 23);
         for pos in chrome {
-            let cell = &buffer[pos];
-            for colour in [cell.fg, cell.bg] {
-                assert!(
-                    !matches!(colour, Color::Rgb(..) | Color::Indexed(16..)),
-                    "{pos:?}: {colour:?}"
-                );
-            }
+            assert_ansi(&buffer, pos);
         }
+    }
+
+    // A border takes nothing of the themed, reversed tile under it.
+    let buffer = buffer(&themed_tile_under_a_float(), 14, 60);
+    let mut borders = 0;
+    for pos in (0..14u16).flat_map(|y| (0..60u16).map(move |x| (x, y))) {
+        if "\u{250c}\u{2510}\u{2514}\u{2518}\u{2500}\u{2502}".contains(buffer[pos].symbol()) {
+            assert_ansi(&buffer, pos);
+            assert_eq!(buffer[pos].bg, Color::Reset, "{pos:?}");
+            assert_eq!(buffer[pos].modifier, Modifier::empty(), "{pos:?}");
+            borders += 1;
+        }
+    }
+    assert_eq!(borders, (4 + 14) * 2 + 4);
+}
+
+/// `/b` floating over `/a`, whose every cell has an RGB background and is
+/// reversed.
+fn themed_tile_under_a_float() -> Model {
+    let tile = format!("\x1b[7;48;2;1;2;3m{}", "x".repeat(12 * 60));
+    over_a_tile(
+        14,
+        60,
+        floating("/b", 2, 4, 4, 14),
+        screen("/a", 12, 60, &tile),
+        screen("/b", 4, 14, "b"),
+    )
+}
+
+fn assert_ansi(buffer: &Buffer, pos: (u16, u16)) {
+    let cell = &buffer[pos];
+    for colour in [cell.fg, cell.bg] {
+        assert!(
+            !matches!(colour, Color::Rgb(..) | Color::Indexed(16..)),
+            "{pos:?}: {colour:?}"
+        );
     }
 }
 
@@ -427,9 +462,40 @@ fn a_narrow_foot_bar_keeps_every_key() {
     let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let model = feed(model, [Input::Key(PREFIX)]);
     let foot = row(&buffer(&model, 24, 40), 23);
-    for key in ["a", "s", "p", "f", "c", "t", "n", "r", "e", "q"] {
+    for key in ["a", "s", "p", "f", "c", "t", "n", "m", "r", "e", "q"] {
         assert!(foot.split_whitespace().any(|w| w == key), "{foot}");
     }
+}
+
+/// The foot on a terminal of `cols`: what the mode says at the left, cut by
+/// `keys` at the right.
+fn whole_foot(cols: usize, left: &str, keys: &str) -> String {
+    let room = cols - keys.chars().count();
+    format!("{left:<room$.room$}{keys}")
+}
+
+/// A key past the edge is cut, not moved, so a foot of 22 columns and one too
+/// wide for them draw alike at 22: the column more tells them apart.
+#[test]
+fn the_widest_foot_fits_22_columns() {
+    let foot = |cols: u16, inputs: Vec<Input>| {
+        let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        row(&buffer(&feed(model, inputs), 24, cols), 23)
+    };
+    let prefix = || vec![Input::Key(PREFIX)];
+    let then = |c: char| vec![Input::Key(PREFIX), key(c)];
+    for (inputs, left, keys) in [
+        (vec![], "", " Ctrl+Space actions"),
+        (prefix(), "", " a s p f c t n m r e q"),
+        (then('p'), "", " \u{2191}\u{2193} Enter Space e Esc"),
+        (then('m'), "", " arrows h f d Esc"),
+        (then('a'), "session name: ", " Enter ok Esc cancel"),
+        (then('e'), "end /a? ", " y end other cancels"),
+    ] {
+        assert_eq!(foot(22, inputs.clone()), whole_foot(22, left, keys));
+        assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
+    }
+    assert_eq!(foot(21, prefix()), " a s p f c t n m r e ");
 }
 
 #[test]
@@ -456,4 +522,337 @@ fn a_long_line_shows_its_end_and_a_confirm_its_count() {
     );
     let model = feed(model, [Input::Key(PREFIX), key('e')]);
     assert!(row(&buffer(&model, 24, 60), 23).contains("end /a and 2 below it?"));
+}
+
+/// A frontend on a terminal of `rows` x `cols`, showing `/` arranged by
+/// `arrangement`, with these processes in the tree.
+fn showing_arranged(rows: u16, cols: u16, arrangement: Arrangement, procs: Vec<Input>) -> Model {
+    let root = Path::root();
+    let view = apply(&View::empty(), &root, &Change::Open(root.clone())).expect("opens");
+    let change = Change::Arrange(root.clone(), Some(arrangement));
+    let view = apply(&view, &root, &change).expect("arranges");
+    let (model, _) =
+        start("main", false, TermSize { rows, cols }, opened()).expect("a view starts");
+    let mut inputs = vec![Input::Viewed(view)];
+    inputs.extend(procs);
+    inputs.push(Input::Watched(Event::Live));
+    feed(model, inputs)
+}
+
+#[test]
+fn m_enters_arrange_and_the_foot_shows_its_keys() {
+    let procs = vec![
+        changed("/a", &["sh"], RUNNING),
+        changed("/b", &["sh"], RUNNING),
+    ];
+    let model = feed(
+        showing(24, 120, &["/"], procs),
+        [
+            screen("/a", 22, 48, "$ "),
+            screen("/b", 22, 48, "$ "),
+            Input::Key(PREFIX),
+            key('m'),
+        ],
+    );
+    let foot = row(&buffer(&model, 24, 120), 23);
+    for words in [
+        "arrows move it",
+        "h hide it",
+        "f float it, or tile it again",
+        "d this tab back to its default",
+        "Esc done",
+    ] {
+        assert!(foot.contains(words), "{foot}");
+    }
+    insta::assert_snapshot!("arrange_mode", shown(&model, 24, 120));
+}
+
+/// Words go to the leading keys that fit, and the rest stay as keys, in order.
+#[test]
+fn a_foot_keeps_its_words_for_the_keys_that_fit() {
+    let foot = |inputs: Vec<Input>| {
+        let model = showing(24, 80, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        row(&buffer(&feed(model, inputs), 24, 80), 23)
+    };
+    assert_eq!(
+        foot(vec![Input::Key(PREFIX)]).trim(),
+        "a session s process p panel f fold c close t tab n pane m arrange r run e end q"
+    );
+    assert_eq!(
+        foot(vec![Input::Key(PREFIX), key('m')]).trim(),
+        "arrows move it h hide it f float it, or tile it again d Esc"
+    );
+}
+
+/// An error outranks the words, and is cut only as far as the keys alone need.
+#[test]
+fn an_error_outranks_the_foots_words() {
+    let foot = |cols: u16| {
+        let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        let refused = Reply::Refused("BadArrangement".into());
+        let inputs = [
+            Input::Key(PREFIX),
+            key('m'),
+            Input::Answer(Op::Arrange(Path::root(), None), refused),
+        ];
+        row(&buffer(&feed(model, inputs), 24, cols), 23)
+    };
+    let error = "arrange / was refused: BadArrangement";
+    let wide = foot(80);
+    assert!(wide.starts_with(error), "{wide}");
+    assert!(
+        wide.ends_with(" arrows move it h hide it f d Esc"),
+        "{wide}"
+    );
+    let narrow = foot(40);
+    assert!(narrow.starts_with(&error[..23]), "{narrow}");
+    assert!(narrow.ends_with(" arrows h f d Esc"), "{narrow}");
+}
+
+#[test]
+fn a_narrow_arrange_foot_keeps_every_key() {
+    let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let model = feed(model, [Input::Key(PREFIX), key('m')]);
+    let foot = row(&buffer(&model, 24, 40), 23);
+    for key in ["arrows", "h", "f", "d", "Esc"] {
+        assert!(foot.split_whitespace().any(|w| w == key), "{foot}");
+    }
+}
+
+#[test]
+fn an_all_hidden_tab_says_how_to_bring_one_back() {
+    let all = Arrangement {
+        hidden: vec![p("/a"), p("/b"), p("/gone")],
+        ..Arrangement::default()
+    };
+    let procs = vec![
+        changed("/a", &["sh"], RUNNING),
+        changed("/b", &["sh"], RUNNING),
+    ];
+    let text = shown(&showing_arranged(24, 100, all, procs), 24, 100);
+    assert!(
+        text.contains("2 hidden: Ctrl+Space, p, then Enter on one"),
+        "{text}"
+    );
+    assert!(!text.contains("a new session"), "{text}");
+}
+
+#[test]
+fn a_hidden_row_is_quiet() {
+    let hiding = Arrangement {
+        hidden: vec![p("/board")],
+        ..adopt(&Path::root(), &[p("/a")])
+    };
+    let procs = vec![
+        changed("/a", &["sh"], RUNNING),
+        changed("/board", &["sh"], RUNNING),
+    ];
+    let buffer = buffer(&showing_arranged(24, 100, hiding, procs), 24, 100);
+    let fg = |name: &str| {
+        let (x, y) = (1..23)
+            .find_map(|y| Some((row(&buffer, y).find(name)?, y)))
+            .expect("a row");
+        buffer[(u16::try_from(x).expect("in the panel"), y)].fg
+    };
+    assert_eq!(fg("board"), Color::DarkGray);
+    assert_eq!(fg("a "), Color::Reset);
+}
+
+/// A float of `path` at this offset, of this size.
+fn floating(path: &str, row: u16, col: u16, rows: u16, cols: u16) -> Float {
+    Float {
+        path: p(path),
+        row,
+        col,
+        rows: rows.try_into().expect("rows"),
+        cols: cols.try_into().expect("cols"),
+    }
+}
+
+/// A frontend with no panel showing `/a` tiled and in focus, and `/b` floating
+/// by `float`, each process with this screen.
+fn over_a_tile(rows: u16, cols: u16, float: Float, a: Input, b: Input) -> Model {
+    let arrangement = Arrangement {
+        tiled: Some(Split::Pane(p("/a"))),
+        floating: vec![float],
+        hidden: vec![],
+    };
+    let procs = ["/a", "/b"].map(|path| changed(path, &["sh"], RUNNING));
+    let model = showing_arranged(rows, cols, arrangement, procs.to_vec());
+    feed(model, [Input::Key(PREFIX), key('f'), a, b])
+}
+
+#[test]
+fn the_focused_float_draws_on_top() {
+    let arrangement = Arrangement {
+        tiled: Some(Split::Pane(p("/c"))),
+        floating: vec![floating("/a", 2, 4, 4, 14), floating("/b", 4, 10, 4, 14)],
+        hidden: vec![],
+    };
+    let procs = ["/a", "/b", "/c"].map(|path| changed(path, &["sh"], RUNNING));
+    let model = feed(
+        showing_arranged(14, 60, arrangement, procs.to_vec()),
+        [
+            Input::Key(PREFIX),
+            key('f'),
+            screen("/a", 4, 14, &"a".repeat(4 * 14)),
+            screen("/b", 4, 14, &"b".repeat(4 * 14)),
+            screen("/c", 12, 60, &"c".repeat(12 * 60)),
+        ],
+    );
+    assert_eq!(model.focus(), Some(&p("/a")));
+    insta::assert_snapshot!("floating", shown(&model, 14, 60));
+    let buffer = buffer(&model, 14, 60);
+    // `/b`'s border stops at `/a`'s, which is whole and the accent.
+    assert_eq!(buffer[(9, 5)].symbol(), "a");
+    assert_eq!(buffer[(18, 5)].fg, Color::Cyan);
+    assert_eq!(buffer[(24, 6)].fg, Color::DarkGray);
+}
+
+#[test]
+fn a_tiled_focus_stays_under_the_floats() {
+    let model = over_a_tile(
+        14,
+        60,
+        floating("/b", 2, 4, 4, 14),
+        screen("/a", 12, 60, &"a".repeat(12 * 60)),
+        screen("/b", 4, 14, "b"),
+    );
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let buffer = buffer(&model, 14, 60);
+    assert_eq!(buffer[(3, 2)].symbol(), "\u{250c}");
+    assert_eq!(buffer[(3, 2)].fg, Color::DarkGray);
+    assert_eq!(buffer[(4, 3)].symbol(), "b");
+}
+
+/// Where the terminal shows a cursor, if it shows one.
+fn cursor_shown(model: &Model, rows: u16, cols: u16) -> Option<(u16, u16)> {
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).expect("a terminal");
+    terminal.draw(|frame| draw(model, frame)).expect("a draw");
+    let backend = terminal.backend();
+    let at = backend.cursor_position();
+    backend.cursor_visible().then_some((at.x, at.y))
+}
+
+#[test]
+fn a_tiled_focus_loses_its_cursor_under_a_float() {
+    // `/a`'s pane starts at screen row 1; the float's frame is the screen's
+    // rows 2 to 7 and columns 3 to 18.
+    let cursor_at = |row: u16, col: u16| {
+        let model = over_a_tile(
+            14,
+            60,
+            floating("/b", 2, 4, 4, 14),
+            screen("/a", 12, 60, &format!("\x1b[{row};{col}H")),
+            screen("/b", 4, 14, "b"),
+        );
+        assert_eq!(model.focus(), Some(&p("/a")));
+        cursor_shown(&model, 14, 60)
+    };
+    // One-based rows and columns of `/a`'s screen: the inside and the corners.
+    for (row, col) in [(4, 8), (2, 4), (2, 19), (7, 4), (7, 19)] {
+        assert_eq!(cursor_at(row, col), None, "{row},{col}");
+    }
+    // Just past each side.
+    for (row, col) in [(1, 4), (8, 4), (4, 3), (4, 20)] {
+        assert_eq!(cursor_at(row, col), Some((col - 1, row)), "{row},{col}");
+    }
+}
+
+#[test]
+fn a_focused_float_keeps_its_cursor() {
+    let arrangement = Arrangement {
+        tiled: Some(Split::Pane(p("/z"))),
+        floating: vec![floating("/b", 2, 4, 4, 14)],
+        hidden: vec![],
+    };
+    let procs = ["/b", "/z"].map(|path| changed(path, &["sh"], RUNNING));
+    let model = feed(
+        showing_arranged(14, 60, arrangement, procs.to_vec()),
+        [
+            Input::Key(PREFIX),
+            key('f'),
+            screen("/b", 4, 14, "x"),
+            screen("/z", 12, 60, ""),
+        ],
+    );
+    assert_eq!(model.focus(), Some(&p("/b")));
+    assert_eq!(cursor_shown(&model, 14, 60), Some((5, 3)));
+}
+
+#[test]
+fn a_float_takes_no_attribute_from_the_tile_under_it() {
+    let tile = format!("\x1b[1;2;3;4;7m{}", "x".repeat(12 * 60));
+    let model = over_a_tile(
+        14,
+        60,
+        floating("/b", 2, 4, 4, 14),
+        screen("/a", 12, 60, &tile),
+        screen("/b", 4, 14, "b"),
+    );
+    let buffer = buffer(&model, 14, 60);
+    assert!(buffer[(0, 1)].modifier.contains(Modifier::REVERSED));
+    for pos in [(4, 3), (5, 3), (17, 6)] {
+        assert_eq!(buffer[pos].modifier, Modifier::empty(), "{pos:?}");
+    }
+}
+
+#[test]
+fn a_float_takes_no_attribute_from_the_float_under_it() {
+    let arrangement = Arrangement {
+        tiled: Some(Split::Pane(p("/c"))),
+        floating: vec![floating("/a", 2, 4, 4, 14), floating("/b", 4, 10, 4, 14)],
+        hidden: vec![],
+    };
+    let procs = ["/a", "/b", "/c"].map(|path| changed(path, &["sh"], RUNNING));
+    let lower = format!("\x1b[7m{}", "b".repeat(4 * 14));
+    let model = feed(
+        showing_arranged(14, 60, arrangement, procs.to_vec()),
+        [
+            Input::Key(PREFIX),
+            key('f'),
+            screen("/a", 4, 14, &"a".repeat(4 * 14)),
+            screen("/b", 4, 14, &lower),
+            screen("/c", 12, 60, "c"),
+        ],
+    );
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let buffer = buffer(&model, 14, 60);
+    assert!(buffer[(20, 6)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(buffer[(10, 5)].symbol(), "a");
+    assert_eq!(buffer[(10, 5)].modifier, Modifier::empty());
+}
+
+/// A wide character beside a float's left edge would spill onto its border,
+/// and one under its right edge would leave no cell drawn beside it.
+#[test]
+fn a_float_cuts_the_wide_characters_under_its_edges() {
+    let model = over_a_tile(
+        14,
+        60,
+        floating("/b", 2, 4, 2, 6),
+        screen("/a", 12, 60, "\r\n\x1b[3G\u{6f22}\x1b[11G\u{6f22}"),
+        screen("/b", 2, 6, "b"),
+    );
+    let buffer = buffer(&model, 14, 60);
+    assert_eq!(buffer[(2, 2)].symbol(), " ");
+    assert_eq!(buffer[(3, 2)].symbol(), "\u{250c}");
+    assert_eq!(buffer[(10, 2)].symbol(), "\u{2510}");
+    assert_eq!(buffer[(11, 2)].symbol(), " ");
+}
+
+#[test]
+fn a_float_on_any_small_terminal_draws() {
+    for rows in 1..8 {
+        for cols in 1..8 {
+            let model = over_a_tile(
+                rows,
+                cols,
+                floating("/b", 40, 40, 30, 30),
+                screen("/a", 1, 1, "a"),
+                screen("/b", 1, 1, "b"),
+            );
+            shown(&model, rows, cols);
+        }
+    }
 }

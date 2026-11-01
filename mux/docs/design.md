@@ -1,9 +1,10 @@
 # mux — design
 
 The mux is the user's views of the tree. A view is a named list of
-tabs, each a place in the tree. The mux core decides how a view changes and who may
-change it, and holds the one rule that lays out a tab's processes by the shape of
-the tree. A frontend draws a view and is the user's hands in it: it moves focus,
+tabs, each a place in the tree with how the user arranged its panes. The mux core
+decides how a view changes and who may change it, and holds the rules that lay
+out a tab's panes: by its arrangement, or by the shape of the tree when it has
+none. A frontend draws a view and is the user's hands in it: it moves focus,
 sends keys to the process in focus, draws each process's screen, and starts and
 ends processes. The daemon keeps views in the hub, through the core's `Views`
 port; the frontend calls the mux and workspaces
@@ -19,7 +20,7 @@ godel daemon    mux-rpc-socket ── calls in ──▶ mux core
                       │ (the daemon's server, per-view lock and watchers)
                       └── views port ──▶ mux-views-hub ──▶ hub
 
-godel [view]    mux-frontend-tui ── watch, open, close ───────▶ mux
+godel [view]    mux-frontend-tui ── watch, open, close, arrange ▶ mux
                       └── start, run, end, send, resize,
                           attach, watch ──────────────────────▶ workspaces
 ```
@@ -34,6 +35,8 @@ Mux {
   watch : Caller × Name        → Stream View
   open  : Caller × Name × Path → View | OutOfReach
   close : Caller × Name × Path → View | OutOfReach | NoTab
+  arrange : Caller × Name × Path × Arrangement?
+                               → View | OutOfReach | NoTab | BadArrangement
 }
 ```
 
@@ -44,14 +47,18 @@ nothing.
 |---|---|
 | `Caller`, `Stream` | as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; `Path` and `Segment` as the [system design](../../docs/design.md#workspaces) does |
 | `Name` | a view's name: a segment |
-| `View` | `View { tabs : [Path] }`: the tabs a caller reaches, in the order opened; no path is in it twice |
-| tab | a path in a view: `/` or a session, in the frontend's use; the frontend gives a tab's layout only what it draws: a session and its processes, or for `/` the plain processes directly under it |
+| `View` | `View { tabs : [Tab] }`: the tabs a caller reaches, in the order opened; no path is in it twice |
+| `Tab` | `Tab { path : Path, arrangement : Arrangement? }`; none is the default arrangement |
+| tab | a path in a view: `/` or a session, in the frontend's use; the frontend gives a tab's layout only what it draws: a session and its processes, or for `/` the plain processes directly under it. A process is a pane of one tab |
+| `Arrangement`, `Split`, `Float`, `Weight` | as the Core defines them |
 | `view` | the view of that name; a view never opened has no tabs |
 | `watch` | the view, then the view again after each change, until the mux or the caller ends it |
-| `open` | adds a tab of the path at the end of the view, or leaves the view as it is when the tab is in it |
-| `close` | removes the path's tab |
+| `open` | adds a tab of the path at the end of the view, with the default arrangement, or leaves the view as it is when the tab is in it |
+| `close` | removes the path's tab, and its arrangement |
+| `arrange` | stores the tab's whole arrangement; none goes back to the default. A caller who sees a tab sees its whole arrangement, and every path in it is at or below that tab (`a_caller_sees_only_paths_within_a_tab`) |
 | `OutOfReach` | the access rule does not let the caller change that tab |
-| `NoTab` | a close of a path with no tab in the view |
+| `NoTab` | a close or an arrange of a path with no tab in the view |
+| `BadArrangement` | the arrangement repeats a path, holds one outside the tab, or has a `Split` that is not normal |
 
 - **Every call that changes a view saves it before it answers,** and a save that
   fails fails the call, so the view kept is always the view served.
@@ -60,13 +67,27 @@ nothing.
 ### Core
 
 ```
-apply  : View × Caller × Change → View | OutOfReach | NoTab
+apply  : View × Caller × Change → View | OutOfReach | NoTab | BadArrangement
 see    : Caller × View          → View
-layout : Path × [Path] × Area   → Layout
+layout : Path × Arrangement? × [Path] × Area → Layout
+adopt  : Path × [Path]               → Arrangement
+settle : Arrangement × Path × [Path] → Arrangement
+check  : Path × Arrangement           → () | BadArrangement
+move_pane : Arrangement × Path × Direction → Arrangement
+hide   : Arrangement × Path          → Arrangement
+beside : Arrangement × Path? × Path  → Arrangement
+float  : Arrangement × Path × Area   → Arrangement
+tile   : Arrangement × Path          → Arrangement
+nudge  : Arrangement × Path × Direction × Area → Arrangement
 
-Change = Open(Path) | Close(Path)
+Change      = Open(Path) | Close(Path) | Arrange(Path, Arrangement?)
+Arrangement { tiled : Split?, floating : [Float], hidden : [Path] }
+Split       = Pane(Path) | Across([(Weight, Split)]) | Down([(Weight, Split)])
+Float       { path : Path, row : ℕ, col : ℕ, rows : ℕ⁺, cols : ℕ⁺ }
+Weight      = ℕ⁺
+Direction   = Up | Down | Left | Right
 Area   { row : ℕ, col : ℕ, rows : ℕ⁺, cols : ℕ⁺ }
-Layout { drawn : [(Path, Area)], left : ℕ }
+Layout { drawn : [(Path, Area)], floating : ℕ, left : ℕ }
 Views  { load : Name → Kept, save : Name × View → () | Failed }
 Kept   = Found(View) | Empty | Failed
 ```
@@ -75,11 +96,19 @@ Kept   = Found(View) | Empty | Failed
 |---|---|
 | `apply` | a view after a change; pure |
 | `see` | a view as the caller reaches it; pure |
-| `layout` | where each of a tab's processes goes in an area, from the tab's path and the paths of the processes it draws: the rule in Behaviour; pure, and run by each frontend at its own size |
+| `layout` | where each of a tab's processes goes in an area, from the tab's path, its arrangement if it has one, and the paths of the processes it draws: the rules in Behaviour; pure, and run by each frontend at its own size |
+| `Arrangement` | a tab's panes: `tiled` fill the tab, `floating` lie over them in one-cell borders, the last on top, and `hidden` are not drawn. A path is in it once, and is at or below the tab |
+| `Float` | a pane in a one-cell border, since panes have none and an unframed float cannot be told from what is under it. Its `row` and `col` are the inside's first cell, as an offset in the tab, and its `rows` and `cols` the inside's size, which is the process's: the border lies around them |
+| `Split` | how the tiled area divides: a pane, or children left to right (`Across`) or top to bottom (`Down`), each with its `Weight`. It is normal when `Across` and `Down` hold at least two children and neither directly holds its own kind |
+| `adopt` | the arrangement that draws what the default rule draws for those processes |
+| `settle` | an arrangement for the processes as they are: a path gone is dropped, and a live one it does not place is tiled at the end of the root split, in tree order |
+| `check` | whether an arrangement is well formed for the tab at that path; the one test of it, made by `apply` and on reading a kept view |
+| `move_pane`, `hide`, `beside` | an arrangement with the tiled pane moved a step, a pane hidden, or a pane tiled after another, or at the end of the root split when the focus floats or nothing is in focus (`no_tiled_focus_goes_to_the_end_of_the_root`); each pure and normal |
+| `float`, `tile`, `nudge` | an arrangement with a pane floating last, a pane at the end of the root split, or the floating pane moved a step inside the area; each pure and normal |
 | `Area` | a rectangle of a frontend's terminal: its top row, its left column and its size |
-| `drawn`, `left` | the processes given an area, and how many got none for want of room |
+| `drawn`, `floating`, `left` | the processes given an area; how many of the last of those float, bottom first, each area being the inside of its border; and how many got none for want of room |
 | `Views` | the port the core declares for keeping views; `mux-views-hub` fills it |
-| `Kept` | what `load` found: a view; none, as when none was ever saved or one was saved in a shape this build does not know; or no answer |
+| `Kept` | what `load` found: a view; none, as when none was ever saved or one was saved in a shape this build does not know or with an arrangement that is not well formed; or no answer |
 | tree order | by path, comparing segment names |
 
 `mux-rpc-socket` serves the calls with `wire-rpc-socket` from the core's
@@ -96,9 +125,10 @@ Frontend {
 }
 
 Model  { name : Name, view : View, tree : Tree, shown : Path?,
-         focus : Path ↦ Path, pending : Path?, screens : Screens,
+         arranging : Path ↦ Arrangement?, focus : Path ↦ Path,
+         pending : Path?, screens : Screens,
          mode : Mode, panel : Panel, opened : Folder }
-Mode   = Work | Prefix | InPanel | Line(Field, Text) | Confirm([Path])
+Mode   = Work | Prefix | InPanel | Arrange | Line(Field, Text) | Confirm([Path])
 Field  = Process(Path) | SessionName | SessionFolder(Segment)
 Panel  { shown : Bool, selected : ℕ, folded : [Path] }
 Input  = Key(Key) | Paste(Text) | Resized(TermSize)
@@ -113,13 +143,14 @@ TermSize { rows : ℕ, cols : ℕ }
 |---|---|
 | `shown` | the tab this frontend shows; each frontend has its own, so two frontends of one view show tabs independently |
 | `focus` | for each tab, the process that receives the user's keys while the tab is shown; this frontend's alone |
+| `arranging` | for a tab, what this frontend last asked it to be arranged as; drawn in place of the view's until a watched view holds it, or its `arrange` calls are all answered and a view has arrived since the last was made, or the last fails. The watch can skip a view, so this is by the count of calls unanswered |
 | `pending` | a process the user started that the tree does not show yet; it takes focus when the tree shows it, if the tab shown draws it |
 | `Tree` | the processes the frontend knows, with each one's kind, from its watch of workspaces |
 | `Panel` | the left panel: the tree, always drawn unless the user hides it, 24 columns wide and never every column; this frontend's alone |
 | `opened` | the folder `godel` was opened from, a workspaces `Folder`, which fills in a new session's |
 | `Screens` | the frontend's copy of the screen of every process it draws, at that process's size |
-| `Mode` | what the next key means: work, an action after the prefix, moving in the panel, a line typed at the foot for a new process or session, or a list to confirm |
-| action | what the user asks of the frontend, by a key pressed after the prefix: `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Start`, `NewSession`, `Run`, `End` or `Quit`; `step` reads each from its key |
+| `Mode` | what the next key means: work, an action after the prefix, moving in the panel, arranging the tab shown, a line typed at the foot for a new process or session, or a list to confirm |
+| action | what the user asks of the frontend, by a key pressed after the prefix: `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Arrange`, `Start`, `NewSession`, `Run`, `End` or `Quit`; `step` reads each from its key |
 | `Op` | a mux or workspaces call, made as the frontend's caller |
 | `Reply` | what an `Op` answered: its value, the refusal its part names, or `Failed` |
 | `Watched`, `Viewed` | an event from the tree watch; a view from the view watch |
@@ -127,13 +158,13 @@ TermSize { rows : ℕ, cols : ℕ }
 | `Mismatched` | a daemon answered `build` with another build |
 | `Effect` | what `step` asks the edges to do: make a call, drop an attach, draw a frame, send a `Tick` after a wait (at once for none, which is how `step` learns the time), or give back the terminal and exit, printing why if there is a why |
 | `Key`, `Text`, `Time`, `Duration` | a key the user's terminal reported, a string, an instant, a wait; `Time` reaches `step` only as `Tick` |
-| `Frame` | what the user's terminal shows: the panel, the tab names, the foot bar, each drawn process's screen in its area, how many processes were left out, and the cursor of the process in focus |
+| `Frame` | what the user's terminal shows: the panel, the tab names, the foot bar, each drawn process's screen in its area, a floating one's in its border, how many processes were left out, and the cursor of the process in focus, unless a float covers it |
 | `TermSize` | the user's terminal's size, of any number of rows and columns; the area its processes are laid out in has at least one of each |
 | `Output`, `Event`, `Size` | workspaces' contract types, named from its core's root, as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; the size the frontend asks of a process is its area's, clamped to `MAX_ROWS` by `MAX_COLS` |
 
 - **A key reaches the process in focus, and only it,** unless it is the prefix,
-  the key after it, or typed in the panel, a line or a confirmation. The foot bar
-  always shows the keys the mode accepts; after the prefix the frontend takes one
+  the key after it, or typed in the panel, arrange mode, a line or a confirmation. The foot bar
+  shows the keys the mode accepts, on any terminal of 22 columns or more; after the prefix the frontend takes one
   as an action; the prefix twice sends the prefix itself.
 - **Only the user moves focus,** or a process, a tab or the layout leaving it:
   the user by `NextPane`, by `Start`, which gives the new process focus once the
@@ -161,17 +192,28 @@ one.
 | guarantee | statement | guard |
 |---|---|---|
 | **One tab per path** | No view holds a path twice: `apply` never makes one, and a saved view that does is read as none. | `a_saved_view_with_a_repeated_tab_is_empty`; `apply` by construction |
-| **Views come back** | A daemon started again serves each view as it last saved it. A view saved in a shape this build does not know, and one never saved, has no tabs. | `views_survive_a_restart`, `an_unknown_shape_is_empty` |
+| **Views come back** | A daemon started again serves each view as it last saved it, arrangements included. A view saved in a shape this build does not know, one with an arrangement that is not well formed, and one never saved, has no tabs. | `views_survive_a_restart`, `an_arranged_view_survives_a_save`, godel test `a_process_and_its_view_outlive_the_daemon`, `an_unknown_shape_is_empty`, `an_old_view_shape_is_empty`, `a_view_under_an_old_version_is_empty`, `a_saved_view_with_a_bad_arrangement_does_not_decode` |
 | **The kept view is current** | After each call that changes a view, the `Views` port holds the view the mux serves, and the hub's topic holds what the port saved. Serves the system rule *a part's kept state is current after each operation*. | `the_topic_holds_the_view_after_each_call`, `load_after_save_gives_the_view` |
 | **A call that changes nothing is silent** | A call that leaves a view as it is saves nothing and sends its watchers nothing. | `a_call_that_changes_nothing_saves_and_sends_nothing` |
 | **A failed save changes nothing** | A call whose save fails answers `Failed`, and the view served and watched stays as it was. | `a_failed_save_changes_nothing` |
+| **An arrangement is well formed** | `arrange` stores an arrangement only if no path repeats in it, every path is at or below the tab, and every `Split` is normal; else it answers `BadArrangement` and changes nothing. | `a_bad_arrangement_is_refused` |
+| **Reach is checked before the arrangement** | An `arrange` out of the caller's reach answers `OutOfReach`, then `NoTab` for a path with no tab, and only then judges the arrangement. | `arrange_checks_reach_first` |
+| **An arrangement stays with its tab** | `open` of a tab already open keeps its arrangement; `close` forgets it, so opening the path again gives the default; `arrange` of none goes back to the default. | `open_keeps_a_tabs_arrangement`, `closing_a_tab_forgets_its_arrangement`, `arrange_then_none_goes_back_to_the_default` |
+| **The arrange call is described** | An arrangement passes the checks of the mux's own `describe()`. | `an_arrangement_passes_describe` |
 | **A name is a segment** | A call whose `name` is not a segment answers `Malformed(BadParams)`. | `a_bad_name_is_bad_params` |
 | **Every call answers the view as the caller reaches it** | A call's answer, and each watcher's view, is the view as that caller reaches it. | `answers_are_seen_by_the_caller` |
 | **Calls on a view do not race** | Changes to one view made at once all land, each on the view the one before left. | `concurrent_opens_all_land` |
-| **Access follows the tree** | A caller sees only tabs within its view reach and changes only tabs within its change reach; a refused call changes nothing. Serves invariant 4 ([system](../../docs/design.md)). | `access` |
+| **Access follows the tree** | A caller sees only tabs within its view reach and changes only tabs within its change reach; a refused call changes nothing. Serves invariant 4 ([system](../../docs/design.md)). | `access`, `arrange_checks_reach_first` |
 | **A silent or lost hub fails the call** | A hub call with no answer within 2 s, its wait for the connection included, or on a lost connection, answers `Failed`, and the next call connects again; a failed load is loaded again. | `a_silent_hub_fails_then_reconnects`, `a_lost_hub_fails_then_reconnects`, `a_failed_load_answers_failed_then_loads_again` |
 | **Watch misses nothing** | A watcher gets the view, then each view after a change, in order; one that falls behind has its stream ended, never a change skipped silently. | `watch_sees_every_change`, `slow_watcher_is_dropped` |
-| **The layout follows the tree** | The drawn areas never overlap and together fill the area; a group's top process sits left of every process below it; a process is left out only when no room is left for one more, and the first top process never is. | `layout_fills_the_area`, `children_sit_right_of_their_process`, `layout_leaves_out_only_for_room` |
+| **The layout follows the tree** | For a tab with no arrangement, the drawn areas never overlap and together fill the area; a group's top process sits left of every process below it; a process is left out only when no room is left for one more, and the first top process never is. | `layout_fills_the_area`, `children_sit_right_of_their_process`, `layout_leaves_out_only_for_room` |
+| **An arrangement is laid out whole** | For a tab with an arrangement, the tiled areas never overlap and together fill the area; a split divides by weight as the default rule divides; a stored path not among the live processes is skipped, a live one not in it is tiled at the end; what is drawn and left out is every live process not hidden, each once; hidden and floating panes are neither tiled nor counted in `left`. | `an_arrangement_fills_the_area`, `weights_split_as_the_default_does`, `layout_skips_the_gone_and_tiles_the_new`, `hidden_and_floating_panes_are_not_tiled_or_counted`, `new_processes_join_an_across_root_in_tree_order`, `a_new_process_wraps_a_down_root`, `a_new_process_wraps_a_pane_root`, `a_dropped_child_counts_every_pane_in_it`, `the_nominal_size_leaves_a_child_out` |
+| **A floating pane stays inside its tab** | For any stored `Float` and any area, the inside and, where the area has 3 cells or more that way, the border lie in the area, and the inside is the stored size or all the room there is. What a smaller screen moves or shrinks is drawn so; what is stored does not change. | `a_floating_pane_stays_inside_its_tab`, `a_stored_float_is_unchanged_when_a_smaller_screen_moves_it` |
+| **A float starts and moves by the rule** | `float` starts a pane at half the tab, centred, never under 3 by 3, last in `floating`, wherever it was; floating a pane alone leaves nothing tiled. `tile` puts it at the end of the root split. `nudge` moves it up to 1 row or 2 columns from where it is drawn, and at an edge nothing moves. | `floating_starts_at_half_the_tab_centred`, `floating_is_never_under_three_by_three`, `floating_a_pane_alone_leaves_nothing_tiled`, `tiling_a_float_puts_it_at_the_end_of_the_root`, `a_float_moves_one_row_or_two_columns`, `a_float_at_the_edge_stays`, `a_float_a_smaller_screen_moved_nudges_from_where_it_is_drawn` |
+| **The default is an arrangement** | For the tabs the levels allow, `adopt` draws what the default rule draws, to the cell. | `adopt_draws_what_the_default_draws`, `adopt_is_normal` |
+| **A change keeps every pane once** | `move_pane`, `hide`, `beside`, `float`, `tile`, `nudge` and `settle` leave each pane in the arrangement once, and every `Split` normal; `move_pane` moves only a tiled pane, and `nudge` only a floating one. | `move_keeps_every_pane_once`, `move_keeps_splits_normal`, `hide_and_beside_keep_every_pane_once`, `float_and_tile_keep_every_pane_once`, `settle_is_normal_and_idempotent`, `a_split_left_with_one_child_of_its_parents_kind_is_spliced`, `only_a_tiled_pane_moves`, `only_a_floating_pane_nudges` |
+| **A move goes by the table** | A tiled pane moves as Behaviour says: it swaps along its split, leaves it across, or joins a neighbour across the root, and at an edge nothing moves. | `a_move_along_its_split_swaps`, `a_move_at_the_edge_does_nothing`, `a_move_across_leaves_for_the_parent`, `a_move_across_the_root_joins_a_neighbour`, `a_join_goes_on_the_side_of_the_move`, `a_neighbour_along_the_move_takes_it_at_that_end`, `a_first_pane_joins_the_neighbour_after_it`, `a_lone_pane_does_not_move` |
+| **Weights follow the pane** | A child left alone takes the weight of the split it replaces; a swapped pane keeps its weight and one that leaves its split takes 1; a new split takes the neighbour's weight. | `a_child_left_alone_takes_the_weight_of_its_split`, `a_swapped_pane_keeps_its_weight`, `a_pane_that_leaves_takes_one_and_what_stays_keeps_its_weights`, `a_new_split_takes_the_neighbours_weight` |
 | **The core is pure** | The core's crate names no part's crate but `wire`, and only pure libraries beside it, and its source no I/O, clock, thread or process module. Serves invariant 6. | `mux_core_is_pure` |
 | **The mux is off the work path** | No mux call takes or answers terminal bytes, and the core names no terminal type. Serves the system rule *the mux is never on the work path*. | `no_mux_call_carries_bytes`, `mux_core_is_pure` |
 
@@ -179,15 +221,20 @@ one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, the keys alone when what they do does not fit, and a tab that draws nothing says what to press. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `an_empty_tab_says_what_to_press` |
+| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, which fit on any terminal of 22 columns or more, the width of the prefix foot's keys, the widest mode's; an error outranks the words. A tab that draws nothing says what to press, or, when it hides processes, how to bring one back. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_22_columns`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back` |
 | **The panel shows the tree** | Unless hidden, every frame shows the tree, as many rows as the panel has room for and always the row marked, with sessions marked and folds kept. | `the_panel_shows_the_tree` |
 | **A tab draws its own** | A session's tab draws the session and its processes, the `/` tab the plain processes directly under it, and a session only its own tab. | `a_tab_draws_its_own` |
 | **A tab goes with its path** | The tree sending a path's end closes its tab; a second frontend's `NoTab` is dropped. A path merely missing from the tree hides its tab and leaves it in the view, since it may be saved and not read yet: it comes back with the path. | `a_gone_paths_tab_is_closed`, `a_missing_paths_tab_stays_in_the_view`, `a_view_ahead_of_the_tree_closes_nothing`, `unknown_closes_no_tab`, `a_failed_close_is_not_made_again_at_once`, `tabs_stay_until_the_tree_is_live`, `a_pending_session_keeps_its_tab` |
 | **Colour stays godel's** | The panel, tabs, borders and bar use only the terminal's ANSI colours, and no process cell is changed. | `chrome_uses_ansi_colours`, `process_cells_are_never_themed` |
 | **A mark covers no cell** | A pane that is exited, saved or out of date draws its mark on a row above its screen, so a screen the size of its pane loses its last row while marked. | `an_exited_and_a_saved_pane`, `a_stale_pane_and_what_is_left_out` snapshots |
-| **Keys reach the focus only** | Every key outside a prefix sequence, the panel, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus` |
+| **Keys reach the focus only** | Every key outside a prefix sequence, the panel, arrange mode, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus`, `arrange_keys_reach_no_process` |
 | **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start`, `NewSession`, `NextTab` or the panel's Enter, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout` |
-| **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. | `an_open_answer_keeps_a_newer_view` |
+| **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. What the frontend last asked of a tab's arrangement is drawn in place of the view's only until a watched view holds it, or its calls are all answered and a view has arrived since the last was made, or the last call fails. | `an_open_answer_keeps_a_newer_view`, `quick_moves_build_on_each_other`, `a_view_that_holds_the_arrange_before_its_answer_ends_it`, `a_view_that_skips_an_arrange_stands`, `an_answer_with_no_view_since_keeps_the_ask`, `a_view_of_an_older_arrange_keeps_the_newer_while_calls_remain`, `a_view_before_a_newer_arrange_does_not_end_it`, `a_failed_arrange_goes_back_to_the_view`, `a_failed_arrange_keeps_a_newer_one`, `an_older_answer_of_the_same_value_is_not_the_newest` |
+| **A tab is drawn by its arrangement** | The frontend lays out the tab shown by the arrangement it holds for it. | `a_tab_is_laid_out_by_its_arrangement` |
+| **Arranging stores only a change** | The first change on a default tab starts from `adopt`, so it stores what the screen already shows; a change that changes nothing, such as a move at an edge, and a process started in a default tab, store nothing and make no call; `d` stores the default. Arrange mode opens with or without a process in focus, and Esc leaves it. | `the_first_arrow_on_a_default_tab_stores_what_the_screen_shows`, `a_change_of_nothing_is_not_sent`, `arrange_opens_with_nothing_in_focus`, `an_arrow_at_the_edge_of_a_default_tab_stores_nothing`, `an_arrow_at_the_edge_of_a_float_stores_nothing`, `a_process_started_in_a_default_tab_stores_nothing`, `d_puts_the_tab_back_to_its_default`, `esc_leaves_arrange`, `an_arrange_reaches_the_mux` |
+| **A new process is placed** | A process the user starts in an arranged tab is tiled beside the focus and stored, if that tab is still shown when it arrives; one that arrives otherwise is drawn at the end and stored at the next `arrange`; a path gone from the tree is not stored again. | `a_process_started_in_an_arranged_tab_goes_beside_the_focus`, `no_tiled_focus_goes_to_the_end_of_the_root`, `a_process_that_arrives_after_a_tab_switch_is_not_stored_in_the_new_tab`, `another_screens_process_is_stored_at_the_next_arrange`, `a_path_gone_from_the_tree_is_not_stored_again` |
+| **A hidden pane is not drawn and comes back from the panel** | A hidden process has no pane and no attach, and its row in the panel is quiet. Enter on it in the panel, when the tab shown hides it, tiles it again in that tab, at the end when nothing is in focus; a session hidden in its own tab comes back from its own row; a process hidden in another tab does not come back from here. | `a_hidden_pane_is_not_attached`, `a_hidden_row_is_quiet`, `a_hidden_pane_comes_back_from_the_panel`, `a_hidden_pane_comes_back_at_the_end_with_nothing_in_focus`, `a_hidden_pane_comes_back_at_the_end_when_no_tile_is_in_focus`, `a_hidden_process_comes_back_only_in_the_tab_shown`, `a_hidden_session_comes_back_from_its_row`, `a_pane_hidden_elsewhere_moves_focus` |
+| **A float lies over the tiles** | `f` floats the tiled pane in focus and tiles the floating one, and an arrow nudges a floating pane and moves a tiled one. Tiled panes draw first, then floats in order with the focus last, so a tiled pane never covers a float, not even by half a wide character, and a float's border goes under the floats above it. A float and its border replace the cells under them, taking none of their colours or attributes. A border is `QUIET`, or `ACCENT` on the focus. A tiled focus's cursor is not drawn on a cell of any float or its border. A float is focused, keyed and attached as any pane is, and its process is the size of its inside. | `f_floats_then_tiles_the_focus`, `arrows_nudge_a_float_and_move_a_tile`, `the_focused_float_draws_on_top`, `a_tiled_focus_stays_under_the_floats`, `a_tiled_focus_loses_its_cursor_under_a_float`, `a_focused_float_keeps_its_cursor`, `a_float_takes_no_attribute_from_the_tile_under_it`, `a_float_takes_no_attribute_from_the_float_under_it`, `chrome_uses_ansi_colours`, `a_float_cuts_the_wide_characters_under_its_edges`, `a_float_on_any_small_terminal_draws`, `a_float_gets_its_inside_as_its_size`, `a_float_takes_keys_and_focus_like_any_pane` |
 | **Focus stays on screen** | The process in focus is always one drawn in the tab shown, or none when the tab draws nothing. | `focus_moves_when_its_process_leaves` |
 | **End asks first** | `End` makes no call until the user confirms the list of processes it ends. | `end_waits_for_confirmation` |
 | **Only End ends** | No action but `End`, from the focus or the panel, makes a call that ends a process. Serves invariant 5. | `only_end_ends_a_process`, `the_panel_opens_ends_and_leaves` |
@@ -214,16 +261,19 @@ by `mux-views-hub`.
 
 **Access.** A caller `c` sees a tab whose path is at or below `parent(c)`,
 as a workspaces view call reaches, and changes a tab whose path is at or
-below `c`, so a process opens and closes tabs only of itself and what it started.
+below `c`, so a process or agent opens, closes and arranges tabs only of itself
+and what it started.
 The user sees and changes every tab. A change is checked `OutOfReach`, then
-`NoTab`.
+`NoTab`, then `BadArrangement`. A caller who sees a tab sees its whole
+arrangement, since every path in it is at or below the tab (guard:
+`a_caller_sees_only_paths_within_a_tab`).
 
 **Keeping.** A view is the state topic `/mux-<name>`, written as the user, which
 the [system design](../../docs/design.md#dependency-order) reserves to its part.
 
 | when | the store |
 |---|---|
-| it loads a view | declares the topic's current shape, then reads it with `latest`; an entry under the version its declare returned is `Found`, unless it repeats a tab; any other entry, or none, is `Empty` |
+| it loads a view | declares the topic's current shape, then reads it with `latest`; an entry under the version its declare returned is `Found`, unless it repeats a tab or has an arrangement that is not well formed; any other entry, or none, is `Empty` |
 | it saves a view | declares the topic's current shape, as a load does, then publishes it |
 | the hub does not answer, or its connection is lost | answers `Failed`, and connects again on the next call |
 
@@ -234,7 +284,7 @@ the [system design](../../docs/design.md#dependency-order) reserves to its part.
 | a call leaves a view as it is | saves nothing and sends nothing |
 | a watcher falls behind | ends its stream |
 
-**Layout.** No area is smaller than 5 rows by 20 columns unless the tab's area
+**Layout by default.** A tab with no arrangement. No area is smaller than 5 rows by 20 columns unless the tab's area
 is: in fewer than 5 rows each area takes every row, and in fewer than 20 columns
 only the first top process is drawn, across every column. So a group fits in 20
 columns, and has room for a right third only when its third would be 20 columns
@@ -253,9 +303,51 @@ wide; a right third holds as many processes as give each at least 5 rows.
 4. A width or height that does not divide evenly gives the remainder to the last
    column or row.
 
+**Layout by arrangement.** A tab with an arrangement is laid out from it settled
+to the live processes: a stored path not among them is skipped, a live process it
+does not place is tiled at the end of the root split in tree order (the root
+wrapped in `Across` when it is a `Down` or a pane), and nothing stored changes
+until the next `arrange`. Then `tiled` is divided: a `Pane` takes the area it is
+given; `Across` divides the columns, and `Down` the rows, among its children by
+weight, with `unit = total / sum(weights)`, each child `weight × unit` and the
+remainder to the last. While a child's nominal `weight × unit` is under the
+minimum (20 columns, 5 rows) and more than one child remains, the last child is
+dropped and the division runs again; every pane in it counts in `left`, and a
+hidden pane never does.
+
+The floating panes come last in `drawn`, bottom first, and `floating` counts them;
+they are not tiled and never count in `left`. A float's area is its inside, in a
+one-cell border. It is placed along each side by itself: with 3 cells or more the
+inside and border must fit, so the inside takes the stored size or all but the
+border's two cells, and the stored offset moves as far as it must to fit; with
+fewer there is no room kept for a border. What is stored does not change, so a
+float a smaller screen moved goes back on a larger one. A `nudge` starts from where
+the float is drawn, so an arrow never seems to do nothing away from an edge, and
+stores only the offset it moved.
+
+`adopt` equals the default for the tabs the levels allow: a session, or `/`
+with plain processes. A tab of another shape cannot arise from workspaces, and
+`adopt` flattens it to stay normal, so its rounding may differ. Weights exist so
+`adopt` matches the default exactly, whose top process takes two thirds; the user
+sets none, and a change moves them only as follows: a child left alone takes the
+weight of the split it replaces and spliced children keep theirs; a moved pane
+keeps its weight when swapped and takes 1 when it leaves its split; a new split
+takes the neighbour's weight and its two children 1; a pane tiled by `beside`
+takes 1.
+
+`move_pane` of a tiled pane in its parent split `S`, by direction `d`:
+
+| case | result |
+|---|---|
+| `d` runs along `S`, a neighbour exists | swap with that neighbour |
+| `d` runs along `S`, at the edge | nothing |
+| `d` crosses `S`, `S` has a parent | leave `S` for the parent, beside `S` on the side of `d` |
+| `d` crosses `S`, `S` is the root | join the neighbour in `S` (the one before, else after) in a new split along `d`, on the side of `d` |
+| the pane is the root | nothing |
+
 ### Frontend
 
-**Imports.** From the mux: `watch`, `open`, `close`. From workspaces: the calls
+**Imports.** From the mux: `watch`, `open`, `close`, `arrange`. From workspaces: the calls
 `start`, `run`, `end`, `send`, `resize`, `attach`, `watch`; the types they
 carry, its size bounds and its refusals, from its core's root; and
 `calls::fault`, for its refusals' names. Every call is made as the user, `/`.
@@ -271,12 +363,13 @@ longer drawn is detached.
 | no tab of the view is left to show | opens a tab of `/` |
 | the tree watch is `Live`, first or again | takes the tree it sent as the whole tree |
 | the prefix is pressed | the foot bar shows the actions and their keys; the next key is the action, and any key it does not bind cancels |
-| `Panel` | shows the panel and moves into it, on the row of the tab shown: arrows move, Enter on a session or `/` calls `open`, shows the tab once a view the watch sends holds it, and leaves; on a plain process it does nothing; Space folds, `e` is `End` of the selected process, Esc leaves |
+| `Panel` | shows the panel and moves into it, on the row of the tab shown: arrows move, Enter on a session or `/` calls `open`, shows the tab once a view the watch sends holds it, and leaves; on a process the tab shown hides, or on that tab's own row when its session is hidden, tiles it again in that tab and leaves; on a plain process otherwise it does nothing; Space folds, `e` is `End` of the selected process, Esc leaves |
 | `Fold` | shows or hides the panel, and lays out again |
 | `NewSession` | reads a name at the foot, then a folder filled in with `opened`; a name that is not a segment, or a folder that is not absolute, is shown as such and starts nothing. Starts the session as `claude` at the size of the area and holds it as `pending`; once `start` answers, opens its tab and shows it, so a refused start leaves no tab |
 | the tree does not hold a tab's path | hides the tab, but for `/`, a path `pending`, and every tab while the tree is not live |
 | the tree watch sends a path's end, and the view holds its tab | calls `close`; a `NoTab` answer is dropped |
 | `Close` | calls `close` on the shown tab |
+| `Arrange` | with a tab shown, enters mode `Arrange`, with or without a process in focus. Arrows move the process in focus, by `nudge` when it floats and by `move_pane` when it is tiled, `h` hides it and stays in the mode, `f` floats it, or tiles it if it floats, `d` puts the tab back to its default, Esc leaves; any other key is dropped. A change starts from the tab's arrangement settled to the processes now, or from `adopt` on a default tab, and is asked of the mux by `arrange` at once, so the next key builds on it before the view comes back; a change that changes nothing makes no call |
 | `NextTab`, `NextPane` | shows the next tab, or focuses the next drawn process, in order, the first after the last |
 | `Start` | reads one line at the foot, for a process in the shown tab, split into words as a shell would, without running one: the first word is the new process's name, the rest its command, with no variables added. A name that is not a segment, a line that cannot be split, or one with no command, is shown as such and starts nothing. Starts the process at the size of its area if the tab shown would draw it, and otherwise at workspaces' default size; holds it as `pending`, and gives it focus once the tree shows it, if the tab shown draws it |
 | `Run` | calls `run` on the process in focus when it is saved or has exited, at the size of its area |
@@ -285,10 +378,13 @@ longer drawn is detached.
 | a key or paste is for the process in focus | encodes it in the form an xterm-compatible terminal sends by default, by the modes the process's screen has set: cursor keys and bracketed paste; removes any end-of-paste mark from a paste's text; sends it |
 | an attach sends `Screen(s, b)` or `Resized(s)` | sets its copy of the process's screen to size `s`, then reads on |
 | the user types in it, or its layout changes: a start, an end, a tab shown, a tree change, its terminal resized | lays out again, and resizes every process drawn in the tab shown whose size differs from its area |
+| a tab shown has floating panes | draws its tiled panes, then its floats in order with the focus last, each in its border, on each side the tab has room for: all four unless the tab is under 3 cells that way |
+| a process is hidden in some tab | draws its row in the panel in the quiet colour; a tab that draws nothing and hides some says how many and how to bring one back |
 | it draws | draws after any input but a `Tick` or a `Mismatched`, which exits, only the latest state, at most every 16 ms; wraps each frame in a synchronized update |
 | a process exits | keeps its pane with its last screen and a mark of its exit code; sends it no keys or resizes. A mark takes the pane's first row and the screen starts below it, so it covers none of the process's cells |
 | a process drawn is saved | draws its pane with its command (the tree keeps each process's command) and a mark that it is saved, attaches nothing, and sends it no keys or resizes |
 | the tree shows a process drawn as exited or saved running again | clears the mark and attaches again |
+| a process the user starts in an arranged tab | if that tab is still shown when it arrives, tiles it beside the focus, in the focus's split, or at the end of the root split when the focus floats or nothing is in focus, and calls `arrange`; a process the tree shows otherwise is drawn at the end until the next `arrange` |
 | a process is ended, or the layout leaves out the process in focus | removes it from the tab, or leaves it undrawn; focus moves to the next drawn process |
 | an attach ends with no `Exited`, or a watch ends | makes it again, waiting twice as long after each failure, from 100 ms up to 5 s; meanwhile the pane keeps its last screen, marked as out of date, and the foot says the watch's part cannot be reached, and why when known, until the watch sends again; a fault that ends a stream answers its call, as below; a stream item not of its shape ends it as failed; what a stream dropped or made again had already sent is dropped; the next call to the stream's daemon connects again |
 | a daemon answers the build `Mismatch` | gives back the terminal and exits, saying a daemon of another build answered, so `godel` is run again once the daemon is restarted |
@@ -315,8 +411,11 @@ longer drawn is detached.
 - **A session's processes need width:** on a terminal under 84 columns with the
   panel shown, a session's area has no room for its right third, so its processes
   are left out and counted; `Fold` gives the columns back.
-- **The foot bar has one row:** a message at the left, the keys at the right, and
-  the keys win the room.
+- **The foot bar has one row:** a message at the left, the keys at the right; the
+  keys alone fit on a terminal of 22 columns or more, and the words beside them
+  take the room left, for as many leading keys as fit.
+- **A terminal under 22 columns cuts the foot:** the last keys of the widest
+  mode's foot are lost; narrower modes lose theirs at their own widths.
 - **A folder `godel` cannot read stops it at the start,** since a new session's
   folder is filled in from it.
 
@@ -329,6 +428,15 @@ longer drawn is detached.
   fails once:** it shows at the foot, and the next call connects again. A call
   is never made again, since a `send` made twice would type its keys twice; a
   stream is made again.
+- **Keys typed while workspaces is down are lost,** by the same rule: each `send`
+  fails once, at the foot, and none is kept to send later.
+- **A `send`'s failure stays at the foot after its daemon is back,** until the
+  next key: a watch coming back clears only what the watch said at the foot.
+- **`Esc` in `Work` goes to the process,** like every key but the prefix, so a
+  readline shell takes it and the next key as one Meta key, which inserts nothing:
+  the first key after a stray `Esc` looks lost, however long after, and a `send`
+  that failed in between does not count as that key. Bash in a bare terminal does
+  the same, so the frontend leaves it so.
 - **A stream ended by a refusal the frontend does not handle is not made
   again:** the refusal shows at the foot; no part sends one.
 - **A failed or refused resize is asked again** only after the process reports a
@@ -360,9 +468,19 @@ longer drawn is detached.
   shows the first tab, with focus on the first process in tree order.
 - **The frontend keeps no scrollback,** so the history an agent CLI writes to
   its main screen cannot be scrolled back to in it. Deferred, first of all.
-- **One layout rule, with no way to set panes aside.** A tab with many processes
-  leaves some out. Deferred: floating, hiding and zooming panes, and layout rules
-  processes ask for.
+- **Zooming a pane, and layout rules processes ask for, are deferred.**
+- **A tab with many processes leaves some out;** `h` sets a pane aside.
+- **Sizes are not user-set:** weights change only as a move changes them, and a
+  float keeps the size it started at, whatever screen floated it. Deferred.
+- **A process is a pane of one tab only,** its session's or `/`; the mux does not
+  check it, since the core knows no tree.
+- **Two callers arranging one tab,** two screens or a process racing a screen:
+  the last save wins.
+- **A view older than the newest `arrange` draws one old frame:** a view that
+  does not hold the ask ends it once the calls are all answered, whether it came
+  since the last call was made or after the answers, since it may be the last
+  there is. The view that holds the newest follows, and a move in that gap builds
+  on the older one.
 - **No mouse.** The frontend takes no mouse reports, so the user's terminal
   selects text itself, and a process that asks for mouse reports gets none.
   Deferred.

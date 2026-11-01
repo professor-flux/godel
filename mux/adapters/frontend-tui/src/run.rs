@@ -225,6 +225,11 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             let value = json!({"name": name, "tab": tab.to_string()});
             (Daemon::Mux, "close", value, None)
         }
+        Op::Arrange(tab, arrangement) => {
+            let tab = tab.to_string();
+            let value = json!({"name": name, "tab": tab, "arrangement": arrangement});
+            (Daemon::Mux, "arrange", value, None)
+        }
         Op::WatchTree => {
             let value = json!({"path": Path::root().to_string()});
             (Daemon::Workspaces, "watch", value, Some(Held::Tree))

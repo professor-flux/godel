@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
 
-use mux::{Change, Kept, Name, View, Views, apply, describe, see};
+use mux::{Arrangement, Change, Kept, Name, View, Views, apply, describe, see};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::sync::{Mutex, mpsc};
@@ -36,6 +36,14 @@ struct Named {
 struct Targeted {
     name: String,
     tab: Path,
+}
+
+/// The params of `arrange`.
+#[derive(Deserialize)]
+struct Arranged {
+    name: String,
+    tab: Path,
+    arrangement: Option<Arrangement>,
 }
 
 /// The mux's calls, served over the views `V` keeps.
@@ -151,6 +159,15 @@ impl<V: Views> Handler for Daemon<V> {
             "close" => {
                 let Targeted { name: text, tab } = decode(params)?;
                 self.change(name(&text)?, caller, Change::Close(tab)).await
+            }
+            "arrange" => {
+                let Arranged {
+                    name: text,
+                    tab,
+                    arrangement,
+                } = decode(params)?;
+                self.change(name(&text)?, caller, Change::Arrange(tab, arrangement))
+                    .await
             }
             other => Err(Fault::Malformed(Kind::Unknown, format!("no call {other}"))),
         }
