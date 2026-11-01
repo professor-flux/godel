@@ -4,7 +4,6 @@
 use core::time::Duration;
 use std::collections::{BTreeMap, btree_map};
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use futures::channel::{mpsc, oneshot};
@@ -17,14 +16,14 @@ use wire::{Bytes, Path};
 
 use crate::access::{Reach, check};
 use crate::calls::{self, Info, Out, ResizeParams, RunParams, SendParams, WireProcess};
-use crate::kept::{self, Keeping, Step};
+use crate::kept::{self, Keeping, Record, Step};
 use crate::ports::{
     Entry as KeptEntry, Found, HolderConn, Holders, Published, Reached, Scope, Tree,
 };
 use crate::tasks::{Tasks, tasks, yield_now};
 use crate::{
-    Caller, Command, DaemonConfig, Error, Event, Failed, Output, Process, Refused, Size, Slot,
-    Status, Stream,
+    Caller, Command, DaemonConfig, Error, Event, Failed, Folder, Kind, Output, Process, Refused,
+    Size, Slot, Status, Stream,
 };
 
 /// Outputs passed on to an attach's caller ahead of its reading; the
@@ -47,7 +46,7 @@ const TREE_CALL: Duration = Duration::from_secs(3);
 /// holder has died by then.
 const STOP_AGAIN: Duration = Duration::from_secs(5);
 
-/// The workspace tree, served by the one daemon that runs, its holders'
+/// The tree of sessions and processes, served by the one daemon that runs, its holders'
 /// cgroups in `S`, its holders reached through `H`, the tree kept in `T`.
 /// Cloning it shares it.
 pub struct Daemon<S, H, T> {
@@ -104,21 +103,28 @@ enum Entry {
     Held(Held),
     /// A process no holder holds, kept with its command until a start or
     /// run gives it a holder, or an end removes it.
-    Saved(Command),
+    Saved(Record),
 }
 
 /// The record of the saved process at `path`.
-fn saved(path: &Path, command: &Command) -> Process {
+fn saved(path: &Path, record: &Record) -> Process {
     Process {
         path: path.clone(),
-        command: command.clone(),
+        command: record.command.clone(),
         status: Status::Saved,
+        kind: record.kind,
+        folder: record.folder.clone(),
     }
 }
 
-/// What a start or run asks for: a command, or the one kept at its path.
+/// What a start or run asks for: a command of a kind, or what is kept at
+/// its path.
 enum Asked {
-    Start(Command),
+    Start {
+        command: Command,
+        kind: Kind,
+        folder: Option<Folder>,
+    },
     Run,
 }
 
@@ -128,16 +134,16 @@ enum Before {
     /// A process that has exited, whose holder runs on.
     Exited(Held),
     /// A saved process.
-    Saved(Command),
+    Saved(Record),
 }
 
 impl Before {
-    /// The command kept at the path, if a process was there.
-    fn kept(&self) -> Option<&Command> {
+    /// What is kept at the path, if a process was there.
+    fn kept(&self) -> Option<Record> {
         match self {
             Before::Nothing => None,
-            Before::Exited(held) => held.process().map(|p| &p.command),
-            Before::Saved(command) => Some(command),
+            Before::Exited(held) => held.process().map(Record::of),
+            Before::Saved(record) => Some(record.clone()),
         }
     }
 
@@ -146,7 +152,7 @@ impl Before {
         match self {
             Before::Nothing => None,
             Before::Exited(held) => held.process().cloned(),
-            Before::Saved(command) => Some(saved(path, command)),
+            Before::Saved(record) => Some(saved(path, record)),
         }
     }
 }
@@ -329,12 +335,35 @@ fn unreadable() -> Error {
     ))
 }
 
-/// The folder of the workspace `workspace`.
-fn folder(root: &std::path::Path, workspace: &Path) -> PathBuf {
-    workspace
-        .segments()
-        .iter()
-        .fold(root.to_path_buf(), |dir, s| dir.join(s.as_str()))
+/// The folder a start at `path` runs in, once the tree's levels allow it:
+/// `/` holds sessions and processes, and a session processes. A session's
+/// folder is the one asked for, or `root`; a process's is its session's,
+/// or `root` directly under `/`.
+fn place(
+    state: &State,
+    root: &Folder,
+    path: &Path,
+    kind: Kind,
+    folder: Option<&Folder>,
+) -> Result<Folder, Error> {
+    let parent = path.parent();
+    let top = parent == Path::root();
+    match kind {
+        Kind::Session if !top => Err(Refused::NotHere.into()),
+        Kind::Session => Ok(folder.unwrap_or(root).clone()),
+        Kind::Plain if folder.is_some() => Err(Refused::NotHere.into()),
+        Kind::Plain if top => Ok(root.clone()),
+        // Its parent's kind and folder are in the tree alone.
+        Kind::Plain if !state.keeping.is_read() => Err(state.unknown()),
+        // A session being started or replaced may not be one once it settles.
+        Kind::Plain if matches!(state.entries.get(&parent), Some(Entry::Claimed(_))) => {
+            Err(Refused::NotHere.into())
+        }
+        Kind::Plain => match state.keeping.kept(&parent) {
+            Some(record) if record.kind == Kind::Session => Ok(record.folder.clone()),
+            _ => Err(Refused::NotHere.into()),
+        },
+    }
 }
 
 /// Calls `method` on a holder, within the holder-call deadline.
@@ -394,11 +423,18 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
         caller: &Caller,
         path: &Path,
         command: Command,
+        kind: Kind,
+        folder: Option<Folder>,
         size: Option<Size>,
     ) -> Result<Process, Error> {
         check(Reach::Control, caller, path)?;
         let (inner, path) = (self.inner.clone(), path.clone());
-        let start = inner.start(path, Asked::Start(command), size.unwrap_or_default());
+        let asked = Asked::Start {
+            command,
+            kind,
+            folder,
+        };
+        let start = inner.start(path, asked, size.unwrap_or_default());
         // In the background, so a caller that goes leaves no claim behind.
         let started = self.inner.tasks.run(start);
         started.await.unwrap_or_else(|| Err(stopped()))
@@ -508,7 +544,7 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
             .filter_map(|(p, e)| match e {
                 Entry::Held(held) => held.process().cloned(),
                 Entry::Claimed(shown) => shown.clone(),
-                Entry::Saved(command) => Some(saved(p, command)),
+                Entry::Saved(record) => Some(saved(p, record)),
             })
             .collect();
         // A channel holds one item more than its buffer for its one sender:
@@ -552,29 +588,54 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
     }
 
     /// Joins the kept tree read, `entry`, to the tree: saves each kept
-    /// process no holder holds, sending `Changed` for it.
+    /// process no holder holds, and gives each found holder its kind and
+    /// folder, sending `Changed` for each.
     fn read(&self, entry: Option<&KeptEntry>) {
         let mut state = self.state();
-        let saved = state.keeping.read(entry);
+        let joined = state.keeping.read(entry, &self.config.root);
         if !state.keeping.is_read() {
             tracing::warn!("the kept tree is in a shape this build does not know");
         }
-        for (path, command) in saved {
+        for (path, record) in joined.saved {
             // A holder this daemon cannot read holds it: it stays kept.
             if let btree_map::Entry::Vacant(vacant) = state.entries.entry(path) {
-                let process = self::saved(vacant.key(), &command);
-                vacant.insert(Entry::Saved(command));
+                let process = self::saved(vacant.key(), &record);
+                vacant.insert(Entry::Saved(record));
+                state.broadcast(Event::Changed(process));
+            }
+        }
+        for (path, record) in joined.placed {
+            let process = match state.entries.get_mut(&path) {
+                Some(Entry::Held(held)) => held.reading.as_mut().map(|reading| {
+                    reading.process.kind = record.kind;
+                    reading.process.folder = record.folder;
+                    reading.process.clone()
+                }),
+                // Its holder died before the read.
+                Some(Entry::Saved(saved)) => {
+                    *saved = record;
+                    Some(self::saved(&path, saved))
+                }
+                // A start or run of it is under way, and shows it meanwhile.
+                Some(Entry::Claimed(Some(shown))) => {
+                    shown.kind = record.kind;
+                    shown.folder = record.folder;
+                    Some(shown.clone())
+                }
+                _ => None,
+            };
+            if let Some(process) = process {
                 state.broadcast(Event::Changed(process));
             }
         }
     }
 
     /// Records the holder `id` as holding what `reading` says, keeping its
-    /// command, and follows its `changes`, subscribed before it was read,
+    /// record, and follows its `changes`, subscribed before it was read,
     /// so none is missed.
     fn adopt(self: &Arc<Self>, state: &mut State, id: Slot, reading: Reading, changes: Changes) {
         let path = reading.process.path.clone();
-        state.keeping.keep(&path, &reading.process.command);
+        state.keeping.keep(&path, &Record::of(&reading.process));
         let died = reading.conn.died();
         let generation = state.hold(&path, id, Some(reading));
         self.tasks.spawn(follow(
@@ -584,6 +645,17 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
             changes,
             died,
         ));
+    }
+
+    /// The kind and folder kept at `path`; what a holder not yet joined to
+    /// the tree shows is a plain process in the root.
+    fn placed(&self, path: &Path) -> (Kind, Folder) {
+        self.state()
+            .keeping
+            .kept(path)
+            .map_or((Kind::Plain, self.config.root.clone()), |r| {
+                (r.kind, r.folder.clone())
+            })
     }
 
     /// What `id`'s holder holds: it is found, subscribed to, then asked.
@@ -607,10 +679,13 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
             Ok(Info {
                 process: Some(process),
                 ending: false,
-            }) => match process.process() {
-                Ok(process) => Look::Holding(Reading { process, conn }, changes),
-                Err(_) => silent(&*conn),
-            },
+            }) => {
+                let (kind, folder) = self.placed(&process.path);
+                match process.process(kind, folder) {
+                    Ok(process) => Look::Holding(Reading { process, conn }, changes),
+                    Err(_) => silent(&*conn),
+                }
+            }
             Ok(Info {
                 process,
                 ending: true,
@@ -628,6 +703,7 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
             match self.look(&id).await {
                 Look::Holding(reading, changes) => {
                     let mut state = self.state();
+                    state.keeping.found(&reading.process.path);
                     self.adopt(&mut state, id, reading, changes);
                 }
                 Look::Other(path) => {
@@ -663,36 +739,65 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         asked: Asked,
         size: Size,
     ) -> Result<Process, Error> {
-        let (command, before) = {
+        let started = matches!(asked, Asked::Start { .. });
+        let (record, before) = {
             let mut state = self.state();
+            let new = match asked {
+                Asked::Start {
+                    command,
+                    kind,
+                    folder,
+                } => {
+                    let folder = place(&state, &self.config.root, &path, kind, folder.as_ref())?;
+                    Some(Record {
+                        command,
+                        kind,
+                        folder,
+                    })
+                }
+                Asked::Run => None,
+            };
             if state.ending(&path) {
                 return Err(Refused::Ending.into());
             }
             let before = match state.entries.get(&path) {
                 None => Before::Nothing,
-                Some(Entry::Saved(command)) => Before::Saved(command.clone()),
+                Some(Entry::Saved(record)) => Before::Saved(record.clone()),
                 Some(Entry::Held(held))
                     if held.process().is_some_and(|p| p.status != Status::Running) =>
                 {
                     Before::Exited(held.clone())
                 }
                 // A start's claim of a new path has no process yet.
-                Some(Entry::Claimed(None)) if matches!(asked, Asked::Run) => {
+                Some(Entry::Claimed(None)) if new.is_none() => {
                     return Err(state.unknown());
                 }
                 Some(_) => return Err(Refused::Exists.into()),
             };
-            let command = match asked {
-                Asked::Start(command) => command,
-                Asked::Run => match before.kept() {
-                    Some(command) => command.clone(),
+            let record = match new {
+                // A process holds nothing, so one cannot replace what holds
+                // others.
+                Some(new)
+                    if new.kind == Kind::Plain
+                        && state
+                            .entries
+                            .keys()
+                            .any(|p| *p != path && p.is_at_or_below(&path)) =>
+                {
+                    return Err(Refused::NotHere.into());
+                }
+                Some(new) => new,
+                // Its kind and folder are not yet known.
+                None if state.keeping.unplaced(&path) => return Err(state.unknown()),
+                None => match before.kept() {
+                    Some(record) => record,
                     None => return Err(state.unknown()),
                 },
             };
             state
                 .entries
                 .insert(path.clone(), Entry::Claimed(before.shown(&path)));
-            (command, before)
+            (record, before)
         };
         let (id, conn) = match &before {
             Before::Exited(held) => (
@@ -701,13 +806,16 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
             ),
             Before::Nothing | Before::Saved(_) => (Slot::of(&self.config.runtime_dir, &path), None),
         };
-        let result = self.run(&path, &id, command, size, conn).await;
+        let result = self.run(&path, &id, record, size, conn).await;
         let outcome = match result {
             // An end that began meanwhile removes it once this settles.
             Ok((reading, changes)) => {
                 let process = reading.process.clone();
                 let mut state = self.state();
                 let changes_before = state.keeping.changes();
+                if started {
+                    state.keeping.started(&path);
+                }
                 self.adopt(&mut state, id, reading, changes);
                 state.broadcast(Event::Changed(process.clone()));
                 let kept = state.keeping.changes() != changes_before;
@@ -730,17 +838,16 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         Ok(process)
     }
 
-    /// Runs `command` in the holder `id`, in its workspace's folder:
-    /// through `reuse`, or one started now.
+    /// Runs `record`'s command in the holder `id`, in its folder: through
+    /// `reuse`, or one started now.
     async fn run(
         &self,
         path: &Path,
         id: &Slot,
-        command: Command,
+        record: Record,
         size: Size,
         reuse: Option<Arc<dyn HolderConn>>,
     ) -> Result<(Reading, Changes), Error> {
-        let folder = folder(&self.config.root, &path.parent());
         let conn = match reuse {
             Some(conn) => conn,
             None => self.launch(id).await?,
@@ -748,13 +855,13 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         let changes = subscribe(&*conn).await?;
         let params = calls::params(RunParams {
             path: path.clone(),
-            command: (&command).into(),
+            command: (&record.command).into(),
             size: size.into(),
-            folder,
+            folder: record.folder.as_path().to_path_buf(),
         });
         let process = ask::<WireProcess>(&*conn, calls::RUN, params)
             .await?
-            .process()?;
+            .process(record.kind, record.folder)?;
         Ok((Reading { process, conn }, changes))
     }
 
@@ -788,9 +895,9 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 let mut state = self.state();
                 let shown = matches!(state.entries.get(path), Some(Entry::Claimed(Some(_))));
                 match state.keeping.kept(path).cloned() {
-                    Some(command) => {
-                        let process = saved(path, &command);
-                        state.entries.insert(path.clone(), Entry::Saved(command));
+                    Some(record) => {
+                        let process = saved(path, &record);
+                        state.entries.insert(path.clone(), Entry::Saved(record));
                         // The tree was read while it was claimed.
                         if !shown {
                             state.broadcast(Event::Changed(process));
@@ -842,9 +949,9 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 let mut state = self.state();
                 if matches!(state.entries.get(path), Some(Entry::Claimed(_))) {
                     match state.keeping.kept(path).cloned() {
-                        Some(command) => {
-                            let process = saved(path, &command);
-                            state.entries.insert(path.clone(), Entry::Saved(command));
+                        Some(record) => {
+                            let process = saved(path, &record);
+                            state.entries.insert(path.clone(), Entry::Saved(record));
                             state.broadcast(Event::Changed(process));
                         }
                         None => {
@@ -1181,7 +1288,9 @@ async fn follow<S: Scope, H: Holders, T: Tree>(
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let process = change.map(|c| c.map(|v| calls::decode::<WireProcess>(v)?.process()));
+        let (kind, folder) = inner.placed(&path);
+        let process =
+            change.map(|c| c.map(|v| calls::decode::<WireProcess>(v)?.process(kind, folder)));
         let Some(Ok(Ok(process))) = process else {
             inner.lost(&path, generation).await;
             return;

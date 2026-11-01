@@ -14,7 +14,7 @@ use support::{Fixture, View, WAIT, p, sh, user};
 use wire::{Bytes, Fault, Kind};
 use wire_rpc_socket::{Error, Stream};
 use workspaces::calls::{describe, fault};
-use workspaces::{Command, Event, Output, Process, Status};
+use workspaces::{Command, Event, Kind as ProcessKind, Output, Process, Status};
 
 fn params(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
@@ -99,7 +99,7 @@ async fn every_call_is_served_as_described() {
     // sum rule.
     let mut direct = ws.watch(&user(), &a).await.unwrap();
     assert_eq!(now(&mut direct).await, [Event::Live]);
-    let start = json!({"path": "/a", "command": {"argv": ["sh", "-c", script], "env": []}});
+    let start = json!({"path": "/a", "command": {"argv": ["sh", "-c", script], "env": []}, "kind": "Plain"});
     let started = client.call("start", params(start)).await.unwrap();
     assert_eq!(started["status"], json!("Running"));
     let started: Process = serde_json::from_value(started).unwrap();
@@ -111,18 +111,20 @@ async fn every_call_is_served_as_described() {
             path: a.clone(),
             command: sh(script),
             status: Status::Running,
+            kind: ProcessKind::Plain,
+            folder: fx.config.root.clone(),
         }
     );
 
     // A refusal is the direct call's, by its name, its definition its text.
-    let again = json!({"path": "/a", "command": {"argv": ["true"], "env": []}});
+    let again = json!({"path": "/a", "command": {"argv": ["true"], "env": []}, "kind": "Plain"});
     let refused = faulted(client.call("start", params(again)).await);
     let direct_refused = ws.start(&user(), &a, Command::new("true"), None).await;
     assert_eq!(refused, fault(direct_refused.unwrap_err()));
     assert_eq!(refusal(&refused), "Exists");
     assert_eq!(
         refused.to_string(),
-        "a start or run at a path that is claimed, whose process is running, or whose holder is of another version"
+        "a start or run at a path that is claimed, whose process is running, or whose holder cannot be read"
     );
 
     // The call is made as the caller the connection gives.
@@ -139,7 +141,7 @@ async fn every_call_is_served_as_described() {
     let malformed = [
         (
             "start",
-            json!({"path": "a", "command": {"argv": ["true"], "env": []}}),
+            json!({"path": "a", "command": {"argv": ["true"], "env": []}, "kind": "Plain"}),
         ),
         ("send", json!({"path": "/a/", "bytes": Bytes(Vec::new())})),
         (
@@ -148,7 +150,15 @@ async fn every_call_is_served_as_described() {
         ),
         (
             "start",
-            json!({"path": "/m", "command": {"argv": [], "env": []}}),
+            json!({"path": "/m", "command": {"argv": [], "env": []}, "kind": "Plain"}),
+        ),
+        (
+            "start",
+            json!({"path": "/m", "command": {"argv": ["true"], "env": []}, "kind": "Session", "folder": "not/absolute"}),
+        ),
+        (
+            "start",
+            json!({"path": "/m", "command": {"argv": ["true"], "env": []}}),
         ),
     ];
     for (method, bad) in malformed {

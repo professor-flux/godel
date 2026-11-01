@@ -10,6 +10,7 @@ async fn watch_has_no_gap() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let count = 24;
+    ws.session(&p("/w"), sh("exec sleep 1000")).await;
     let starter = {
         let ws = ws.clone();
         tokio::spawn(async move {
@@ -35,11 +36,13 @@ async fn watch_has_no_gap() {
     starter.await.unwrap();
     assert!(watches.len() > 20, "the watches did not race the starts");
 
-    let expected: std::collections::BTreeSet<_> =
-        (0..count).map(|i| p(&format!("/w/{i}"))).collect();
+    let expected: std::collections::BTreeSet<_> = (0..count)
+        .map(|i| p(&format!("/w/{i}")))
+        .chain([p("/w")])
+        .collect();
     for watch in &mut watches {
         watch.until_live().await;
-        while watch.changed().len() < count {
+        while watch.changed().len() < expected.len() {
             watch.until(|_| true).await;
         }
         assert_eq!(watch.changed(), expected);

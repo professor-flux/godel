@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Modules that do I/O, read a clock or the environment, or touch the terminal
 /// or a socket, the clock types, and crossterm's reads and writes of the
 /// terminal; `std::{` is banned too, since it would name any of them unseen.
-const EFFECTS: [&str; 17] = [
+const EFFECTS: [&str; 25] = [
     "std::io",
     "std::fs",
     "std::net",
@@ -24,6 +24,14 @@ const EFFECTS: [&str; 17] = [
     "event::poll",
     "execute!",
     "queue!",
+    ".exists(",
+    ".canonicalize(",
+    ".metadata(",
+    ".read_dir(",
+    "print!",
+    "println!",
+    "dbg!",
+    "ratatui::init",
 ];
 
 /// All the logic may take from crossterm: `crossterm::event::{…}` naming only

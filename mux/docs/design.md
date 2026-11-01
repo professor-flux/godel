@@ -1,7 +1,7 @@
 # mux — design
 
-The mux is the user's views of the workspaces tree. A view is a named list of
-tabs, each a workspace. The mux core decides how a view changes and who may
+The mux is the user's views of the tree. A view is a named list of
+tabs, each a place in the tree. The mux core decides how a view changes and who may
 change it, and holds the one rule that lays out a tab's processes by the shape of
 the tree. A frontend draws a view and is the user's hands in it: it moves focus,
 sends keys to the process in focus, draws each process's screen, and starts and
@@ -20,7 +20,7 @@ godel daemon    mux-rpc-socket ── calls in ──▶ mux core
                       └── views port ──▶ mux-views-hub ──▶ hub
 
 godel [view]    mux-frontend-tui ── watch, open, close ───────▶ mux
-                      └── start, end, send, resize,
+                      └── start, run, end, send, resize,
                           attach, watch ──────────────────────▶ workspaces
 ```
 
@@ -44,14 +44,14 @@ nothing.
 |---|---|
 | `Caller`, `Stream` | as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; `Path` and `Segment` as the [system design](../../docs/design.md#workspaces) does |
 | `Name` | a view's name: a segment |
-| `View` | `View { tabs : [Path] }`: the tabs a caller reaches, in the order opened; no workspace is in it twice |
-| tab | a workspace in a view; a tab's processes are the processes at or below it |
+| `View` | `View { tabs : [Path] }`: the tabs a caller reaches, in the order opened; no path is in it twice |
+| tab | a path in a view: `/` or a session, in the frontend's use; the frontend gives a tab's layout only what it draws: a session and its processes, or for `/` the plain processes directly under it |
 | `view` | the view of that name; a view never opened has no tabs |
 | `watch` | the view, then the view again after each change, until the mux or the caller ends it |
-| `open` | adds a tab of the workspace at the end of the view, or leaves the view as it is when the tab is in it |
-| `close` | removes the workspace's tab |
+| `open` | adds a tab of the path at the end of the view, or leaves the view as it is when the tab is in it |
+| `close` | removes the path's tab |
 | `OutOfReach` | the access rule does not let the caller change that tab |
-| `NoTab` | a close of a workspace with no tab in the view |
+| `NoTab` | a close of a path with no tab in the view |
 
 - **Every call that changes a view saves it before it answers,** and a save that
   fails fails the call, so the view kept is always the view served.
@@ -75,7 +75,7 @@ Kept   = Found(View) | Empty | Failed
 |---|---|
 | `apply` | a view after a change; pure |
 | `see` | a view as the caller reaches it; pure |
-| `layout` | where each of a tab's processes goes in an area, from the tab's workspace and the paths of the processes in the tree: the rule in Behaviour; pure, and run by each frontend at its own size |
+| `layout` | where each of a tab's processes goes in an area, from the tab's path and the paths of the processes it draws: the rule in Behaviour; pure, and run by each frontend at its own size |
 | `Area` | a rectangle of a frontend's terminal: its top row, its left column and its size |
 | `drawn`, `left` | the processes given an area, and how many got none for want of room |
 | `Views` | the port the core declares for keeping views; `mux-views-hub` fills it |
@@ -97,12 +97,13 @@ Frontend {
 
 Model  { name : Name, view : View, tree : Tree, shown : Path?,
          focus : Path ↦ Path, pending : Path?, screens : Screens,
-         mode : Mode }
-Mode   = Work | Prefix | Pick(Open | Start, [Path], ℕ) | Line(Path, Text)
-       | Confirm([Path])
+         mode : Mode, panel : Panel, opened : Folder }
+Mode   = Work | Prefix | InPanel | Line(Field, Text) | Confirm([Path])
+Field  = Process(Path) | SessionName | SessionFolder(Segment)
+Panel  { shown : Bool, selected : ℕ, folded : [Path] }
 Input  = Key(Key) | Paste(Text) | Resized(TermSize)
        | Output(Path, Output) | Watched(Event) | Viewed(View)
-       | Answer(Op, Result) | Lost(Held) | Mismatched | Tick(Time)
+       | Answer(Op, Reply) | Lost(Held) | Mismatched | Tick(Time)
 Held   = Attach(Path) | Tree | View
 Effect = Call(Op) | Detach(Path) | Draw | Wake(Duration) | Exit(Text?)
 TermSize { rows : ℕ, cols : ℕ }
@@ -113,32 +114,36 @@ TermSize { rows : ℕ, cols : ℕ }
 | `shown` | the tab this frontend shows; each frontend has its own, so two frontends of one view show tabs independently |
 | `focus` | for each tab, the process that receives the user's keys while the tab is shown; this frontend's alone |
 | `pending` | a process the user started that the tree does not show yet; it takes focus when the tree shows it, if the tab shown draws it |
-| `Tree` | the processes the frontend knows, from its watch of workspaces |
+| `Tree` | the processes the frontend knows, with each one's kind, from its watch of workspaces |
+| `Panel` | the left panel: the tree, always drawn unless the user hides it, 24 columns wide and never every column; this frontend's alone |
+| `opened` | the folder `godel` was opened from, a workspaces `Folder`, which fills in a new session's |
 | `Screens` | the frontend's copy of the screen of every process it draws, at that process's size |
-| `Mode` | what the next key means: work, an action after the prefix, a path to pick from a list, with the item selected, a line typed at the foot for a start in a workspace, or a list to confirm |
-| action | what the user asks of the frontend, by a key pressed after the prefix: `Open`, `Close`, `NextTab`, `NextPane`, `Start`, `Run`, `End` or `Quit`; `step` reads each from its key |
+| `Mode` | what the next key means: work, an action after the prefix, moving in the panel, a line typed at the foot for a new process or session, or a list to confirm |
+| action | what the user asks of the frontend, by a key pressed after the prefix: `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Start`, `NewSession`, `Run`, `End` or `Quit`; `step` reads each from its key |
 | `Op` | a mux or workspaces call, made as the frontend's caller |
-| `Result` | what an `Op` answered: its value, the refusal its part names, or `Failed` |
+| `Reply` | what an `Op` answered: its value, the refusal its part names, or `Failed` |
 | `Watched`, `Viewed` | an event from the tree watch; a view from the view watch |
 | `Lost` | a stream the frontend holds ended: an attach, the tree watch or the view watch |
 | `Mismatched` | a daemon answered `build` with another build |
 | `Effect` | what `step` asks the edges to do: make a call, drop an attach, draw a frame, send a `Tick` after a wait (at once for none, which is how `step` learns the time), or give back the terminal and exit, printing why if there is a why |
 | `Key`, `Text`, `Time`, `Duration` | a key the user's terminal reported, a string, an instant, a wait; `Time` reaches `step` only as `Tick` |
-| `Frame` | what the user's terminal shows: the tab names, each drawn process's screen in its area, how many processes were left out, and the cursor of the process in focus |
+| `Frame` | what the user's terminal shows: the panel, the tab names, the foot bar, each drawn process's screen in its area, how many processes were left out, and the cursor of the process in focus |
 | `TermSize` | the user's terminal's size, of any number of rows and columns; the area its processes are laid out in has at least one of each |
 | `Output`, `Event`, `Size` | workspaces' contract types, named from its core's root, as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; the size the frontend asks of a process is its area's, clamped to `MAX_ROWS` by `MAX_COLS` |
 
 - **A key reaches the process in focus, and only it,** unless it is the prefix,
-  the key after it, or typed while the frontend asks for a pick, a line or a
-  confirmation. After the prefix, the frontend shows the keys it accepts and
-  takes one as an action; the prefix twice sends the prefix itself.
+  the key after it, or typed in the panel, a line or a confirmation. The foot bar
+  always shows the keys the mode accepts; after the prefix the frontend takes one
+  as an action; the prefix twice sends the prefix itself.
 - **Only the user moves focus,** or a process, a tab or the layout leaving it:
   the user by `NextPane`, by `Start`, which gives the new process focus once the
-  tree shows it, if the tab shown draws it, and by `NextTab`; when the process
+  tree shows it, if the tab shown draws it, and by `NextTab`, the panel's Enter
+  or `NewSession` showing another tab, which keeps its own focus; when the process
   in focus leaves the tab shown or is left out of its layout, or the tab shown
   leaves the view, focus moves to the next drawn process in tree order.
-- **`End` ends the process in focus and every process below it,** so it first
-  lists them and ends nothing until the user confirms.
+- **`End` ends the process in focus, or the one selected in the panel, and every
+  process below it,** so it first says how much goes and ends nothing until the
+  user confirms.
 - **Closing a tab or quitting never ends a process;** only `End` does.
 - **`step` and `draw` are pure.**
 
@@ -155,7 +160,7 @@ one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **One tab per workspace** | No view holds a workspace twice: `apply` never makes one, and a saved view that does is read as none. | `a_saved_view_with_a_repeated_tab_is_empty`; `apply` by construction |
+| **One tab per path** | No view holds a path twice: `apply` never makes one, and a saved view that does is read as none. | `a_saved_view_with_a_repeated_tab_is_empty`; `apply` by construction |
 | **Views come back** | A daemon started again serves each view as it last saved it. A view saved in a shape this build does not know, and one never saved, has no tabs. | `views_survive_a_restart`, `an_unknown_shape_is_empty` |
 | **The kept view is current** | After each call that changes a view, the `Views` port holds the view the mux serves, and the hub's topic holds what the port saved. Serves the system rule *a part's kept state is current after each operation*. | `the_topic_holds_the_view_after_each_call`, `load_after_save_gives_the_view` |
 | **A call that changes nothing is silent** | A call that leaves a view as it is saves nothing and sends its watchers nothing. | `a_call_that_changes_nothing_saves_and_sends_nothing` |
@@ -174,25 +179,31 @@ one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **Keys reach the focus only** | Every key outside a prefix sequence, pick, line or confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus` |
-| **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start` or `NextTab`, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout` |
+| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, the keys alone when what they do does not fit, and a tab that draws nothing says what to press. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `an_empty_tab_says_what_to_press` |
+| **The panel shows the tree** | Unless hidden, every frame shows the tree, as many rows as the panel has room for and always the row marked, with sessions marked and folds kept. | `the_panel_shows_the_tree` |
+| **A tab draws its own** | A session's tab draws the session and its processes, the `/` tab the plain processes directly under it, and a session only its own tab. | `a_tab_draws_its_own` |
+| **A tab goes with its path** | The tree sending a path's end closes its tab; a second frontend's `NoTab` is dropped. A path merely missing from the tree hides its tab and leaves it in the view, since it may be saved and not read yet: it comes back with the path. | `a_gone_paths_tab_is_closed`, `a_missing_paths_tab_stays_in_the_view`, `a_view_ahead_of_the_tree_closes_nothing`, `unknown_closes_no_tab`, `a_failed_close_is_not_made_again_at_once`, `tabs_stay_until_the_tree_is_live`, `a_pending_session_keeps_its_tab` |
+| **Colour stays godel's** | The panel, tabs, borders and bar use only the terminal's ANSI colours, and no process cell is changed. | `chrome_uses_ansi_colours`, `process_cells_are_never_themed` |
+| **A mark covers no cell** | A pane that is exited, saved or out of date draws its mark on a row above its screen, so a screen the size of its pane loses its last row while marked. | `an_exited_and_a_saved_pane`, `a_stale_pane_and_what_is_left_out` snapshots |
+| **Keys reach the focus only** | Every key outside a prefix sequence, the panel, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus` |
+| **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start`, `NewSession`, `NextTab` or the panel's Enter, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. | `an_open_answer_keeps_a_newer_view` |
 | **Focus stays on screen** | The process in focus is always one drawn in the tab shown, or none when the tab draws nothing. | `focus_moves_when_its_process_leaves` |
 | **End asks first** | `End` makes no call until the user confirms the list of processes it ends. | `end_waits_for_confirmation` |
-| **Only End ends** | No action but `End` makes a call that ends a process. Serves invariant 5. | `only_end_ends_a_process` |
+| **Only End ends** | No action but `End`, from the focus or the panel, makes a call that ends a process. Serves invariant 5. | `only_end_ends_a_process`, `the_panel_opens_ends_and_leaves` |
 | **Keys arrive as the process asked** | A key or paste reaches a process in the form its own terminal modes ask for: cursor keys and bracketed paste as it set them. A paste never ends its bracket early. | `keys_follow_the_processs_modes`, `paste_cannot_close_its_bracket` |
 | **The frontend never answers for a process** | Nothing the frontend sends a process answers a question the process asked its terminal; workspaces alone does. | `frontend_never_answers_a_query` |
 | **A pane shows its process** | A pane's copy of its process's screen has the process's size and matches its screen, whichever frontend or caller last resized it; a pane of another size cuts or pads it, and a wide character the cut splits draws blank, inside its pane. | `pane_follows_every_resize`, `a_wide_character_at_the_edge_stays_in_its_pane` |
 | **The frontend in use sets the sizes** | When the user types in a frontend, or its layout changes, every process drawn in its tab shown is resized to its area; a process the user starts starts at the size of its area. A size asked is clamped to workspaces' bound, and is never of no rows or columns. | `the_frontend_in_use_sets_the_sizes`, `start_gets_its_area`, `an_area_past_the_bounds_asks_the_bound`, `a_terminal_of_no_cells_asks_one_cell` |
-| **The frontend keeps workspaces' contract** | Every call the frontend makes of workspaces passes the checks of workspaces' own `describe()`. | `a_typed_key_reaches_send`, `a_run_and_a_start_reach_workspaces` |
+| **The frontend keeps workspaces' contract** | Every call the frontend makes of workspaces passes the checks of workspaces' own `describe()`. | `a_typed_key_reaches_send`, `a_run_and_a_start_reach_workspaces`, `a_session_reaches_workspaces` |
 | **A dropped stream recovers** | An attach that ends while its process runs, and a watch that ends, is made again, so panes show the current screen and the tree and view are current; what a stream dropped or made again had already sent never reaches the frontend; a daemon of another build makes the frontend give back the terminal and exit, saying why. | `ended_attach_is_made_again`, `ended_watch_is_made_again`, `an_old_streams_items_are_dropped`, `mismatch_exits_saying_why` |
 | **An exit shows, an end leaves** | An exited process keeps its pane, its last screen and its exit code, and a saved one a pane that says so, until a process starts or runs again at its path and the pane shows that one; an ended one leaves the tab. | `exit_keeps_the_pane`, `saved_shows_and_runs`, `restarted_path_is_attached_again`, `end_removes_the_pane` |
-| **A view is never named as a part** | `godel [view]` refuses a view named `hub`, `workspaces`, `mux`, `bridge` or `daemon`, so `godel <part>` is always the part. Serves the system's [Daemon](../../docs/design.md#daemon) rule. | `a_view_named_as_a_part_is_refused`, godel test `a_part_is_never_a_view` |
+| **A view is never named as a part** | `godel [view]` refuses a view named `hub`, `workspaces`, `mux`, `bridge`, `daemon` or `board`, so `godel <part>` is always the part. Serves the system's [Daemon](../../docs/design.md#daemon) rule. | `a_view_named_as_a_part_is_refused`, godel test `a_part_is_never_a_view` |
 | **The terminal is given back** | On every exit, an error or a panic included, the frontend ends a synchronized update, leaves the alternate screen and bracketed paste, turns alternate scroll on, and shows the cursor; once it has exited, a panic is the panic hook's before it alone. | `terminal_is_restored_on_every_exit` |
 | **The frontend calls as the user** | The frontend refuses to start inside godel, where `GODEL_PATH` is set, so it calls as `/`. | `inside_godel_is_refused` |
 | **A restarted daemon gets the calls** | Once a stream the frontend holds to a daemon ends, its next call to that daemon goes on a new connection, so a daemon started again gets it, and it does not fail. | `a_call_after_a_restart_reaches_the_new_daemon` |
-| **Typing never waits for a start, run or end** | Workspaces' `start`, `run` and `end` go on a connection apart from `send`, so a key reaches `send` while one is still answering. | `a_slow_end_does_not_hold_up_typing` |
-| **The frontend's logic is pure** | `step` and `draw` make no calls and read no clock. | `frontend_logic_has_no_effects` |
+| **Typing never waits for an end** | Workspaces' `end`, with `start` and `run`, goes on a connection apart from `send`, so a key reaches `send` while one is still answering. | `a_slow_end_does_not_hold_up_typing` |
+| **The frontend's logic is pure** | `step` and `draw` make no calls, read no clock and print nothing. | `frontend_logic_has_no_effects` |
 
 ## 3. Behaviour
 
@@ -201,8 +212,8 @@ one.
 **Imports.** From the hub: `declare`, `latest`, `publish`, made as the user, `/`,
 by `mux-views-hub`.
 
-**Access.** A caller `c` sees a tab whose workspace is at or below `parent(c)`,
-as a workspaces view call reaches, and changes a tab whose workspace is at or
+**Access.** A caller `c` sees a tab whose path is at or below `parent(c)`,
+as a workspaces view call reaches, and changes a tab whose path is at or
 below `c`, so a process opens and closes tabs only of itself and what it started.
 The user sees and changes every tab. A change is checked `OutOfReach`, then
 `NoTab`.
@@ -229,9 +240,9 @@ only the first top process is drawn, across every column. So a group fits in 20
 columns, and has room for a right third only when its third would be 20 columns
 wide; a right third holds as many processes as give each at least 5 rows.
 
-1. The tab's top processes are its workspace, if a process is there, or else the
-   processes below it with no process at a path between them and it. A tab with
-   no processes draws nothing, and stays open.
+1. The tab's top processes are the process at its path, if there is one, or else
+   the processes given below it with no process at a path between them and it. A
+   tab with no processes draws nothing, and stays open.
 2. Each top process and the processes below it form a group. The groups split
    the area into columns of equal width, in tree order, as many as fit; the
    groups past them are left out.
@@ -250,27 +261,32 @@ carry, its size bounds and its refusals, from its core's root; and
 `calls::fault`, for its refusals' names. Every call is made as the user, `/`.
 
 **What it holds open.** One watch of the view. One watch of workspaces at `/`,
-for the tree. One attach for each process drawn in the tab shown; a process no
+for the tree. One attach for each process drawn in the tab shown that is not saved; a process no
 longer drawn is detached.
 
 | when | the frontend |
 |---|---|
-| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's or `daemon`, or `name` is not a segment; else turns on raw mode, the alternate screen and bracketed paste, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
-| the view watch sends a view | adopts it, the only view it adopts; a shown tab no longer in it gives way to the next tab, the first after the last, or none when the view is empty |
+| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's, `daemon` or `board`, or `name` is not a segment; else turns on raw mode, the alternate screen and bracketed paste, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
+| the view watch sends a view | adopts it, the only view it adopts; a shown tab no longer in it gives way to the next tab, the first after the last; a view with no tabs opens a tab of `/` |
+| no tab of the view is left to show | opens a tab of `/` |
 | the tree watch is `Live`, first or again | takes the tree it sent as the whole tree |
-| the prefix is pressed | shows the actions and their keys at the foot of the screen; the next key is the action, and any key it does not bind cancels |
-| `Open` | lists `/` and every process path in the tree to pick from, calls `open`, and shows the tab once a view the watch sends holds it |
+| the prefix is pressed | the foot bar shows the actions and their keys; the next key is the action, and any key it does not bind cancels |
+| `Panel` | shows the panel and moves into it, on the row of the tab shown: arrows move, Enter on a session or `/` calls `open`, shows the tab once a view the watch sends holds it, and leaves; on a plain process it does nothing; Space folds, `e` is `End` of the selected process, Esc leaves |
+| `Fold` | shows or hides the panel, and lays out again |
+| `NewSession` | reads a name at the foot, then a folder filled in with `opened`; a name that is not a segment, or a folder that is not absolute, is shown as such and starts nothing. Starts the session as `claude` at the size of the area and holds it as `pending`; once `start` answers, opens its tab and shows it, so a refused start leaves no tab |
+| the tree does not hold a tab's path | hides the tab, but for `/`, a path `pending`, and every tab while the tree is not live |
+| the tree watch sends a path's end, and the view holds its tab | calls `close`; a `NoTab` answer is dropped |
 | `Close` | calls `close` on the shown tab |
 | `NextTab`, `NextPane` | shows the next tab, or focuses the next drawn process, in order, the first after the last |
-| `Start` | lists the shown tab's workspace and every process in the tab to pick a workspace from, then reads one line at the foot, split into words as a shell would, without running one: the first word is the new process's name, the rest its command, with no variables added. A name that is not a segment, or a line with no command, is shown as such and starts nothing. Starts the process at the size of its area if the tab shown would draw it, and otherwise at workspaces' default size; holds it as `pending`, and gives it focus once the tree shows it, if the tab shown draws it |
+| `Start` | reads one line at the foot, for a process in the shown tab, split into words as a shell would, without running one: the first word is the new process's name, the rest its command, with no variables added. A name that is not a segment, a line that cannot be split, or one with no command, is shown as such and starts nothing. Starts the process at the size of its area if the tab shown would draw it, and otherwise at workspaces' default size; holds it as `pending`, and gives it focus once the tree shows it, if the tab shown draws it |
 | `Run` | calls `run` on the process in focus when it is saved or has exited, at the size of its area |
-| `End` | lists the process in focus and every process below it, and calls `end` only once the user confirms |
+| `End` | says the process in focus, or the one selected in the panel, and how many are below it, and calls `end` only once the user confirms |
 | `Quit` | gives back the terminal and exits |
 | a key or paste is for the process in focus | encodes it in the form an xterm-compatible terminal sends by default, by the modes the process's screen has set: cursor keys and bracketed paste; removes any end-of-paste mark from a paste's text; sends it |
 | an attach sends `Screen(s, b)` or `Resized(s)` | sets its copy of the process's screen to size `s`, then reads on |
 | the user types in it, or its layout changes: a start, an end, a tab shown, a tree change, its terminal resized | lays out again, and resizes every process drawn in the tab shown whose size differs from its area |
 | it draws | draws after any input but a `Tick` or a `Mismatched`, which exits, only the latest state, at most every 16 ms; wraps each frame in a synchronized update |
-| a process exits | keeps its pane with its last screen and a mark of its exit code; sends it no keys or resizes |
+| a process exits | keeps its pane with its last screen and a mark of its exit code; sends it no keys or resizes. A mark takes the pane's first row and the screen starts below it, so it covers none of the process's cells |
 | a process drawn is saved | draws its pane with its command (the tree keeps each process's command) and a mark that it is saved, attaches nothing, and sends it no keys or resizes |
 | the tree shows a process drawn as exited or saved running again | clears the mark and attaches again |
 | a process is ended, or the layout leaves out the process in focus | removes it from the tab, or leaves it undrawn; focus moves to the next drawn process |
@@ -279,6 +295,30 @@ longer drawn is detached.
 | a call is refused or fails | `Unknown`: takes the process as ended. `NotRunning` or `NotReading` of a send or resize: drops the input and shows the refusal at the foot of the screen; an attach refused `NotRunning` draws the pane as saved. A failed attach or watch is a stream ended, as above. Any other refusal or failure: shows it at the foot of the screen |
 
 ## 4. Open assumptions
+
+- **`open` on a plain process's path is not refused,** since the core knows no tree;
+  the frontend never offers it, and such a tab draws what the frontend gives it.
+- **A tree taller than the panel shows only the rows around the one marked,** and
+  a long name is cut. The panel takes 24 columns of a terminal that may already
+  be narrow; `Fold` gives them back.
+- **The panel's selection is a row number,** so a process starting above it moves
+  what it selects; `End` still says what goes first.
+- **A process started under a list being confirmed ends with it;** the count is
+  from when the list was made.
+- **A tab line wider than the terminal is cut,** and the tab shown may be past it.
+- **A path missing for good stays in the view, hidden;** nothing says the tree is
+  whole, so only a path's end closes its tab. A tab whose end came while the tree
+  watch was down stays the same way.
+- **`start` and `run` are kept apart from `send` the same way as `end`,** but only
+  `end` has a test of it.
+- **Named themes are deferred;** godel's own parts take the terminal's colours.
+- **A session's processes need width:** on a terminal under 84 columns with the
+  panel shown, a session's area has no room for its right third, so its processes
+  are left out and counted; `Fold` gives the columns back.
+- **The foot bar has one row:** a message at the left, the keys at the right, and
+  the keys win the room.
+- **A folder `godel` cannot read stops it at the start,** since a new session's
+  folder is filled in from it.
 
 - **Views are kept per build:** a build that does not know the stored shape
   declares its own, so two builds alternating on one hub each see the other's
@@ -290,7 +330,7 @@ longer drawn is detached.
   is never made again, since a `send` made twice would type its keys twice; a
   stream is made again.
 - **A stream ended by a refusal the frontend does not handle is not made
-  again:** the refusal shows at the foot; no part sends one today.
+  again:** the refusal shows at the foot; no part sends one.
 - **A failed or refused resize is asked again** only after the process reports a
   size or the area changes, not on the next key.
 - **A process that ends and runs again while the tree watch is made again** may

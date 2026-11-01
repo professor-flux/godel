@@ -360,7 +360,7 @@ async fn a_flood_holds_no_daemon_call() {
 
     let root = tempfile::tempdir().unwrap();
     let config = workspaces::DaemonConfig {
-        root: root.path().join("godel"),
+        root: workspaces::Folder::parse(root.path().join("godel").to_str().unwrap()).unwrap(),
         runtime_dir: root.path().join("run"),
     };
     let path = p("/flood");
@@ -400,4 +400,19 @@ async fn a_flood_holds_no_daemon_call() {
     assert_eq!(run.err(), Some(Error::Refused(Refused::Unknown)));
     drop(over);
     viewer.join().unwrap();
+}
+
+/// A send past the limit of unread input is refused before it reaches the
+/// process.
+#[tokio::test]
+async fn a_send_past_the_limit_is_refused() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let path = p("/a");
+    ws.start(&user(), &path, sh("exec sleep 1000"), None)
+        .await
+        .unwrap();
+    let past = vec![b'x'; 1024 * 1024 + 1];
+    let send = ws.send(&user(), &path, &past).await;
+    assert_eq!(send.err(), Some(Error::Refused(Refused::NotReading)));
 }

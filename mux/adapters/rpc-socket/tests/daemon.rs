@@ -40,7 +40,7 @@ async fn views_survive_a_restart() {
     let memory = Memory::default();
     let served = start(&memory);
     let mut c = client(&served, "/").await;
-    c.call("open", params(json!({"name": "main", "workspace": "/a"})))
+    c.call("open", params(json!({"name": "main", "tab": "/a"})))
         .await
         .expect("opens");
     drop(c);
@@ -60,12 +60,9 @@ async fn the_topic_holds_the_view_after_each_call() {
     let memory = Memory::default();
     let served = start(&memory);
     let mut c = client(&served, "/").await;
-    for (method, workspace) in [("open", "/a"), ("open", "/b"), ("close", "/a")] {
+    for (method, tab) in [("open", "/a"), ("open", "/b"), ("close", "/a")] {
         let answer = c
-            .call(
-                method,
-                params(json!({"name": "main", "workspace": workspace})),
-            )
+            .call(method, params(json!({"name": "main", "tab": tab})))
             .await
             .expect("answers");
         let (name, saved) = memory.last_save().expect("saved");
@@ -79,7 +76,7 @@ async fn a_call_that_changes_nothing_saves_and_sends_nothing() {
     let memory = Memory::default();
     let served = start(&memory);
     let mut c = client(&served, "/").await;
-    let open = || params(json!({"name": "main", "workspace": "/a"}));
+    let open = || params(json!({"name": "main", "tab": "/a"}));
     c.call("open", open()).await.expect("opens");
     let mut watcher = client(&served, "/")
         .await
@@ -99,7 +96,7 @@ async fn a_failed_save_changes_nothing() {
     let memory = Memory::default();
     let served = start(&memory);
     let mut c = client(&served, "/").await;
-    c.call("open", params(json!({"name": "main", "workspace": "/a"})))
+    c.call("open", params(json!({"name": "main", "tab": "/a"})))
         .await
         .expect("opens");
     let mut watcher = client(&served, "/")
@@ -111,7 +108,7 @@ async fn a_failed_save_changes_nothing() {
 
     memory.fail(true);
     let failed = c
-        .call("open", params(json!({"name": "main", "workspace": "/b"})))
+        .call("open", params(json!({"name": "main", "tab": "/b"})))
         .await;
     assert!(
         matches!(failed, Err(Error::Fault(Fault::Failed(_)))),
@@ -153,13 +150,10 @@ async fn concurrent_opens_all_land() {
     for i in 0..20 {
         let mut c = client(&served, "/").await;
         calls.push(tokio::spawn(async move {
-            let workspace = format!("/w{i}");
-            c.call(
-                "open",
-                params(json!({"name": "main", "workspace": workspace})),
-            )
-            .await
-            .expect("opens");
+            let tab = format!("/w{i}");
+            c.call("open", params(json!({"name": "main", "tab": tab})))
+                .await
+                .expect("opens");
         }));
     }
     for call in calls {
@@ -187,13 +181,10 @@ async fn watch_sees_every_change() {
         .await
         .expect("watches");
     let mut c = client(&served, "/").await;
-    for workspace in ["/a", "/b"] {
-        c.call(
-            "open",
-            params(json!({"name": "main", "workspace": workspace})),
-        )
-        .await
-        .expect("opens");
+    for tab in ["/a", "/b"] {
+        c.call("open", params(json!({"name": "main", "tab": tab})))
+            .await
+            .expect("opens");
     }
     assert!(next_tabs(&mut watcher).await.expect("first").is_empty());
     assert_eq!(next_tabs(&mut watcher).await.expect("second"), ["/a"]);
@@ -208,13 +199,10 @@ async fn slow_watcher_is_dropped() {
     // stops taking views from its channel.
     let mut c = client(&served, "/").await;
     for big in ["a", "b"] {
-        let workspace = format!("/{}", big.repeat(1_000_000));
-        c.call(
-            "open",
-            params(json!({"name": "main", "workspace": workspace})),
-        )
-        .await
-        .expect("opens");
+        let tab = format!("/{}", big.repeat(1_000_000));
+        c.call("open", params(json!({"name": "main", "tab": tab})))
+            .await
+            .expect("opens");
     }
     let mut watcher = client(&served, "/")
         .await
@@ -223,7 +211,7 @@ async fn slow_watcher_is_dropped() {
         .expect("watches");
     for i in 0..64 {
         let method = if i % 2 == 0 { "open" } else { "close" };
-        c.call(method, params(json!({"name": "main", "workspace": "/s"})))
+        c.call(method, params(json!({"name": "main", "tab": "/s"})))
             .await
             .expect("answers");
     }
@@ -244,7 +232,7 @@ async fn answers_are_seen_by_the_caller() {
     let served = start(&memory);
     client(&served, "/")
         .await
-        .call("open", params(json!({"name": "main", "workspace": "/y"})))
+        .call("open", params(json!({"name": "main", "tab": "/y"})))
         .await
         .expect("opens");
     let mut watcher = client(&served, "/x/agent")
@@ -254,10 +242,7 @@ async fn answers_are_seen_by_the_caller() {
         .expect("watches");
     let answer = client(&served, "/x/agent")
         .await
-        .call(
-            "open",
-            params(json!({"name": "main", "workspace": "/x/agent"})),
-        )
+        .call("open", params(json!({"name": "main", "tab": "/x/agent"})))
         .await
         .expect("opens");
     assert_eq!(tabs(&answer), ["/x/agent"]);
@@ -271,7 +256,7 @@ async fn a_refusal_is_named_and_changes_nothing() {
     let served = start(&memory);
     let mut c = client(&served, "/x/agent").await;
     let refused = c
-        .call("open", params(json!({"name": "main", "workspace": "/y"})))
+        .call("open", params(json!({"name": "main", "tab": "/y"})))
         .await;
     match refused {
         Err(Error::Fault(Fault::Refused { name, .. })) => assert_eq!(name, "OutOfReach"),

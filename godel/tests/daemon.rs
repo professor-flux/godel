@@ -136,7 +136,7 @@ fn a_process_and_its_view_outlive_the_daemon() {
     let mut home = Home::new();
     home.start();
     let command = r#"{"argv":["sleep","300"],"env":[]}"#;
-    let started = home.godel(&["workspaces", "start", KEPT, command]);
+    let started = home.godel(&["workspaces", "start", KEPT, command, r#""Plain""#]);
     assert_eq!(code(&started), Some(0), "{started:?}");
     let opened = home.godel(&["mux", "open", "main", KEPT]);
     assert_eq!(code(&opened), Some(0), "{opened:?}");
@@ -159,7 +159,7 @@ fn a_process_whose_holder_died_comes_back_saved() {
     let pid_file = home.dir.path().join("holder");
     let script = format!("echo $PPID > {}; exec sleep 300", pid_file.display());
     let command = serde_json::json!({"argv": ["sh", "-c", script], "env": []}).to_string();
-    let started = home.godel(&["workspaces", "start", KEPT, &command]);
+    let started = home.godel(&["workspaces", "start", KEPT, &command, r#""Plain""#]);
     assert_eq!(code(&started), Some(0), "{started:?}");
     let deadline = Instant::now() + WAIT;
     let holder = loop {
@@ -195,7 +195,13 @@ fn exit_codes_are_as_wire_says() {
     home.start();
     assert_eq!(code(&home.godel(&["workspaces", "end", "/none"])), Some(1));
     assert_eq!(code(&home.godel(&["hub", "nothing"])), Some(64));
-    let bad = home.godel(&["workspaces", "start", "/bad", r#"{"argv":[]}"#]);
+    let bad = home.godel(&[
+        "workspaces",
+        "start",
+        "/bad",
+        r#"{"argv":[]}"#,
+        r#""Plain""#,
+    ]);
     assert_eq!(code(&bad), Some(64));
     assert_eq!(code(&home.godel(&["--help"])), Some(0));
     let caller = home
@@ -225,7 +231,7 @@ fn a_command_calls_as_godel_path() {
     let mut home = Home::new();
     home.start();
     let command = r#"{"argv":["sleep","300"],"env":[]}"#;
-    let started = home.godel(&["workspaces", "start", KEPT, command]);
+    let started = home.godel(&["workspaces", "start", KEPT, command, r#""Plain""#]);
     assert_eq!(code(&started), Some(0), "{started:?}");
     let outsider = home
         .command()

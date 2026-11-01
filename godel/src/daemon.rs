@@ -16,7 +16,7 @@ use mux_views_hub::HubViews;
 use tokio::net::{UnixListener, UnixStream};
 use wire::Build;
 use wire_rpc_socket::socket_path;
-use workspaces::{Daemon, DaemonConfig, GRACE};
+use workspaces::{Daemon, DaemonConfig, Folder, GRACE};
 use workspaces_holders_socket::HolderSockets;
 use workspaces_scope_systemd::{ScopeConfig, SystemdScopes};
 use workspaces_tree_hub::HubTree;
@@ -49,7 +49,7 @@ pub async fn run(build: Build) -> anyhow::Result<()> {
         .context("no home directory")?
         .home_dir()
         .join("godel");
-    std::fs::create_dir_all(&root).context("the root workspace's folder")?;
+    std::fs::create_dir_all(&root).context("the root folder")?;
     let scope = SystemdScopes::new(ScopeConfig {
         slice: SLICE.to_owned(),
         holder_program: std::env::current_exe().context("this binary's path")?,
@@ -58,6 +58,8 @@ pub async fn run(build: Build) -> anyhow::Result<()> {
         grace: GRACE,
     });
     let holders = HolderSockets::new(runtime_dir.clone());
+    let root = root.to_str().context("the root folder is not text")?;
+    let root = Folder::parse(root).context("the root folder")?;
     let config = DaemonConfig { root, runtime_dir };
     let tree = HubTree::new(hub_socket.clone(), build.clone());
     let (daemon, background) = Daemon::open(config, scope, holders, tree)

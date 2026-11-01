@@ -2,11 +2,17 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use mux::View;
-use mux_frontend_tui::{Held, Input, Model, PREFIX, TermSize, draw, start, step};
+use mux_frontend_tui::{Held, Input, Model, Op, PREFIX, Reply, TermSize, draw, start, step};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::Color;
 use wire::Path;
-use workspaces::{Code, Command, Event, Output, Process, Size, Status};
+use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
+
+fn opened() -> Folder {
+    Folder::parse("/work").expect("a folder")
+}
 
 fn p(text: &str) -> Path {
     Path::parse(text).expect("a path")
@@ -19,6 +25,19 @@ fn changed(path: &str, argv: &[&str], status: Status) -> Input {
             .iter()
             .fold(Command::new(argv[0]), |c, a| c.arg(*a)),
         status,
+        kind: Kind::Plain,
+        folder: Folder::parse("/work").expect("a folder"),
+    }))
+}
+
+/// A session running `claude`.
+fn session(path: &str) -> Input {
+    Input::Watched(Event::Changed(Process {
+        path: p(path),
+        command: Command::new("claude"),
+        status: Status::Running,
+        kind: Kind::Session,
+        folder: opened(),
     }))
 }
 
@@ -61,7 +80,8 @@ fn feed(mut model: Model, inputs: impl IntoIterator<Item = Input>) -> Model {
 /// A frontend of view `main` on a terminal of `rows` x `cols`, showing `tabs`
 /// with these processes in the tree.
 fn showing(rows: u16, cols: u16, tabs: &[&str], procs: Vec<Input>) -> Model {
-    let (model, _) = start("main", false, TermSize { rows, cols }).expect("a view starts");
+    let (model, _) =
+        start("main", false, TermSize { rows, cols }, opened()).expect("a view starts");
     let mut inputs = vec![viewed(tabs)];
     inputs.extend(procs);
     inputs.push(Input::Watched(Event::Live));
@@ -83,21 +103,22 @@ fn the_example_tab() {
     let model = showing(
         42,
         120,
-        &["/proj", "/other"],
+        &["/proj", "/"],
         vec![
-            changed("/proj/agent", &["claude"], RUNNING),
-            changed("/proj/agent/tests", &["cargo", "test"], RUNNING),
-            changed("/proj/agent/shell", &["sh"], RUNNING),
+            session("/proj"),
+            changed("/proj/tests", &["cargo", "test"], RUNNING),
+            changed("/proj/shell", &["sh"], RUNNING),
             changed("/proj/docs", &["less", "design.md"], RUNNING),
+            changed("/board", &["sh"], RUNNING),
         ],
     );
     let model = feed(
         model,
         [
-            screen("/proj/agent", 40, 40, "agent: reading the design\r\n> _"),
-            screen("/proj/agent/shell", 20, 20, "$ ls\r\nCargo.toml"),
-            screen("/proj/agent/tests", 20, 20, "running 12 tests\r\ntest ok"),
-            screen("/proj/docs", 40, 60, "# Design\r\n\r\nOne part at a time."),
+            screen("/proj", 40, 64, "agent: reading the design\r\n> _"),
+            screen("/proj/shell", 13, 32, "$ ls\r\nCargo.toml"),
+            screen("/proj/tests", 14, 32, "running 12 tests\r\ntest ok"),
+            screen("/proj/docs", 13, 32, "# Design\r\n\r\nOne part at a time."),
         ],
     );
     insta::assert_snapshot!(shown(&model, 42, 120));
@@ -126,7 +147,7 @@ fn the_end_confirmation() {
 }
 
 #[test]
-fn the_pick_and_the_typed_line() {
+fn the_typed_line() {
     let model = showing(
         24,
         80,
@@ -136,9 +157,7 @@ fn the_pick_and_the_typed_line() {
             changed("/b", &["sh"], RUNNING),
         ],
     );
-    let picking = feed(model, [Input::Key(PREFIX), key('s'), code(KeyCode::Down)]);
-    insta::assert_snapshot!("pick", shown(&picking, 24, 80));
-    let typing = feed(picking, [code(KeyCode::Enter), key('w'), key('x')]);
+    let typing = feed(model, [Input::Key(PREFIX), key('s'), key('w'), key('x')]);
     insta::assert_snapshot!("line", shown(&typing, 24, 80));
 }
 
@@ -231,24 +250,210 @@ fn a_wide_character_at_the_edge_stays_in_its_pane() {
     insta::assert_snapshot!(shown(&model, 6, 40));
 }
 
-/// A pick or a typed line wider than a `u16` counts draws, cut at the edge.
+/// A typed line wider than a `u16` counts draws, cut at the edge, the keys
+/// winning the room.
 #[test]
 fn an_overlong_foot_line_draws() {
     let long = "x".repeat(70_000);
     let name = format!("/{long}");
     let model = showing(5, 20, &["/"], vec![changed(&name, &["sh"], RUNNING)]);
-    let picking = feed(model, [Input::Key(PREFIX), key('o')]);
-    let foot = |model: &Model| shown(model, 5, 20).lines().nth(4).map(str::to_owned);
-    assert_eq!(foot(&picking).as_deref(), Some("\"open: [/]  /xxxxxxxx\""));
-    let typing = feed(
-        picking,
+    let typing = feed(model, [Input::Key(PREFIX), key('s'), Input::Paste(long)]);
+    let foot = shown(&typing, 5, 20);
+    assert!(
+        foot.lines()
+            .nth(4)
+            .is_some_and(|l| l.contains("Esc cancel")),
+        "{foot}"
+    );
+}
+
+fn buffer(model: &Model, rows: u16, cols: u16) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(cols, rows)).expect("a terminal");
+    terminal.draw(|frame| draw(model, frame)).expect("a draw");
+    terminal.backend().buffer().clone()
+}
+
+/// The text of row `y`.
+fn row(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+#[test]
+fn the_foot_bar_is_always_drawn() {
+    let model = || showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 100), 23);
+    assert!(foot(vec![]).contains("Ctrl+Space"));
+    let keys = foot(vec![Input::Key(PREFIX)]);
+    for word in ["a session", "s process", "p panel", "f fold", "c close"] {
+        assert!(keys.contains(word), "{keys}");
+    }
+    for word in ["t tab", "n pane", "r run", "e end", "q quit"] {
+        assert!(keys.contains(word), "{keys}");
+    }
+    let panel = foot(vec![Input::Key(PREFIX), key('p')]);
+    assert!(
+        panel.contains("Enter open") && panel.contains("Esc leave"),
+        "{panel}"
+    );
+    assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc cancel"));
+    assert!(foot(vec![Input::Key(PREFIX), key('e')]).contains("y end"));
+    let error = Input::Answer(Op::Close(p("/")), Reply::Failed("gone".into()));
+    let failed = foot(vec![error]);
+    assert!(
+        failed.contains("gone") && failed.contains("Ctrl+Space"),
+        "{failed}"
+    );
+}
+
+#[test]
+fn an_empty_tab_says_what_to_press() {
+    let model = showing(24, 100, &["/"], vec![session("/api")]);
+    let text = shown(&model, 24, 100);
+    assert!(
+        text.contains("a new session") && text.contains("s new process"),
+        "{text}"
+    );
+    let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    assert!(!shown(&model, 24, 100).contains("a new session"));
+}
+
+#[test]
+fn the_panel_shows_the_tree() {
+    let procs = || {
+        vec![
+            changed("/board", &["sh"], RUNNING),
+            session("/api"),
+            changed("/api/tests", &["sh"], RUNNING),
+        ]
+    };
+    let panel = |model: &Model| -> String {
+        let buffer = buffer(model, 24, 100);
+        (1..23)
+            .map(|y| row(&buffer, y).chars().take(24).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let model = showing(24, 100, &["/"], procs());
+    let text = panel(&model);
+    for word in ["/", "board", "\u{25c6} api", "tests"] {
+        assert!(text.contains(word), "{text}");
+    }
+    // `/api` is the row after `/`: folding it hides its process and keeps the fold.
+    let folded = feed(
+        model,
         [
-            code(KeyCode::Esc),
             Input::Key(PREFIX),
-            key('s'),
-            code(KeyCode::Enter),
-            Input::Paste(long),
+            key('p'),
+            code(KeyCode::Down),
+            key(' '),
+            code(KeyCode::Esc),
         ],
     );
-    assert_eq!(foot(&typing).as_deref(), Some("\"start in /: xxxxxxxx\""));
+    let text = panel(&folded);
+    assert!(
+        text.contains("\u{25c6} api") && !text.contains("tests"),
+        "{text}"
+    );
+    let model = feed(folded, [changed("/api/more", &["sh"], RUNNING)]);
+    assert!(!panel(&model).contains("more"));
+    let hidden = feed(model, [Input::Key(PREFIX), key('f')]);
+    assert!(!panel(&hidden).contains("api"));
+}
+
+/// A frontend drawing one process with an RGB cell.
+fn themed() -> Model {
+    let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    feed(model, [screen("/a", 22, 76, "\x1b[38;2;1;2;3mx")])
+}
+
+#[test]
+fn chrome_uses_ansi_colours() {
+    let inputs = [
+        vec![],
+        vec![Input::Key(PREFIX)],
+        vec![Input::Key(PREFIX), key('p')],
+        vec![Input::Key(PREFIX), key('s')],
+        vec![Input::Key(PREFIX), key('e')],
+    ];
+    for inputs in inputs {
+        let buffer = buffer(&feed(themed(), inputs), 24, 100);
+        let chrome = (0..24u16)
+            .flat_map(|y| (0..100u16).map(move |x| (x, y)))
+            .filter(|(x, y)| *x < 24 || *y == 0 || *y == 23);
+        for pos in chrome {
+            let cell = &buffer[pos];
+            for colour in [cell.fg, cell.bg] {
+                assert!(
+                    !matches!(colour, Color::Rgb(..) | Color::Indexed(16..)),
+                    "{pos:?}: {colour:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn process_cells_are_never_themed() {
+    let buffer = buffer(&themed(), 24, 100);
+    let cell = &buffer[(24, 1)];
+    assert_eq!(cell.symbol(), "x");
+    assert_eq!(cell.fg, Color::Rgb(1, 2, 3));
+    assert_eq!(buffer[(25, 1)].fg, Color::Reset);
+}
+
+#[test]
+fn a_narrow_terminal_draws() {
+    for (rows, cols) in [
+        (24, 24),
+        (24, 10),
+        (24, 1),
+        (1, 80),
+        (2, 30),
+        (0, 80),
+        (24, 0),
+        (0, 0),
+    ] {
+        for procs in [vec![], vec![changed("/a", &["sh"], RUNNING)]] {
+            let model = feed(showing(rows, cols, &["/"], procs), [Input::Key(PREFIX)]);
+            buffer(&model, rows, cols);
+        }
+    }
+}
+
+#[test]
+fn a_narrow_foot_bar_keeps_every_key() {
+    let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let model = feed(model, [Input::Key(PREFIX)]);
+    let foot = row(&buffer(&model, 24, 40), 23);
+    for key in ["a", "s", "p", "f", "c", "t", "n", "r", "e", "q"] {
+        assert!(foot.split_whitespace().any(|w| w == key), "{foot}");
+    }
+}
+
+#[test]
+fn a_long_line_shows_its_end_and_a_confirm_its_count() {
+    let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let typed = feed(
+        model,
+        [
+            Input::Key(PREFIX),
+            key('s'),
+            Input::Paste(format!("{}end", "x".repeat(60))),
+        ],
+    );
+    assert!(row(&buffer(&typed, 24, 40), 23).contains("xend"));
+    let model = showing(
+        24,
+        60,
+        &["/"],
+        vec![
+            changed("/a", &["sh"], RUNNING),
+            changed("/a/b", &["sh"], RUNNING),
+            changed("/a/c", &["sh"], RUNNING),
+        ],
+    );
+    let model = feed(model, [Input::Key(PREFIX), key('e')]);
+    assert!(row(&buffer(&model, 24, 60), 23).contains("end /a and 2 below it?"));
 }

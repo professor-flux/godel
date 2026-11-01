@@ -20,6 +20,7 @@ use tokio::net::UnixListener;
 use tokio::sync::{mpsc, oneshot};
 use wire::{Build, Bytes, Describe, Fault, Path};
 use wire_rpc_socket::{Answer, Handler, serve};
+use workspaces::Folder;
 
 /// The build the frontend runs.
 const BUILD: &str = "test-1";
@@ -107,6 +108,8 @@ impl Handler for Workspaces {
                     "path": "/a",
                     "command": {"argv": ["sh"], "env": []},
                     "status": "Running",
+                    "kind": "Plain",
+                    "folder": "/work",
                 }});
                 let (tx, answer) = stream(vec![a, json!("Live")]);
                 record.watches.push(tx);
@@ -269,7 +272,13 @@ fn frontend_to<W: Write + Send + 'static>(
     tokio::task::JoinHandle<Result<(), String>>,
     mpsc::Sender<Event>,
 ) {
-    let (model, effects) = start("main", false, TermSize { rows: 24, cols: 80 }).expect("starts");
+    let (model, effects) = start(
+        "main",
+        false,
+        TermSize { rows: 24, cols: 80 },
+        Folder::parse("/work").expect("a folder"),
+    )
+    .expect("starts");
     let (keys, events) = mpsc::channel(8);
     let daemons = Daemons {
         mux: stand.daemons.mux.clone(),
@@ -322,6 +331,8 @@ async fn a_typed_key_reaches_send() {
     };
     assert!(until(Duration::from_secs(5), sent).await, "no send of x");
     assert!(count(&stand.mux, "watch") >= 1);
+    let resize = first(ws, "resize").await.expect("a resize");
+    assert_eq!(resize["path"], "/a");
 }
 
 fn press(code: KeyCode, modifiers: KeyModifiers) -> Event {
@@ -506,7 +517,7 @@ async fn a_run_and_a_start_reach_workspaces() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut typed = vec![ctrl_space(), press(KeyCode::Char('s'), none), enter.clone()];
+    let mut typed = vec![ctrl_space(), press(KeyCode::Char('s'), none)];
     typed.extend("b sh -i".chars().map(|c| press(KeyCode::Char(c), none)));
     typed.push(enter);
     for key in typed {
@@ -515,11 +526,38 @@ async fn a_run_and_a_start_reach_workspaces() {
 
     let run = first(ws, "run").await.expect("a run");
     assert_eq!(run["path"], "/a");
-    assert_eq!(run["size"], json!({"rows": 22, "cols": 80}));
+    assert_eq!(run["size"], json!({"rows": 22, "cols": 56}));
     let start = first(ws, "start").await.expect("a start");
     assert_eq!(start["path"], "/b");
     assert_eq!(start["command"], json!({"argv": ["sh", "-i"], "env": []}));
     assert!(start.contains_key("size"), "{start:?}");
+    assert_eq!(start["kind"], "Plain");
+    assert!(!start.contains_key("folder"), "{start:?}");
+}
+
+#[tokio::test]
+async fn a_session_reaches_workspaces() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let none = KeyModifiers::NONE;
+    let typed = [
+        press(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        press(KeyCode::Char('a'), none),
+        press(KeyCode::Char('s'), none),
+        press(KeyCode::Enter, none),
+        press(KeyCode::Enter, none),
+    ];
+    for key in typed {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+    let start = first(ws, "start").await.expect("a start");
+    assert_eq!(start["path"], "/s");
+    assert_eq!(start["command"], json!({"argv": ["claude"], "env": []}));
+    assert_eq!(start["kind"], "Session");
+    assert_eq!(start["folder"], "/work");
+    assert!(until(Duration::from_secs(5), || count(&stand.mux, "open") >= 1).await);
 }
 
 /// What a held stream sent before it was dropped, or before one made again

@@ -3,16 +3,22 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use mux::View;
 use mux_frontend_tui::{
-    Effect, Held, Input, Mode, Model, Op, PREFIX, PaneState, Reply, TermSize, start, step,
+    Effect, Field, Held, Input, Mode, Model, Op, PREFIX, PaneState, Reply, TermSize, start, step,
 };
 use proptest::prelude::*;
 use wire::Path;
-use workspaces::{Code, Command, Event, MAX_COLS, MAX_ROWS, Output, Process, Size, Status};
+use workspaces::{
+    Code, Command, Event, Folder, Kind, MAX_COLS, MAX_ROWS, Output, Process, Size, Status,
+};
 
 const TERM: TermSize = TermSize { rows: 24, cols: 80 };
 
 fn sized(rows: u16, cols: u16) -> Size {
     Size::new(rows, cols).expect("a size in bounds")
+}
+
+fn opened() -> Folder {
+    Folder::parse("/work").expect("a folder")
 }
 
 fn p(text: &str) -> Path {
@@ -40,12 +46,44 @@ fn changed(path: &str, status: Status) -> Input {
         path: p(path),
         command: sh(),
         status,
+        kind: Kind::Plain,
+        folder: Folder::parse("/work").expect("a folder"),
     }))
+}
+
+fn session(path: &str) -> Input {
+    Input::Watched(Event::Changed(Process {
+        path: p(path),
+        command: Command::new("claude"),
+        status: RUNNING,
+        kind: Kind::Session,
+        folder: opened(),
+    }))
+}
+
+fn start_answered(path: &str, kind: Kind, reply: Reply) -> Input {
+    let op = Op::Start {
+        path: p(path),
+        command: Command::new("claude"),
+        kind,
+        folder: None,
+        size: None,
+    };
+    Input::Answer(op, reply)
+}
+
+fn closes(effects: &[Effect]) -> usize {
+    calls(effects)
+        .iter()
+        .filter(|op| matches!(op, Op::Close(_)))
+        .count()
 }
 
 /// A frontend of view `main` at `TERM`.
 fn begun() -> Model {
-    start("main", false, TERM).expect("a view starts").0
+    start("main", false, TERM, opened())
+        .expect("a view starts")
+        .0
 }
 
 /// Feeds `inputs` in order, gathering every effect.
@@ -123,12 +161,12 @@ const RUNNING: Status = Status::Running;
 
 #[test]
 fn a_view_named_as_a_part_is_refused() {
-    for part in ["hub", "workspaces", "mux", "bridge", "daemon"] {
-        assert!(start(part, false, TERM).is_err(), "{part}");
+    for part in ["hub", "workspaces", "mux", "bridge", "daemon", "board"] {
+        assert!(start(part, false, TERM, opened()).is_err(), "{part}");
     }
-    assert!(start("a/b", false, TERM).is_err());
-    assert!(start("", false, TERM).is_err());
-    let (_, effects) = start("main", false, TERM).unwrap();
+    assert!(start("a/b", false, TERM, opened()).is_err());
+    assert!(start("", false, TERM, opened()).is_err());
+    let (_, effects) = start("main", false, TERM, opened()).unwrap();
     assert_eq!(
         effects,
         vec![Effect::Call(Op::WatchView), Effect::Call(Op::WatchTree)]
@@ -137,7 +175,7 @@ fn a_view_named_as_a_part_is_refused() {
 
 #[test]
 fn inside_godel_is_refused() {
-    let why = start("main", true, TERM).err().unwrap();
+    let why = start("main", true, TERM, opened()).err().unwrap();
     assert!(why.contains("GODEL_PATH"), "{why}");
 }
 
@@ -201,7 +239,8 @@ fn focus_moves_when_its_process_leaves() {
 #[test]
 fn focus_follows_the_layout() {
     let (model, _) = showing(&[("/a", RUNNING), ("/b", RUNNING), ("/c", RUNNING)]);
-    let (model, _) = feed(model, [prefix(), key('n'), prefix(), key('n')]);
+    let inputs = [prefix(), key('f'), prefix(), key('n'), prefix(), key('n')];
+    let (model, _) = feed(model, inputs);
     assert_eq!(model.focus(), Some(&p("/c")));
     let (model, effects) = feed(model, [Input::Resized(TermSize { rows: 24, cols: 40 })]);
     assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
@@ -216,21 +255,22 @@ fn a_stale_focus_of_a_tab_not_shown_moves_when_it_is_shown() {
     let (model, _) = feed(
         begun(),
         [viewed(&["/x", "/y"])].into_iter().chain(tree(&[
+            ("/x", RUNNING),
             ("/x/a", RUNNING),
             ("/x/b", RUNNING),
-            ("/y/c", RUNNING),
+            ("/y", RUNNING),
         ])),
     );
-    let (model, _) = feed(model, [prefix(), key('n')]);
-    assert_eq!(model.focus(), Some(&p("/x/b")));
+    let (model, _) = feed(model, [prefix(), key('f'), prefix(), key('n')]);
+    assert_eq!(model.focus(), Some(&p("/x/a")));
     let (model, _) = feed(model, [prefix(), key('t')]);
     assert_eq!(model.shown(), Some(&p("/y")));
-    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/x/b")))]);
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/x/a")))]);
     let (model, _) = feed(model, [prefix(), key('t')]);
     assert_eq!(model.shown(), Some(&p("/x")));
-    assert_eq!(model.focus(), Some(&p("/x/a")));
+    assert_eq!(model.focus(), Some(&p("/x/b")));
     let (_, effects) = feed(model, [key('k')]);
-    assert_eq!(sends(&effects), vec![(p("/x/a"), b"k".to_vec())]);
+    assert_eq!(sends(&effects), vec![(p("/x/b"), b"k".to_vec())]);
 }
 
 fn other_input() -> impl Strategy<Value = Input> {
@@ -278,7 +318,9 @@ fn other_input() -> impl Strategy<Value = Input> {
             Process {
                 path,
                 command: sh(),
-                status
+                status,
+                kind: Kind::Plain,
+                folder: opened(),
             }
         ))),
         other.prop_map(|path| Input::Watched(Event::Ended(path))),
@@ -325,8 +367,10 @@ fn end_waits_for_confirmation() {
 fn any_key() -> impl Strategy<Value = Input> {
     prop_oneof![
         Just(prefix()),
-        prop::sample::select(vec!['o', 'c', 't', 'n', 's', 'r', 'e', 'q', 'y', 'x', ' '])
-            .prop_map(key),
+        prop::sample::select(vec![
+            'a', 'p', 'f', 'c', 't', 'n', 's', 'r', 'e', 'q', 'y', 'x', ' '
+        ])
+        .prop_map(key),
         prop::sample::select(vec![
             KeyCode::Enter,
             KeyCode::Esc,
@@ -354,7 +398,11 @@ proptest! {
                 prop_assert!(is_y && matches!(was, Mode::Confirm(_)), "an End from {:?}", was);
             }
             if matches!(model.mode(), Mode::Confirm(_)) {
-                prop_assert!(is_e && was == Mode::Prefix, "a confirm from {:?}", was);
+                prop_assert!(
+                    is_e && matches!(was, Mode::Prefix | Mode::InPanel | Mode::Confirm(_)),
+                    "a confirm from {:?}",
+                    was
+                );
             }
         }
     }
@@ -363,6 +411,7 @@ proptest! {
 #[test]
 fn the_frontend_in_use_sets_the_sizes() {
     let (model, _) = showing(&[("/a", RUNNING), ("/b", RUNNING), ("/c", RUNNING)]);
+    let (model, _) = feed(model, [prefix(), key('f')]);
     let a = area_of(&model, &p("/a"));
     let b = area_of(&model, &p("/b"));
     let (model, _) = feed(
@@ -396,8 +445,11 @@ fn start_gets_its_area() {
     let (model, _) = showing(&[("/a", RUNNING)]);
     let (model, effects) = feed(model, [prefix(), key('s')]);
     assert_eq!(calls(&effects), vec![]);
-    assert!(matches!(model.mode(), Mode::Pick(_, list, 0) if *list == vec![Path::root(), p("/a")]));
-    let mut inputs = vec![code(KeyCode::Enter)];
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Process(Path::root()), String::new())
+    );
+    let mut inputs = Vec::new();
     inputs.extend("shell bash -l".chars().map(key));
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
@@ -410,6 +462,7 @@ fn start_gets_its_area() {
         path,
         command,
         size,
+        ..
     } = &started[0]
     else {
         unreachable!()
@@ -428,7 +481,7 @@ fn start_gets_its_area() {
 #[test]
 fn a_line_with_no_command_starts_nothing() {
     let (model, _) = showing(&[("/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('s'), code(KeyCode::Enter)];
+    let mut inputs = vec![prefix(), key('s')];
     inputs.extend("shell".chars().map(key));
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
@@ -831,7 +884,7 @@ fn an_exit_seen_first_by_the_attach_keeps_the_pane() {
 #[test]
 fn a_refused_start_is_not_pending() {
     let (model, _) = showing(&[("/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('s'), code(KeyCode::Enter)];
+    let mut inputs = vec![prefix(), key('s')];
     inputs.extend("b sh".chars().map(key));
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
@@ -880,7 +933,12 @@ fn frontend_never_answers_a_query() {
 fn showing_on(term: TermSize, procs: &[(&str, Status)]) -> (Model, Vec<Effect>) {
     let mut inputs = vec![viewed(&["/"])];
     inputs.extend(tree(procs));
-    feed(start("main", false, term).expect("a view starts").0, inputs)
+    feed(
+        start("main", false, term, opened())
+            .expect("a view starts")
+            .0,
+        inputs,
+    )
 }
 
 /// The size each start, run and resize in `effects` asks; `None` is a start
@@ -911,7 +969,7 @@ fn an_area_past_the_bounds_asks_the_bound() {
     let (model, effects) = feed(model, [screen("/a", bound, b""), key('x')]);
     assert_eq!(sizes_asked(&effects), vec![]);
 
-    let mut inputs = vec![prefix(), key('s'), code(KeyCode::Enter)];
+    let mut inputs = vec![prefix(), key('s')];
     inputs.extend("b sh".chars().map(key));
     inputs.push(code(KeyCode::Enter));
     let (_, effects) = feed(model, inputs);
@@ -934,4 +992,264 @@ fn a_terminal_of_no_cells_asks_one_cell() {
     assert_eq!(sizes_asked(&effects), vec![Some(sized(1, 1))]);
     let (_, effects) = feed(model, [Input::Resized(TermSize { rows: 24, cols: 0 })]);
     assert_eq!(sizes_asked(&effects), vec![Some(sized(22, 1))]);
+}
+
+#[test]
+fn a_tab_draws_its_own() {
+    let procs = vec![
+        viewed(&["/", "/api"]),
+        changed("/board", RUNNING),
+        session("/api"),
+        changed("/api/tests", RUNNING),
+        session("/web"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), procs);
+    assert_eq!(drawn(&model), vec![p("/board")]);
+    let (model, _) = feed(model, [prefix(), key('f'), prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&p("/api")));
+    assert_eq!(drawn(&model), vec![p("/api"), p("/api/tests")]);
+}
+
+#[test]
+fn a_session_starts_with_the_opened_folder_and_opens_its_tab() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let mut inputs = vec![prefix(), key('a')];
+    inputs.extend("api".chars().map(key));
+    inputs.push(code(KeyCode::Enter));
+    let (model, effects) = feed(model, inputs);
+    assert_eq!(calls(&effects), vec![]);
+    let name = wire::Segment::new("api").expect("a name");
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::SessionFolder(name), "/work".into())
+    );
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(model.pending(), Some(&p("/api")));
+    assert!(calls(&effects).iter().any(|op| matches!(
+        op,
+        Op::Start { path, kind: Kind::Session, folder: Some(f), .. }
+            if *path == p("/api") && *f == opened()
+    )));
+    let value = Reply::Value(serde_json::Value::Null);
+    let (model, effects) = feed(model, [start_answered("/api", Kind::Session, value)]);
+    assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
+    let opened_view = serde_json::json!({ "tabs": ["/", "/api"] });
+    let answer = Input::Answer(Op::Open(p("/api")), Reply::Value(opened_view));
+    let (model, _) = feed(model, [answer, viewed(&["/", "/api"]), session("/api")]);
+    assert_eq!(model.shown(), Some(&p("/api")));
+}
+
+#[test]
+fn a_bad_session_name_starts_nothing() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let inputs = [prefix(), key('a'), key('/'), code(KeyCode::Enter)];
+    let (model, effects) = feed(model, inputs);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.mode(), &Mode::Work);
+    assert!(
+        model
+            .error()
+            .is_some_and(|e| e.contains("not a session name"))
+    );
+}
+
+#[test]
+fn a_refused_session_leaves_no_tab_and_no_pending() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let inputs = [
+        prefix(),
+        key('a'),
+        key('s'),
+        code(KeyCode::Enter),
+        code(KeyCode::Enter),
+    ];
+    let (model, _) = feed(model, inputs);
+    assert_eq!(model.pending(), Some(&p("/s")));
+    let refused = Reply::Refused("Exists".into());
+    let (model, effects) = feed(model, [start_answered("/s", Kind::Session, refused)]);
+    assert_eq!(model.pending(), None);
+    assert_eq!(calls(&effects), vec![]);
+    assert!(model.error().is_some_and(|e| e.contains("Exists")));
+}
+
+#[test]
+fn a_gone_paths_tab_is_closed() {
+    let inputs = [
+        viewed(&["/", "/api"]),
+        session("/api"),
+        Input::Watched(Event::Live),
+        prefix(),
+        key('t'),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    assert_eq!(model.shown(), Some(&p("/api")));
+    let (model, effects) = feed(model, [Input::Watched(Event::Ended(p("/api")))]);
+    assert_eq!(calls(&effects), vec![Op::Close(p("/api"))]);
+    assert_eq!(model.shown(), Some(&Path::root()));
+    assert_eq!(model.tabs(), vec![&Path::root()]);
+    // Once only, and another frontend's close first shows nothing.
+    let (model, effects) = feed(model, [Input::Resized(TERM)]);
+    assert_eq!(closes(&effects), 0);
+    let no_tab = Input::Answer(Op::Close(p("/api")), Reply::Refused("NoTab".into()));
+    let (model, _) = feed(model, [no_tab]);
+    assert_eq!(model.error(), None);
+}
+
+/// A path missing at `Live` may be a saved session the daemon has not read
+/// yet: its tab hides, stays in the view, and comes back with it.
+#[test]
+fn a_missing_paths_tab_stays_in_the_view() {
+    let inputs = [viewed(&["/", "/api"]), Input::Watched(Event::Live)];
+    let (model, effects) = feed(begun(), inputs);
+    assert_eq!(closes(&effects), 0);
+    assert_eq!(model.tabs(), vec![&Path::root()]);
+    let (model, effects) = feed(model, [session("/api")]);
+    assert_eq!(closes(&effects), 0);
+    assert_eq!(model.tabs().len(), 2);
+}
+
+/// A second frontend can see the view before the tree holds the new session.
+#[test]
+fn a_view_ahead_of_the_tree_closes_nothing() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let (_, effects) = feed(model, [viewed(&["/", "/s"])]);
+    assert_eq!(closes(&effects), 0);
+}
+
+/// `Unknown` may be a dead holder's cleanup, and the process comes back saved.
+#[test]
+fn unknown_closes_no_tab() {
+    let inputs = [
+        viewed(&["/", "/api"]),
+        session("/api"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    let unknown = Input::Answer(Op::Attach(p("/api")), Reply::Refused("Unknown".into()));
+    let (_, effects) = feed(model, [unknown]);
+    assert_eq!(closes(&effects), 0);
+}
+
+#[test]
+fn a_failed_close_is_not_made_again_at_once() {
+    let inputs = [
+        viewed(&["/", "/api"]),
+        session("/api"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/api")))]);
+    let failed = Input::Answer(Op::Close(p("/api")), Reply::Failed("no mux".into()));
+    let (_, effects) = feed(model, [failed]);
+    assert_eq!(closes(&effects), 0);
+}
+
+#[test]
+fn a_view_left_with_nothing_to_show_opens_the_root() {
+    let inputs = [viewed(&["/gone"]), Input::Watched(Event::Live)];
+    let (model, effects) = feed(begun(), inputs);
+    assert_eq!(model.shown(), None);
+    assert_eq!(calls(&effects), vec![Op::Open(Path::root())]);
+    let (model, effects) = feed(model, [Input::Resized(TERM)]);
+    assert_eq!(calls(&effects), vec![]);
+    let (model, _) = feed(model, [viewed(&["/gone", "/"])]);
+    assert_eq!(model.shown(), Some(&Path::root()));
+    let (_, effects) = feed(model, [viewed(&[])]);
+    assert_eq!(calls(&effects), vec![Op::Open(Path::root())]);
+}
+
+#[test]
+fn a_refused_start_at_a_held_path_moves_no_focus() {
+    let (model, _) = showing(&[("/a", RUNNING), ("/b", RUNNING)]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let mut inputs = vec![prefix(), key('s')];
+    inputs.extend("b sh".chars().map(key));
+    inputs.push(code(KeyCode::Enter));
+    let (model, _) = feed(model, inputs);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(model.pending(), Some(&p("/b")));
+}
+
+#[test]
+fn tabs_stay_until_the_tree_is_live() {
+    let (model, effects) = feed(begun(), [viewed(&["/", "/api"])]);
+    assert_eq!(closes(&effects), 0);
+    assert_eq!(model.tabs().len(), 2);
+    // From a watch's loss the tree is not trusted, so a tab it lacks stays.
+    let (model, _) = feed(model, [Input::Watched(Event::Live)]);
+    assert_eq!(model.tabs().len(), 1);
+    let (model, _) = feed(model, [Input::Lost(Held::Tree)]);
+    assert_eq!(model.tabs().len(), 2);
+}
+
+#[test]
+fn a_pending_session_keeps_its_tab() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let inputs = [
+        prefix(),
+        key('a'),
+        key('s'),
+        code(KeyCode::Enter),
+        code(KeyCode::Enter),
+    ];
+    let (model, _) = feed(model, inputs);
+    let (model, _) = feed(model, [viewed(&["/", "/s"])]);
+    assert_eq!(model.tabs().len(), 2);
+    let (model, _) = feed(model, [session("/s")]);
+    assert_eq!(model.pending(), None);
+    assert_eq!(model.tabs().len(), 2);
+}
+
+#[test]
+fn the_selection_stays_on_a_row() {
+    let (model, _) = showing(&[("/a", RUNNING), ("/b", RUNNING)]);
+    let (model, _) = feed(model, [prefix(), key('p'), code(KeyCode::Up)]);
+    assert_eq!(model.panel().selected, 2);
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/b")))]);
+    assert_eq!(model.panel().selected, 1);
+    assert_eq!(model.rows(), vec![Path::root(), p("/a")]);
+}
+
+#[test]
+fn the_panel_opens_ends_and_leaves() {
+    let inputs = vec![
+        viewed(&["/"]),
+        session("/api"),
+        changed("/api/tests", RUNNING),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    // Enter on a plain process stays.
+    let inputs = [
+        prefix(),
+        key('p'),
+        code(KeyCode::Down),
+        code(KeyCode::Down),
+        code(KeyCode::Enter),
+    ];
+    let (model, effects) = feed(model, inputs);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.mode(), &Mode::InPanel);
+    // `e` asks how much goes.
+    let (model, _) = feed(model, [code(KeyCode::Up), key('e')]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Confirm(vec![p("/api"), p("/api/tests")])
+    );
+    let (model, effects) = feed(model, [key('n'), prefix(), key('p'), code(KeyCode::Down)]);
+    assert_eq!(calls(&effects), vec![]);
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
+    assert_eq!(model.mode(), &Mode::Work);
+    let (model, _) = feed(model, [prefix(), key('p'), code(KeyCode::Esc)]);
+    assert_eq!(model.mode(), &Mode::Work);
+}
+
+#[test]
+fn fold_gives_the_panels_columns_back() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    assert_eq!(area_of(&model, &p("/a")).cols().get(), 56);
+    let (model, _) = feed(model, [prefix(), key('f')]);
+    assert_eq!(area_of(&model, &p("/a")).cols().get(), 80);
 }

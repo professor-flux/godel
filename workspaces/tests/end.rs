@@ -26,7 +26,10 @@ fn is_stopped(pid: u32) -> bool {
 async fn end_removes_the_subtree() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    for path in ["/e", "/e/a", "/e/a/b", "/f", "/ef"] {
+    for path in ["/e", "/f", "/ef"] {
+        ws.session(&p(path), sh("exec sleep 1000")).await;
+    }
+    for path in ["/e/a", "/e/b"] {
         ws.start(&user(), &p(path), sh("exec sleep 1000"), None)
             .await
             .unwrap();
@@ -41,7 +44,7 @@ async fn end_removes_the_subtree() {
             let ws = ws.clone();
             tokio::spawn(async move {
                 ws.end(&user(), &p("/e")).await.unwrap();
-                ws.attach(&user(), &p("/e/a/b")).await.err()
+                ws.attach(&user(), &p("/e/b")).await.err()
             })
         })
         .collect();
@@ -52,7 +55,7 @@ async fn end_removes_the_subtree() {
             "an end returned before the path was gone"
         );
     }
-    for path in ["/e", "/e/a", "/e/a/b"] {
+    for path in ["/e", "/e/a", "/e/b"] {
         assert_eq!(
             refused(ws.attach(&user(), &p(path)).await),
             Refused::Unknown,
@@ -70,6 +73,7 @@ async fn end_removes_the_subtree() {
     assert_eq!(refused(ws.end(&user(), &p("/e")).await), Refused::Unknown);
 
     // Starts racing an end: none started before the end returns survives it.
+    ws.session(&p("/g"), sh("exec sleep 1000")).await;
     ws.start(&user(), &p("/g/0"), sh("exec sleep 1000"), None)
         .await
         .unwrap();
@@ -96,7 +100,8 @@ async fn end_removes_the_subtree() {
                 Refused::Unknown,
                 "{path} outlived the end"
             ),
-            Err(Error::Refused(Refused::Ending)) => {}
+            // Once the session has gone, nothing is here to start in.
+            Err(Error::Refused(Refused::Ending | Refused::NotHere)) => {}
             Err(other) => panic!("{path}: {other:?}"),
         }
     }
@@ -187,7 +192,7 @@ async fn end_takes_a_frozen_holder() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/frozen");
-    let (holder, process) = start_held(&ws, &path).await;
+    let (holder, process) = session_held(&ws, &path).await;
     // A saved process below it, which a run would start again.
     let below = p("/frozen/saved");
     let mut watch = Watch::open(&ws, &user(), &below).await;

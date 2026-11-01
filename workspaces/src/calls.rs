@@ -19,8 +19,8 @@ use wire::{Bytes, Call, Describe, Fault, Kind, Path};
 
 use crate::ports::{Answer, Holders, Scope, Tree};
 use crate::{
-    Caller, Code, Command, Daemon, Error, Event, Failed, Output, Process, Refused, Size, Status,
-    Stream,
+    Caller, Code, Command, Daemon, Error, Event, Failed, Folder, Kind as ProcessKind, Output,
+    Process, Refused, Size, Status, Stream,
 };
 
 /// Every call the daemon serves, by its name in the contract.
@@ -33,6 +33,8 @@ pub fn describe() -> Describe {
         )
         .param::<Path>("path", path)
         .param::<Command>("command", "What to run.")
+        .param::<ProcessKind>("kind", "What it is in the tree.")
+        .optional::<Folder>("folder", "A session's folder, an absolute path, or the root if none.")
         .optional::<Size>("size", "The terminal's size.")
         .returns::<Process>(),
         Call::new(
@@ -77,6 +79,8 @@ pub fn describe() -> Describe {
 struct Start {
     path: Path,
     command: Command,
+    kind: ProcessKind,
+    folder: Option<Folder>,
     size: Option<Size>,
 }
 
@@ -119,7 +123,10 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
         match method {
             "start" => {
                 let p: Start = wire::decode(params)?;
-                value(self.start(caller, &p.path, p.command, p.size).await)
+                value(
+                    self.start(caller, &p.path, p.command, p.kind, p.folder, p.size)
+                        .await,
+                )
             }
             "run" => {
                 let p: Again = wire::decode(params)?;
@@ -255,12 +262,15 @@ pub(crate) struct WireProcess {
 }
 
 impl WireProcess {
-    /// The process it is, if its command is one.
-    pub(crate) fn process(self) -> Result<Process, Error> {
+    /// The process it is, if its command is one, of the kind and folder
+    /// the daemon has for it: a holder knows neither.
+    pub(crate) fn process(self, kind: ProcessKind, folder: Folder) -> Result<Process, Error> {
         Ok(Process {
             path: self.path,
             command: self.command.command()?,
             status: self.status.into(),
+            kind,
+            folder,
         })
     }
 }
@@ -437,6 +447,7 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, 
 fn name(why: Refused) -> &'static str {
     match why {
         Refused::OutOfReach => "OutOfReach",
+        Refused::NotHere => "NotHere",
         Refused::Exists => "Exists",
         Refused::Ending => "Ending",
         Refused::Unknown => "Unknown",
@@ -446,13 +457,14 @@ fn name(why: Refused) -> &'static str {
 }
 
 /// Every refusal, to find one by its name (`every_refusal_round_trips`).
-const REFUSALS: [Refused; 6] = [
+const REFUSALS: [Refused; 7] = [
     Refused::OutOfReach,
     Refused::Exists,
     Refused::Ending,
     Refused::Unknown,
     Refused::NotRunning,
     Refused::NotReading,
+    Refused::NotHere,
 ];
 
 /// An error as wire carries it: a refusal by its name, with its definition
@@ -485,6 +497,7 @@ mod tests {
         // compile here until it has one.
         let place = |why: Refused| match why {
             Refused::OutOfReach => 0,
+            Refused::NotHere => 6,
             Refused::Exists => 1,
             Refused::Ending => 2,
             Refused::Unknown => 3,
@@ -511,6 +524,8 @@ mod tests {
             path: Path::parse("/a").unwrap(),
             command: Command::new("sh").arg("-c").env("K", "V"),
             status: Status::Exited(Code::Exit(3)),
+            kind: ProcessKind::Session,
+            folder: Folder::parse("/work").unwrap(),
         };
         let held = WireProcess {
             path: process.path.clone(),
@@ -519,7 +534,8 @@ mod tests {
         };
         let value = serde_json::to_value(held).unwrap();
         let back: WireProcess = serde_json::from_value(value).unwrap();
-        assert_eq!(back.process().unwrap(), process);
+        let (kind, folder) = (process.kind, process.folder.clone());
+        assert_eq!(back.process(kind, folder).unwrap(), process);
         let none = WireCommand {
             argv: Vec::new(),
             env: Vec::new(),

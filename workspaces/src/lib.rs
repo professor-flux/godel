@@ -1,5 +1,5 @@
-//! Workspaces: godel's process topology. A tree of workspaces and the
-//! processes in them, kept running by holders that outlive the daemon.
+//! Workspaces: godel's process topology. A tree of sessions and processes,
+//! kept running by holders that outlive the daemon.
 //!
 //! The contract is in `workspaces/docs/design.md`.
 
@@ -117,6 +117,57 @@ impl Command {
     }
 }
 
+/// What a process is in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Kind {
+    /// Any process but an agent CLI's: it holds nothing.
+    Plain,
+    /// An agent CLI's process, which may hold processes.
+    Session,
+}
+
+/// Text that is not an absolute path.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("not an absolute path: {0:?}")]
+pub struct BadFolder(pub String);
+
+/// An absolute path where a process starts; it confines nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
+pub struct Folder(String);
+
+impl Folder {
+    /// The folder `text` names, or `BadFolder` if it is not absolute.
+    pub fn parse(text: impl Into<String>) -> Result<Folder, BadFolder> {
+        let text = text.into();
+        if std::path::Path::new(&text).is_absolute() {
+            Ok(Folder(text))
+        } else {
+            Err(BadFolder(text))
+        }
+    }
+
+    /// The path it is.
+    pub fn as_path(&self) -> &std::path::Path {
+        std::path::Path::new(&self.0)
+    }
+}
+
+impl TryFrom<String> for Folder {
+    type Error = BadFolder;
+
+    fn try_from(text: String) -> Result<Folder, Self::Error> {
+        Folder::parse(text)
+    }
+}
+
+impl From<Folder> for String {
+    fn from(folder: Folder) -> String {
+        folder.0
+    }
+}
+
 /// A process at its place in the tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Process {
@@ -126,6 +177,10 @@ pub struct Process {
     pub command: Command,
     /// Whether it runs.
     pub status: Status,
+    /// What it is in the tree.
+    pub kind: Kind,
+    /// Where it starts.
+    pub folder: Folder,
 }
 
 /// Whether a process runs.
@@ -273,17 +328,25 @@ pub enum Refused {
     /// The access rule does not let the caller touch the path.
     #[error("the path is outside the caller's reach")]
     OutOfReach,
+    /// The tree's levels do not allow the start.
+    #[error(
+        "a start the tree's levels do not allow: a session not directly under /; a plain process whose parent is neither / nor a session; a folder given to anything but a session; a plain process at a path with processes below it; a start below a session a start, run or cleanup is under way on"
+    )]
+    NotHere,
     /// The path is claimed, its process is running, or its holder cannot be
     /// read.
     #[error(
-        "a start or run at a path that is claimed, whose process is running, or whose holder is of another version"
+        "a start or run at a path that is claimed, whose process is running, or whose holder cannot be read"
     )]
     Exists,
     /// An end is removing the path.
     #[error("a start or run at or below a path an end is removing")]
     Ending,
-    /// No process at the path, or for an end, none at or below it.
-    #[error("no process at the path, or for end, none at or below it")]
+    /// No process at the path; for an attach, send or resize, one a start,
+    /// run or cleanup has claimed; for an end, none at or below it.
+    #[error(
+        "no process at the path; for attach, send or resize, one a start, run or cleanup has claimed; for end, none at or below it"
+    )]
     Unknown,
     /// The process is not running, or for an attach, is saved.
     #[error("a send or resize to a process that is not running, or an attach to a saved one")]
@@ -364,8 +427,8 @@ impl<T> Stream<T> {
 /// What the runtime gives the daemon: where it keeps its state.
 #[derive(Clone, Debug)]
 pub struct DaemonConfig {
-    /// The root workspace's folder.
-    pub root: PathBuf,
+    /// The folder of what runs directly under `/`.
+    pub root: Folder,
     /// Holders' sockets and lock files.
     pub runtime_dir: PathBuf,
 }

@@ -8,37 +8,40 @@ use mux::{Area, Layout, View};
 use wire::{Fault, Path, Segment};
 use workspaces::calls::fault;
 use workspaces::{
-    Command, Error, Event, MAX_COLS, MAX_ROWS, Output, Process, Refused, Size, Status,
+    Command, Error, Event, Folder, Kind, MAX_COLS, MAX_ROWS, Output, Process, Refused, Size, Status,
 };
 
 use super::encode::{Modes, encode_key, encode_paste};
 use super::model::{
-    Effect, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Picking, Reply, Retry, TermSize,
+    Effect, Field, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply, Retry, TermSize,
     Wait,
 };
 
-/// The parts' names and the daemon's word, which no view takes.
-const PARTS: [&str; 5] = ["hub", "workspaces", "mux", "bridge", "daemon"];
+/// The parts' names, the daemon's word and the board's, which no view takes.
+const PARTS: [&str; 6] = ["hub", "workspaces", "mux", "bridge", "daemon", "board"];
 /// The first wait before a lost stream is made again, in milliseconds.
 const FIRST_WAIT: u64 = 100;
 /// The longest wait.
 const LAST_WAIT: u64 = 5000;
+/// What a new session runs, by name.
+const SESSION_COMMAND: &str = "claude";
 
 /// The frontend of view `name` on a terminal of `size`, or why it cannot start.
 pub fn start(
     name: &str,
     godel_path_set: bool,
     size: TermSize,
+    opened: Folder,
 ) -> Result<(Model, Vec<Effect>), String> {
     if godel_path_set {
         return Err("godel runs its views outside godel, and GODEL_PATH is set".into());
     }
     if PARTS.contains(&name) {
-        return Err(format!("{name} is a part of godel, not a view"));
+        return Err(format!("{name} is godel's own word, not a view"));
     }
     let name = Segment::new(name).map_err(|_| format!("{name:?} is not a view name"))?;
     let effects = vec![Effect::Call(Op::WatchView), Effect::Call(Op::WatchTree)];
-    Ok((Model::new(name, size), effects))
+    Ok((Model::new(name, size, opened), effects))
 }
 
 /// The model after `input`, and what the edges are to do.
@@ -67,15 +70,12 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             lays_out = false;
             on_output(&mut model, &path, output);
         }
-        Input::Watched(event) => on_watched(&mut model, event),
+        Input::Watched(event) => on_watched(&mut model, event, &mut fx),
         Input::Viewed(view) => {
             model.retries.remove(&Held::View);
             reached(&mut model, "the mux");
-            if !model.viewed {
-                model.viewed = true;
-                if view.tabs().is_empty() {
-                    fx.push(Effect::Call(Op::Open(Path::root())));
-                }
+            if view.tabs().is_empty() {
+                fx.push(Effect::Call(Op::Open(Path::root())));
             }
             adopt(&mut model, view);
         }
@@ -146,37 +146,19 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         Mode::Work => send(model, |m| encode_key(&key, m), fx),
         Mode::Prefix if is_prefix(&key) => send(model, |m| encode_key(&key, m), fx),
         Mode::Prefix => action(model, &key, fx),
-        Mode::Pick(what, list, at) => match key.code {
-            KeyCode::Down | KeyCode::Up => {
-                let n = list.len().max(1);
-                let at = if key.code == KeyCode::Down {
-                    at + 1
-                } else {
-                    at + n - 1
-                } % n;
-                model.mode = Mode::Pick(what, list, at);
-            }
-            KeyCode::Enter => match (what, list.get(at)) {
-                (Picking::Open, Some(path)) => fx.push(Effect::Call(Op::Open(path.clone()))),
-                (Picking::Start, Some(path)) => {
-                    model.mode = Mode::Line(path.clone(), String::new())
-                }
-                (_, None) => {}
-            },
-            _ => {}
-        },
-        Mode::Line(workspace, mut text) => match key.code {
-            KeyCode::Enter => start_line(model, &workspace, &text, fx),
+        Mode::InPanel => in_panel(model, &key, fx),
+        Mode::Line(field, mut text) => match key.code {
+            KeyCode::Enter => line_done(model, field, &text, fx),
             KeyCode::Esc => {}
             KeyCode::Backspace => {
                 text.pop();
-                model.mode = Mode::Line(workspace, text);
+                model.mode = Mode::Line(field, text);
             }
             KeyCode::Char(c) if !key.modifiers.intersects(!KeyModifiers::SHIFT) => {
                 text.push(c);
-                model.mode = Mode::Line(workspace, text);
+                model.mode = Mode::Line(field, text);
             }
-            _ => model.mode = Mode::Line(workspace, text),
+            _ => model.mode = Mode::Line(field, text),
         },
         Mode::Confirm(list) => {
             if key.code == KeyCode::Char('y')
@@ -189,6 +171,48 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
     }
 }
 
+/// A key in the panel. Every key but those that leave it stays in it.
+fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    model.mode = Mode::InPanel;
+    let rows = model.rows();
+    let n = rows.len().max(1);
+    match (key.code, rows.into_iter().nth(model.panel.selected)) {
+        (KeyCode::Up, _) => model.panel.selected = (model.panel.selected + n - 1) % n,
+        (KeyCode::Down, _) => model.panel.selected = (model.panel.selected + 1) % n,
+        (KeyCode::Esc, _) => model.mode = Mode::Work,
+        (KeyCode::Char(' '), Some(row)) => toggle_fold(model, row),
+        (KeyCode::Enter, Some(row)) => {
+            let session = model
+                .tree
+                .get(&row)
+                .is_some_and(|p| p.kind == Kind::Session);
+            if row.is_root() || session {
+                model.mode = Mode::Work;
+                fx.push(Effect::Call(Op::Open(row)));
+            }
+        }
+        (KeyCode::Char('e'), Some(row)) if !row.is_root() => confirm_end(model, &row),
+        _ => {}
+    }
+}
+
+fn toggle_fold(model: &mut Model, row: Path) {
+    if !model.panel.folded.remove(&row) {
+        model.panel.folded.insert(row);
+    }
+}
+
+/// Asks to end `path` and every process below it.
+fn confirm_end(model: &mut Model, path: &Path) {
+    let list = model
+        .tree
+        .keys()
+        .filter(|p| p.is_at_or_below(path))
+        .cloned()
+        .collect();
+    model.mode = Mode::Confirm(list);
+}
+
 /// An action: the key after the prefix. Any key it does not bind cancels.
 fn action(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
     let KeyCode::Char(c) = key.code else { return };
@@ -198,16 +222,18 @@ fn action(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
-        ('o', _, _) => {
-            let mut list = vec![Path::root()];
-            list.extend(model.tree.keys().cloned());
-            model.mode = Mode::Pick(Picking::Open, list, 0);
+        ('a', _, _) => model.mode = Mode::Line(Field::SessionName, String::new()),
+        ('p', _, _) => {
+            model.panel.shown = true;
+            model.panel.selected = shown_row(model);
+            model.mode = Mode::InPanel;
         }
+        ('f', _, _) => model.panel.shown = !model.panel.shown,
         ('c', Some(tab), _) => fx.push(Effect::Call(Op::Close(tab))),
         ('t', Some(tab), _) => {
-            let tabs = model.view.tabs();
-            let at = tabs.iter().position(|t| *t == tab).map_or(0, |i| i + 1);
-            model.shown = tabs.get(at % tabs.len().max(1)).cloned();
+            let tabs = model.tabs();
+            let at = tabs.iter().position(|t| **t == tab).map_or(0, |i| i + 1);
+            model.shown = tabs.get(at % tabs.len().max(1)).map(|t| (*t).clone());
         }
         ('n', Some(tab), Some(focus)) => {
             let drawn = drawn(model);
@@ -216,17 +242,7 @@ fn action(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
                 model.focus.insert(tab, next.clone());
             }
         }
-        ('s', Some(tab), _) => {
-            let mut list = vec![tab.clone()];
-            list.extend(
-                model
-                    .tree
-                    .keys()
-                    .filter(|p| p.is_at_or_below(&tab) && **p != tab)
-                    .cloned(),
-            );
-            model.mode = Mode::Pick(Picking::Start, list, 0);
-        }
+        ('s', Some(tab), _) => model.mode = Mode::Line(Field::Process(tab), String::new()),
         ('r', _, Some(focus)) => {
             let stopped = model
                 .screens
@@ -237,18 +253,19 @@ fn action(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Call(Op::Run { path: focus, size }));
             }
         }
-        ('e', _, Some(focus)) => {
-            let list = model
-                .tree
-                .keys()
-                .filter(|p| p.is_at_or_below(&focus))
-                .cloned()
-                .collect();
-            model.mode = Mode::Confirm(list);
-        }
+        ('e', _, Some(focus)) => confirm_end(model, &focus),
         ('q', _, _) => fx.push(Effect::Exit(None)),
         _ => {}
     }
+}
+
+/// The panel's row of the tab shown, or the first.
+fn shown_row(model: &Model) -> usize {
+    model
+        .rows()
+        .iter()
+        .position(|p| Some(p) == model.shown.as_ref())
+        .unwrap_or(0)
 }
 
 /// The processes drawn in the tab shown, in tree order.
@@ -268,6 +285,34 @@ fn area_of(layout: &Layout, path: &Path) -> Option<Area> {
         .iter()
         .find(|(p, _)| p == path)
         .map(|(_, a)| *a)
+}
+
+/// The line typed is done.
+fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) {
+    match field {
+        Field::Process(tab) => start_line(model, &tab, text, fx),
+        Field::SessionName => match Segment::new(text) {
+            Ok(name) => {
+                let folder = model.opened.as_path().display().to_string();
+                model.mode = Mode::Line(Field::SessionFolder(name), folder);
+            }
+            Err(_) => model.error = Some(format!("{text:?} is not a session name")),
+        },
+        Field::SessionFolder(name) => match Folder::parse(text) {
+            Ok(folder) => {
+                let path = Path::root().child(name);
+                model.pending = Some(path.clone());
+                fx.push(Effect::Call(Op::Start {
+                    path,
+                    command: Command::new(SESSION_COMMAND),
+                    kind: Kind::Session,
+                    folder: Some(folder),
+                    size: size_of(&model.area()),
+                }));
+            }
+            Err(_) => model.error = Some(format!("{text:?} is not an absolute folder")),
+        },
+    }
 }
 
 /// A start from the typed line: its first word names the process, the rest
@@ -303,6 +348,8 @@ fn start_line(model: &mut Model, workspace: &Path, text: &str, fx: &mut Vec<Effe
     fx.push(Effect::Call(Op::Start {
         path,
         command,
+        kind: Kind::Plain,
+        folder: None,
         size,
     }));
 }
@@ -346,7 +393,18 @@ fn runs_again(old: Option<&Process>, new: &Process) -> bool {
         && old.is_some_and(|o| matches!(o.status, Status::Exited(_) | Status::Saved))
 }
 
-fn on_watched(model: &mut Model, event: Event) {
+/// What was pending, if the tree now shows it.
+fn arrive(model: &mut Model) {
+    if model
+        .pending
+        .as_ref()
+        .is_some_and(|p| model.tree.contains_key(p))
+    {
+        model.arrived = model.pending.take();
+    }
+}
+
+fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
     match event {
         Event::Changed(process) => {
             if let Some(incoming) = &mut model.incoming {
@@ -356,6 +414,7 @@ fn on_watched(model: &mut Model, event: Event) {
                     model.restarted.insert(process.path.clone());
                 }
                 model.tree.insert(process.path.clone(), process);
+                arrive(model);
             }
         }
         Event::Ended(path) => {
@@ -364,6 +423,12 @@ fn on_watched(model: &mut Model, event: Event) {
                 .as_mut()
                 .unwrap_or(&mut model.tree)
                 .remove(&path);
+            model.panel.folded.remove(&path);
+            // Only an end closes a tab: a path merely missing from the tree
+            // may be saved and not read yet, or a holder not read.
+            if model.incoming.is_none() && model.view.tabs().contains(&path) {
+                fx.push(Effect::Call(Op::Close(path)));
+            }
         }
         Event::Live => {
             if let Some(tree) = model.incoming.take() {
@@ -373,6 +438,7 @@ fn on_watched(model: &mut Model, event: Event) {
                     }
                 }
                 model.tree = tree;
+                arrive(model);
             }
             model.retries.remove(&Held::Tree);
             reached(model, "workspaces");
@@ -403,6 +469,15 @@ fn adopt(model: &mut Model, view: View) {
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
     match reply {
         Reply::Value(value) => {
+            // A session's tab opens once it has started.
+            if let Op::Start {
+                path,
+                kind: Kind::Session,
+                ..
+            } = &op
+            {
+                fx.push(Effect::Call(Op::Open(path.clone())));
+            }
             // The view comes only from its watch, whose views are in order;
             // an answer may be older than the one watched last.
             if let Op::Open(tab) = op {
@@ -439,6 +514,8 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
                     pane.state = PaneState::Saved;
                 }
             }
+            // Another frontend closed the gone path's tab first.
+            (_, Op::Close(_)) if name == mux::Refused::NoTab.name() => {}
             _ => model.error = Some(format!("{} was refused: {name}", label(&op))),
         },
         Reply::Failed(why) => match op {
@@ -519,6 +596,10 @@ fn lose(model: &mut Model, held: Held, why: Option<&str>, fx: &mut Vec<Effect>) 
             _ => return,
         }
     }
+    if held == Held::Tree {
+        // What the tree held may have changed unseen: trust it again at `Live`.
+        model.incoming.get_or_insert_default();
+    }
     if let Some(part) = part_watched(&held) {
         let unreached = unreached(part);
         model.error = Some(match why {
@@ -580,11 +661,34 @@ fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
     }
 }
 
+/// Moves off a tab that is hidden, opens `/` when no tab is left to show, and
+/// keeps the panel's selection on a row.
+fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
+    let tabs: Vec<Path> = model.tabs().into_iter().cloned().collect();
+    let view = model.view.tabs();
+    if !model.shown.as_ref().is_some_and(|s| tabs.contains(s)) {
+        let at = model
+            .shown
+            .as_ref()
+            .and_then(|s| view.iter().position(|t| t == s))
+            .unwrap_or(0);
+        let next = view.iter().skip(at).find(|t| tabs.contains(t));
+        model.shown = next.or(tabs.first()).cloned();
+    }
+    if tabs.is_empty() && !view.is_empty() && model.showing.is_none() {
+        model.showing = Some(Path::root());
+        fx.push(Effect::Call(Op::Open(Path::root())));
+    }
+    let last = model.rows().len().saturating_sub(1);
+    model.panel.selected = model.panel.selected.min(last);
+}
+
 /// Lays out the tab shown again: attaches what is newly drawn, detaches what
 /// no longer is, and keeps focus on a drawn process. When this frontend is in
 /// use or its layout changed, resizes each running process drawn whose size
 /// differs from its area, unless that size is already asked.
 fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
+    follow_tree(model, fx);
     let layout: Vec<(Path, Area)> = model.layout().map(|l| l.drawn).unwrap_or_default();
     let resizes = in_use || layout != model.laid;
     model.laid.clone_from(&layout);
@@ -662,16 +766,14 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
 
     let mut drawn: Vec<Path> = layout.into_iter().map(|(p, _)| p).collect();
     drawn.sort();
+    let arrived = model.arrived.take();
     let Some(tab) = model.shown.clone() else {
         return;
     };
-    if let Some(pending) = model.pending.clone()
-        && model.tree.contains_key(&pending)
+    if let Some(arrived) = arrived
+        && drawn.contains(&arrived)
     {
-        model.pending = None;
-        if drawn.contains(&pending) {
-            model.focus.insert(tab.clone(), pending);
-        }
+        model.focus.insert(tab.clone(), arrived);
     }
     match model.focus.get(&tab) {
         Some(focus) if drawn.contains(focus) => {}

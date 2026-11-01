@@ -150,9 +150,7 @@ async fn processes_below_outlive_an_exit() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let (parent, child) = (p("/pa"), p("/pa/c"));
-    ws.start(&user(), &parent, sh("read x; exit 0"), None)
-        .await
-        .unwrap();
+    ws.session(&parent, sh("read x; exit 0")).await;
     ws.start(
         &parent,
         &child,

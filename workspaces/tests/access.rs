@@ -1,4 +1,4 @@
-//! Access follows the tree; no folder outside the root.
+//! Access follows the tree.
 
 mod support;
 
@@ -16,7 +16,10 @@ fn refused(result: Result<impl std::fmt::Debug, Error>) -> Refused {
 async fn access() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    for path in ["/a", "/a/b", "/a/bc", "/x"] {
+    for path in ["/a", "/x"] {
+        ws.session(&p(path), Command::new("cat")).await;
+    }
+    for path in ["/a/b", "/a/bc"] {
         ws.start(&user(), &p(path), Command::new("cat"), None)
             .await
             .unwrap();
@@ -94,7 +97,7 @@ async fn access() {
         Refused::Exists
     );
     assert!(
-        !fx.config.root.join("q").exists(),
+        !fx.config.root.as_path().join("q").exists(),
         "a refused start made a folder"
     );
     assert_eq!(

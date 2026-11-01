@@ -14,7 +14,7 @@ fn describe_names_the_four_calls() {
     for call in d.calls() {
         let params: Vec<_> = call.params.iter().map(|p| p.name.as_str()).collect();
         let want: &[&str] = match call.name.as_str() {
-            "open" | "close" => &["name", "workspace"],
+            "open" | "close" => &["name", "tab"],
             _ => &["name"],
         };
         assert_eq!(params, want, "{}", call.name);

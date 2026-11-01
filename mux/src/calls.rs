@@ -19,14 +19,14 @@ pub fn describe() -> Describe {
         .streams::<View>(),
         Call::new(
             "open",
-            "Adds a tab of the workspace at the end of the view, or leaves the view as it is when the tab is in it.",
+            "Adds a tab of the path at the end of the view, or leaves the view as it is when the tab is in it.",
         )
         .param::<String>("name", "the view's name, a segment")
-        .param::<Path>("workspace", "the workspace to open as a tab")
+        .param::<Path>("tab", "the path to open as a tab")
         .returns::<View>(),
-        Call::new("close", "Removes the workspace's tab.")
+        Call::new("close", "Removes the path's tab.")
             .param::<String>("name", "the view's name, a segment")
-            .param::<Path>("workspace", "the workspace whose tab to remove")
+            .param::<Path>("tab", "the path whose tab to remove")
             .returns::<View>(),
     ];
     match Describe::new(calls) {

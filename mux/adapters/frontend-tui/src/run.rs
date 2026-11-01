@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 use wire::{Build, Bytes, Fault, Path};
 use wire_rpc_socket::{Client, Error, socket_path};
-use workspaces::Size;
+use workspaces::{Folder, Size};
 
 use crate::logic::draw::draw;
 use crate::logic::model::{Effect, Held, Input, Model, Op, Reply, TermSize};
@@ -38,7 +38,18 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
     let size = terminal::size().map(|(cols, rows)| TermSize { rows, cols });
     // A refusal is said before the size is needed.
     let fallback = TermSize { rows: 24, cols: 80 };
-    let (model, effects) = start(&name, godel_path_set, *size.as_ref().unwrap_or(&fallback))?;
+    let opened = std::env::current_dir()
+        .map_err(|e| format!("cannot read this folder: {e}"))
+        .and_then(|dir| {
+            let text = dir.to_str().ok_or("this folder's name is not text")?;
+            Folder::parse(text).map_err(|e| e.to_string())
+        })?;
+    let (model, effects) = start(
+        &name,
+        godel_path_set,
+        *size.as_ref().unwrap_or(&fallback),
+        opened,
+    )?;
     size.map_err(|e| format!("cannot read the terminal's size: {e}"))?;
     let daemons = Daemons {
         mux: socket_path("mux").map_err(|e| e.to_string())?,
@@ -207,11 +218,11 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             Some(Held::View),
         ),
         Op::Open(tab) => {
-            let value = json!({"name": name, "workspace": tab.to_string()});
+            let value = json!({"name": name, "tab": tab.to_string()});
             (Daemon::Mux, "open", value, None)
         }
         Op::Close(tab) => {
-            let value = json!({"name": name, "workspace": tab.to_string()});
+            let value = json!({"name": name, "tab": tab.to_string()});
             (Daemon::Mux, "close", value, None)
         }
         Op::WatchTree => {
@@ -221,9 +232,14 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
         Op::Start {
             path,
             command,
+            kind,
+            folder,
             size,
         } => {
-            let value = json!({"path": path.to_string(), "command": command});
+            let mut value = json!({"path": path.to_string(), "command": command, "kind": kind});
+            if let Some(folder) = folder {
+                value["folder"] = json!(folder);
+            }
             (Daemon::Workspaces, "start", sized(value, *size), None)
         }
         Op::Run { path, size } => {

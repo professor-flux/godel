@@ -5,23 +5,65 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, StatefulWidget, Tabs, Widget};
+use tui_tree_widget::{Tree, TreeItem, TreeState};
 use wire::Path;
-use workspaces::Code;
+use workspaces::{Code, Kind};
 
-use super::model::{Mode, Model, Pane, PaneState, Picking};
+use super::model::{Field, Mode, Model, Pane, PaneState};
 
-/// The actions and their keys, as `step` binds them.
-const MENU: &str = "o open  c close  t next tab  n next pane  s start  r run  e end  q quit";
+/// A key and what it does.
+type Keys = &'static [(&'static str, &'static str)];
 
-/// Draws the model: the tab line, each drawn process's screen in its area, the
-/// foot line, and the cursor of the process in focus.
+/// The keys of each mode, as `step` binds them.
+const WORK_KEYS: Keys = &[("Ctrl+Space", "actions")];
+const PREFIX_KEYS: Keys = &[
+    ("a", "session"),
+    ("s", "process"),
+    ("p", "panel"),
+    ("f", "fold"),
+    ("c", "close"),
+    ("t", "tab"),
+    ("n", "pane"),
+    ("r", "run"),
+    ("e", "end"),
+    ("q", "quit"),
+];
+const PANEL_KEYS: Keys = &[
+    ("\u{2191}\u{2193}", "move"),
+    ("Enter", "open"),
+    ("Space", "fold"),
+    ("e", "end"),
+    ("Esc", "leave"),
+];
+const LINE_KEYS: Keys = &[("Enter", "ok"), ("Esc", "cancel")];
+const CONFIRM_KEYS: Keys = &[("y", "end"), ("other", "cancels")];
+/// What a tab that draws nothing says.
+const EMPTY: &str = "Ctrl+Space, then: a new session, s new process";
+/// A session's mark in the panel.
+const SESSION: &str = "\u{25c6} ";
+/// The colour of godel's own lines and keys: one of the terminal's own.
+const QUIET: Color = Color::DarkGray;
+const ACCENT: Color = Color::Cyan;
+
+/// Draws the model: the panel, the tab line, each drawn process's screen in
+/// its area, the foot bar, and the cursor of the process in focus.
 pub fn draw(model: &Model, frame: &mut Frame) {
     let screen = frame.area();
+    if screen.is_empty() {
+        return;
+    }
     let mut cursor = None;
     let buf = frame.buffer_mut();
     tab_line(model, buf, screen);
+    panel(model, buf);
     let layout = model.layout();
+    if layout.as_ref().is_none_or(|l| l.drawn.is_empty()) {
+        let area = model.area();
+        let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
+        put(buf, bounds, 1, 0, EMPTY, Style::new().fg(ACCENT));
+    }
     for (path, area) in layout.iter().flat_map(|l| &l.drawn) {
         let Some(pane) = model.pane(path) else {
             continue;
@@ -68,37 +110,111 @@ fn put(buf: &mut Buffer, bounds: Rect, x: u16, y: u16, text: &str, style: Style)
     buf.set_stringn(bounds.x + x, bounds.y + y, text, room, style);
 }
 
-/// The tabs, the one shown in brackets and reversed.
+/// The tabs, the one shown reversed.
 fn tab_line(model: &Model, buf: &mut Buffer, screen: Rect) {
-    let mut x = 0;
-    for tab in model.view().tabs() {
-        let shown = model.shown() == Some(tab);
-        let text = if shown {
-            format!("[{tab}] ")
-        } else {
-            format!(" {tab}  ")
-        };
-        let style = if shown {
-            Style::new().add_modifier(Modifier::REVERSED)
-        } else {
-            Style::new()
-        };
-        put(buf, screen, x, 0, &text, style);
-        x = x.saturating_add(width(&text));
+    if screen.height == 0 {
+        return;
     }
+    let tabs = model.tabs();
+    let shown = tabs.iter().position(|t| Some(*t) == model.shown());
+    Tabs::new(tabs.iter().map(ToString::to_string))
+        .select(shown)
+        .divider(" ")
+        .style(Style::new().fg(QUIET))
+        .highlight_style(Style::new().fg(ACCENT).add_modifier(Modifier::REVERSED))
+        .render(Rect::new(0, 0, screen.width, 1), buf);
+}
+
+/// The ids of `path` and the rows above it, as the tree widget names a row.
+fn row_id(path: &Path) -> Vec<String> {
+    let mut id = vec![path.to_string()];
+    let mut at = path.clone();
+    while !at.is_root() {
+        at = at.parent();
+        id.insert(0, at.to_string());
+    }
+    id
+}
+
+/// The panel's item of `path`, with what the tree holds under it.
+fn item(model: &Model, path: &Path) -> TreeItem<'static, String> {
+    let name = path.segments().last().map_or("/", |s| s.as_str());
+    let session = model
+        .tree()
+        .get(path)
+        .is_some_and(|p| p.kind == Kind::Session);
+    let text = if session {
+        format!("{SESSION}{name}")
+    } else {
+        name.to_string()
+    };
+    let children = model
+        .children(path)
+        .into_iter()
+        .map(|child| item(model, child))
+        .collect();
+    // Paths are unique, so the ids of a row's children are.
+    TreeItem::new(path.to_string(), text.clone(), children)
+        .unwrap_or_else(|_| TreeItem::new_leaf(path.to_string(), text))
+}
+
+/// The panel: the tree, with the row selected, or else the tab shown, marked.
+fn panel(model: &Model, buf: &mut Buffer) {
+    let width = model.panel_width();
+    if width == 0 {
+        return;
+    }
+    let area = model.area();
+    let rect = Rect::new(0, area.row, width, area.rows.get());
+    let rows = model.rows();
+    let marked = if *model.mode() == Mode::InPanel {
+        rows.get(model.panel().selected)
+    } else {
+        model.shown()
+    };
+    let mut state = TreeState::default();
+    for row in &rows {
+        if !model.panel().folded.contains(row) {
+            state.open(row_id(row));
+        }
+    }
+    if let Some(row) = marked {
+        state.select(row_id(row));
+    }
+    let items = [item(model, &Path::root())];
+    if let Ok(tree) = Tree::new(&items) {
+        let tree = tree
+            .block(
+                Block::new()
+                    .borders(Borders::RIGHT)
+                    .border_style(Style::new().fg(QUIET)),
+            )
+            .node_closed_symbol("+ ")
+            .node_open_symbol("- ")
+            .node_no_children_symbol("  ")
+            .highlight_style(Style::new().fg(ACCENT).add_modifier(Modifier::REVERSED));
+        StatefulWidget::render(tree, rect, buf, &mut state);
+    }
+}
+
+/// The row of a pane its screen starts on: a marked pane keeps its first row
+/// for the mark, so the mark covers none of the process's cells.
+fn screen_top(pane: &Pane) -> u16 {
+    u16::from(pane.state != PaneState::Live)
 }
 
 /// A process's screen, cell by cell, in its area: cut where the screen is
 /// larger, blank where it is smaller.
 fn pane_cells(pane: &Pane, area: &Area, buf: &mut Buffer) {
     let screen = pane.parser.screen();
+    let top = screen_top(pane);
     for row in 0..area.rows.get() {
         for col in 0..area.cols.get() {
             let pos = Position::new(area.col + col, area.row + row);
             let Some(out) = buf.cell_mut(pos) else {
                 continue;
             };
-            match screen.cell(row, col) {
+            match row.checked_sub(top).and_then(|r| screen.cell(r, col)) {
                 Some(cell) if cell.is_wide_continuation() => {
                     out.set_symbol("");
                 }
@@ -145,7 +261,7 @@ fn color(color: vt100::Color) -> Color {
     }
 }
 
-/// A saved pane's command, and the pane's mark in its top-right cell run.
+/// A saved pane's command, and the pane's mark at the right of its first row.
 fn mark(model: &Model, path: &Path, pane: &Pane, area: &Area, buf: &mut Buffer) {
     let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
     let text = match pane.state {
@@ -181,62 +297,73 @@ fn pane_cursor(pane: &Pane, area: &Area) -> Option<(u16, u16)> {
         return None;
     }
     let (row, col) = screen.cursor_position();
+    let row = row + screen_top(pane);
     (row < area.rows.get() && col < area.cols.get()).then(|| (area.col + col, area.row + row))
 }
 
-/// The foot line: what the mode asks, or the last error. Returns where the
-/// cursor goes when the user is typing a line.
+/// The foot bar: what the mode asks or the last error at the left, the keys
+/// the mode accepts at the right, which win when there is not room for both.
+/// Returns where the cursor goes when the user is typing a line.
 fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)> {
     let y = screen.height.checked_sub(1)?;
-    let plain = Style::new();
-    let reversed = Style::new().add_modifier(Modifier::REVERSED);
-    match model.mode() {
-        Mode::Work => {
-            if let Some(error) = model.error() {
-                put(buf, screen, 0, y, error, Style::new().fg(Color::Red));
-            }
-        }
-        Mode::Prefix => put(buf, screen, 0, y, MENU, reversed),
-        Mode::Pick(what, list, at) => {
-            let label = match what {
-                Picking::Open => "open: ",
-                Picking::Start => "start in: ",
+    let (keys, left, typed) = match model.mode() {
+        Mode::Work => (WORK_KEYS, String::new(), None),
+        Mode::Prefix => (PREFIX_KEYS, String::new(), None),
+        Mode::InPanel => (PANEL_KEYS, String::new(), None),
+        Mode::Line(field, text) => {
+            let label = match field {
+                Field::Process(tab) => format!("start in {tab}: "),
+                Field::SessionName => "session name: ".to_string(),
+                Field::SessionFolder(name) => format!("folder of {name}: "),
             };
-            let item = |i: usize, path: &Path| {
-                if i == *at {
-                    format!("[{path}] ")
-                } else {
-                    format!(" {path}  ")
-                }
-            };
-            let all: String = list.iter().enumerate().map(|(i, p)| item(i, p)).collect();
-            // A list too long for the line starts at the pick.
-            let text = if width(label).saturating_add(width(&all)) <= screen.width {
-                all
-            } else {
-                list.iter()
-                    .enumerate()
-                    .skip(*at)
-                    .map(|(i, p)| item(i, p))
-                    .collect()
-            };
-            put(buf, screen, 0, y, label, plain);
-            put(buf, screen, width(label), y, &text, plain);
-        }
-        Mode::Line(workspace, text) => {
-            let label = format!("start in {workspace}: ");
-            put(buf, screen, 0, y, &label, plain);
-            put(buf, screen, width(&label), y, text, plain);
-            return Some((width(&label).saturating_add(width(text)), y));
+            (LINE_KEYS, label, Some(text.as_str()))
         }
         Mode::Confirm(list) => {
-            let paths: Vec<String> = list.iter().map(ToString::to_string).collect();
-            let text = format!(
-                "end {}? y ends them, any other key cancels",
-                paths.join(" ")
-            );
-            put(buf, screen, 0, y, &text, reversed);
+            let text = match list.as_slice() {
+                [] => "end nothing? ".to_string(),
+                [one] => format!("end {one}? "),
+                [first, rest @ ..] => format!("end {first} and {} below it? ", rest.len()),
+            };
+            (CONFIRM_KEYS, text, None)
         }
+    };
+    let keys = key_line(keys, screen.width);
+    let wide = u16::try_from(keys.width()).unwrap_or(u16::MAX);
+    let x = screen.width.saturating_sub(wide);
+    let plain = Style::new();
+    match (typed, model.error()) {
+        (Some(_), _) => put(buf, screen, 0, y, &left, plain),
+        (None, _) if !left.is_empty() => put(buf, screen, 0, y, &left, plain),
+        (None, Some(error)) => put(buf, screen, 0, y, error, Style::new().fg(Color::Red)),
+        (None, None) => {}
     }
-    None
+    // A line too long for the room shows its end, where the cursor is.
+    let typed = typed.map(|text| {
+        let room = usize::from(x.saturating_sub(width(&left)).saturating_sub(1));
+        let skip = text.chars().count().saturating_sub(room);
+        let shown: String = text.chars().skip(skip).collect();
+        put(buf, screen, width(&left), y, &shown, plain);
+        shown
+    });
+    keys.render(Rect::new(x, y, screen.width - x, 1), buf);
+    typed.map(|text| (width(&left).saturating_add(width(&text)), y))
+}
+
+/// The keys as they fit in `room`: each with what it does, or else the keys alone.
+fn key_line(keys: Keys, room: u16) -> Line<'static> {
+    let key = |key: &str| Span::styled(format!(" {key}"), Style::new().fg(ACCENT));
+    let full: Line = keys
+        .iter()
+        .flat_map(|(k, does)| {
+            [
+                key(k),
+                Span::styled(format!(" {does}"), Style::new().fg(QUIET)),
+            ]
+        })
+        .collect();
+    if full.width() <= usize::from(room) {
+        full
+    } else {
+        keys.iter().map(|(k, _)| key(k)).collect()
+    }
 }

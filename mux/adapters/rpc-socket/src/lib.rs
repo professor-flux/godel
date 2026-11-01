@@ -35,7 +35,7 @@ struct Named {
 #[derive(Deserialize)]
 struct Targeted {
     name: String,
-    workspace: Path,
+    tab: Path,
 }
 
 /// The mux's calls, served over the views `V` keeps.
@@ -145,20 +145,12 @@ impl<V: Views> Handler for Daemon<V> {
                 self.watch(name(&text)?, caller).await
             }
             "open" => {
-                let Targeted {
-                    name: text,
-                    workspace,
-                } = decode(params)?;
-                self.change(name(&text)?, caller, Change::Open(workspace))
-                    .await
+                let Targeted { name: text, tab } = decode(params)?;
+                self.change(name(&text)?, caller, Change::Open(tab)).await
             }
             "close" => {
-                let Targeted {
-                    name: text,
-                    workspace,
-                } = decode(params)?;
-                self.change(name(&text)?, caller, Change::Close(workspace))
-                    .await
+                let Targeted { name: text, tab } = decode(params)?;
+                self.change(name(&text)?, caller, Change::Close(tab)).await
             }
             other => Err(Fault::Malformed(Kind::Unknown, format!("no call {other}"))),
         }

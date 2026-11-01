@@ -1,20 +1,21 @@
 # workspaces — design
 
-Workspaces is godel's process topology: a tree of workspaces and the processes
-in them, kept running by holders that outlive its daemon, and kept in the hub so
+Workspaces is godel's process topology: a tree of sessions and processes,
+kept running by holders that outlive its daemon, and kept in the hub so
 that the tree comes back after the machine restarts. It starts, runs and ends
 processes, holds each one's terminal, and lets any number of viewers watch it.
 It uses the hub ([system design](../../docs/design.md)).
 
 It does not draw a screen, turn keys into bytes, carry messages between
-processes, know what a process is, or resume an agent's conversation. None of
+processes, know what a process does, or resume an agent's conversation. None of
 these is part of its contract.
 
 ## 1. Contract
 
 ```
 Workspaces {
-  start  : Caller × Path × Command × Size? → Process       | Refused | Failed
+  start  : Caller × Path × Command × Kind × Folder? × Size?
+                                           → Process       | Refused | Failed
   run    : Caller × Path × Size?           → Process       | Refused | Failed
   end    : Caller × Path                   → ()            | Refused | Failed
   send   : Caller × Path × Bytes           → ()            | Refused | Failed
@@ -25,24 +26,27 @@ Workspaces {
 
 Caller  = Path
 Command { argv : [Text]⁺, env : [(Text, Text)] }
-Process { path : Path, command : Command, status : Status }
+Process { path : Path, command : Command, status : Status, kind : Kind,
+          folder : Folder }
+Kind    = Plain | Session
 Status  = Running | Exited(Code) | Saved
 Code    = Exit(ℕ) | Signal(ℕ)
 Size    { rows : 1‥500, cols : 1‥1000 }
 Output  = Screen(Size, Bytes) | Bytes(Bytes) | Resized(Size) | Exited(Code)
 Event   = Changed(Process) | Ended(Path) | Live
-Refused = OutOfReach | Exists | Ending | Unknown | NotRunning | NotReading
-Kept    = [{ path : Path, command : Command }]
+Refused = OutOfReach | NotHere | Exists | Ending | Unknown | NotRunning | NotReading
+Kept    = [{ path : Path, command : Command, kind : Kind, folder : Folder }]
 ```
 
 | term | definition |
 |---|---|
-| `Path`, `Bytes` | [wire](../../wire/docs/design.md)'s; a path that is not one never reaches a call, since wire answers it `Malformed(BadParams)` |
+| `Path`, `Bytes` | [wire](../../wire/docs/design.md)'s |
 | `Caller` | the path the call is made as; the user is `/` |
-| workspace | the workspace of a process at `p` is `parent(p)`; so a process's own path is the workspace of the processes it starts |
-| folder | the folder of a workspace `w` is the configured root, `~/godel` for the user, followed by `w`'s segments |
+| workspace | the workspace of a process at `p` is `parent(p)`: `/`, or the session it sits in |
+| `Folder` | an absolute path where a process starts: a session's is the one its start gave, made if missing, or the configured root, `~/godel` for the user, if none was given; a process in a session has its session's at its start; a process directly under `/` has the root |
+| `Kind` | `Session`: an agent CLI's process, which may hold processes. `Plain`: any other, which holds nothing |
 | holder | the OS process that holds one running process's terminal (§3 *Holding*) |
-| claim | a path is claimed from a start or run's first step until its process runs, or an end's until it is done |
+| claim | a path is claimed from a start or run's first step until its process runs, from an end's until it is done, or while a dead holder is cleaned up |
 | reach | what the access rule lets a caller touch (§3 *Access*) |
 | `[T]⁺` | a list of at least one `T` |
 | `Command` | the process's arguments, and the variables added to its environment |
@@ -55,17 +59,20 @@ Kept    = [{ path : Path, command : Command }]
 | `Ended` | the process at the path is gone |
 | `Live` | the stream has sent everything that exists; what follows happens as it happens |
 | keyboard flags | the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)'s stack of how a process asked its keys to be sent, one stack for each screen |
-| `Kept` | the tree as the hub keeps it, at the state topic `/workspaces`: every process's path and command, whatever its status |
+| `Kept` | the tree as the hub keeps it, at the state topic `/workspaces`: every process's path, command, kind and folder, whatever its status |
 | `OutOfReach` | the path is outside the caller's reach |
-| `Exists` | a start or run at a path that is claimed, whose process is running, or whose holder is of another version |
+| `NotHere` | a start the tree's levels do not allow: a session not directly under `/`; a plain process whose parent is neither `/` nor a session; a folder given to anything but a session; a plain process at a path with processes below it; a start below a session a start, run or cleanup is under way on |
+| `Exists` | a start or run at a path that is claimed, whose process is running, or whose holder cannot be read |
 | `Ending` | a start or run at or below a path an end is removing |
-| `Unknown` | no process at the path, or for `end`, none at or below it |
+| `Unknown` | no process at the path; for `attach`, `send` or `resize`, one a start, run or cleanup has claimed; for `end`, none at or below it |
 | `NotRunning` | a send or resize to a process that is not running, or an attach to a saved one |
 | `NotReading` | a send that would take the process's unread input past its limit |
-| `Failed` | not a refusal: workspaces could not complete the call. What it did first stays done: a failed start or run may leave its workspace folder, and an end that fails part-way leaves removed what it removed and its path ending, so starts there are refused `Ending`; an end waiting on it fails with it, and a repeat end finishes it |
+| `Failed` | not a refusal: workspaces could not complete the call. A start or run fails on, among others, a folder that cannot be made, a cgroup that cannot be started or stopped, a holder that does not answer in time, or a kept tree it needs and has not read (§3 *Keeping*). What it did first stays done: a failed start or run may leave its folder, and an end that fails part-way leaves removed what it removed and its path ending, so starts there are refused `Ending`, or `NotHere` below a parent already removed; an end waiting on it fails with it, and a repeat end finishes it |
 
-- **A process runs in its workspace's folder**, made if missing, with its own
-  path in `GODEL_PATH`.
+- **A process runs in its folder**, made if missing, with its own path in
+  `GODEL_PATH`. A folder sets where a process starts and confines nothing.
+- **A start or run that cannot make its folder fails, and leaves the path as it
+  was,** where a command that cannot run gives a process that has exited.
 - **A path holds at most one process, and `/` holds none:** a start, run or
   end at `/` is refused `OutOfReach`. A start at the path of a process that is
   not running runs the new command there, on a fresh screen, and keeps it in
@@ -99,7 +106,8 @@ Kept    = [{ path : Path, command : Command }]
 - **A process has one size; the latest start, run or resize sets it.**
 - **The calls are served as wire says,** each by its name above, with its
   fields named as here; a refusal is wire's `Refused` with its name and the
-  definition above as its text.
+  definition above as its text; anything not of a call's shape never reaches
+  it, as wire answers it `Malformed(BadParams)`.
 
 ## 2. Guarantees
 
@@ -113,13 +121,15 @@ module, or an adapter's test named by its crate.
 | **An upgrade keeps every holder it can read** | A holder answers a daemon of any build whose holder version is its own, and no other; the version changes whenever the holder's calls do, or what a daemon finds a holder by: its slot, its files, its lock file's record, the daemon's lock and its unit's name. | `holder_calls_match_their_version`, `holder_files_match_their_version` |
 | **A daemon finds its holders** | A daemon that starts stops the holders that never ran a command and those an end told it is ending, dropping what is kept for the latter, and keeps the rest; a holder with no command exits on its own. | `daemon_start_stops_holders_that_never_ran`, `daemon_start_finishes_told_ends`, `a_told_end_drops_what_is_kept`, `holder::tests::a_holder_with_no_command_exits` |
 | **Nothing kept runs again unasked** | After the machine restarts, simulated by stopping every holder with the daemon and emptying the runtime directory, every kept process is saved and none runs until a run asks. Serves the system rule of that name. | `a_restart_runs_nothing`, `run_starts_the_kept_command` |
-| **The tree is kept** | After each call that changes what is kept returns, `/workspaces` holds every process's path and command, when the hub takes the write within its deadline. Serves the system rule *a part's kept state is current*. | `the_tree_is_kept_after_each_call`, `a_first_daemon_keeps_from_empty`, `a_hub_that_forgot_the_topic_is_declared_again` |
+| **The tree is kept** | After each call that changes what is kept returns, `/workspaces` holds every process's path, command, kind and folder, when the hub takes the write within its deadline. Serves the system rule *a part's kept state is current*. | `the_tree_is_kept_after_each_call`, `a_run_keeps_its_folder`, `a_first_daemon_keeps_from_empty`, `a_hub_that_forgot_the_topic_is_declared_again` |
 | **An outage loses no kept start** | A daemon never writes the kept tree before it has read it; once it has, what it writes holds every saved process and every start and end made meanwhile, unless the daemon or the machine stopped first. | `an_outage_loses_no_kept_start`, `an_end_before_the_read_removes_the_kept` |
 | **The hub keeps the tree as the port says** | Through `workspaces-tree-hub`, every call is the user's, on the state topic `/workspaces`; a read gives the version and the shape the tree was written under, and none only when the hub says the topic holds nothing; a write the hub answers `Undeclared` says so; a call the hub does not answer within its deadline, connecting included, or fails or refuses, or one that reaches a hub of another build, is `Unreachable`; and `answers` resolves no sooner than 1 s on, and only once the hub takes a connection. Serves *the tree is kept*. | `workspaces-tree-hub`: `a_tree_is_read_as_it_was_kept`, `an_entry_reads_with_the_shape_it_was_written_under`, `a_topic_never_declared_reads_none`, `a_declared_topic_with_no_entry_reads_none`, `a_failed_read_is_unreachable_not_none`, `a_refused_read_is_unreachable_not_none`, `the_kept_topic_is_a_state`, `every_call_is_the_users_on_the_kept_topic`, `a_silent_hub_is_unreachable_within_the_deadline`, `a_wedged_hub_is_unreachable_within_the_deadline`, `a_failed_or_refused_write_is_unreachable`, `a_publish_to_an_undeclared_topic_says_so`, `a_hub_of_another_build_is_unreachable`, `answers_waits_before_it_tries`, `answers_gives_up_on_a_try_that_hangs`, `answers_once_a_stopped_hub_is_back` |
-| **An older tree is read, a newer one never overwritten** | A kept tree in a shape an older build wrote is read; one read in a shape this build does not know is never replaced, nor is one the tree does not fit, declared after the first write while the hub keeps the topic. Serves invariant 3. | `an_older_kept_shape_is_read`, `a_newer_kept_shape_is_never_overwritten`, `a_shape_declared_after_the_first_write_is_never_overwritten`, `kept_shape_is_pinned` |
+| **An older tree is read, a newer one never overwritten** | A kept tree in a shape an older build wrote is read; one read in a shape this build does not know is never replaced, nor is one the tree does not fit, declared after the first write while the hub keeps the topic. Serves invariant 3. | `an_older_kept_shape_is_read`, `the_older_kept_shape_stays_known`, `a_newer_kept_shape_is_never_overwritten`, `a_shape_declared_after_the_first_write_is_never_overwritten`, `kept_shape_is_pinned` |
 | **One process per path** | Starts and runs racing on one path give one process; the others are refused `Exists`. Only one daemon runs at a time. Serves invariant 5. | `concurrent_starts_give_one`, `one_daemon_at_a_time` |
 | **Access follows the tree** | Every call is checked against the access rule before it touches anything, and a refused call changes nothing. Serves invariant 4. | `access` |
-| **No folder outside the root** | A process runs only in its workspace's folder, made of the root and its segments, so never outside the root, given that a path holds only segments. | `process_runs_in_its_folder` |
+| **Only the tree's levels exist** | A start the levels do not allow is refused `NotHere`, and starts nothing. | `levels_are_refused_elsewhere`, `a_process_cannot_replace_what_holds_others`, `a_start_below_a_session_being_replaced_is_refused` |
+| **A process runs in its folder** | A session runs in the folder its start gave, or the root; a process in its session's folder, or the root directly under `/`; a run uses the folder kept. | `process_runs_in_its_folder`, `a_run_keeps_its_folder` |
+| **A folder that cannot be made changes nothing** | A start that cannot make its folder leaves nothing where nothing was, and an exited process where one was. | `a_failed_start_leaves_the_path_as_it_was` |
 | **End takes the subtree** | After an end, no process is left at or below its path, nor any OS process one of them started, nor anything kept for them, even with starts racing the end. A second end of the path returns only once the first is done. A holder that does not answer is ended all the same. | `end_removes_the_subtree`, `end_kills_descendants`, `end_takes_a_frozen_holder` |
 | **A lost holder saves its process** | A holder that dies, of this version or another, takes its OS processes with it, and its process is saved with the command kept at its path. | `holder_death_saves_its_process`, `a_holder_of_another_version_that_dies_is_saved`, `a_holder_that_stopped_answering_and_dies_is_saved` |
 | **A holder of another version stays kept** | The kept entry of a process whose holder is of another version is written back as it was read. | `a_holder_of_another_version_stays_kept` |
@@ -133,13 +143,14 @@ module, or an adapter's test named by its crate.
 | **Keyboard flags follow the protocol** | Each screen has its own stack, and push, pop and set change it as the [protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) says. | `keys::tests::each_screen_has_its_stack`, `keys::tests::a_pop_goes_back_and_an_empty_stack_resets`, `keys::tests::a_set_follows_its_mode`, `keys::tests::a_full_stack_evicts_its_oldest`, `keys::tests::a_huge_pop_empties_a_full_stack`, `keys::tests::only_known_flags_are_kept`, `workspaces-screen-vt100`: `names_the_screen_and_parameters_of_keyboard_flags` |
 | **A process is promised no keys a viewer does not send** | The keyboard flags' question goes unanswered, so a process that asks uses its older forms. | `keyboard_flags_go_unanswered` |
 | **A late viewer knows the keys** | A viewer attached after a process changed its keyboard flags, on either screen, is given the bytes that build the same stacks, unless its holder is of another version, though no viewer reads them yet; a process that changed none adds nothing to the screen. | `late_attach_sees_keyboard_flags`, `keys::tests::a_replay_gives_back_full_stacks`, `a_process_that_sets_no_flags_gets_no_replay` |
+| **A send is bounded** | A send past the limit of unread input is refused `NotReading`. | `a_send_past_the_limit_is_refused`, `term::tests::unread_input_is_bounded` |
 | **Answers are bounded** | The answers to a process's terminal questions never take its unread input past the limit a send has. | `term::tests::unread_input_is_bounded` |
 | **No viewer stalls a process** | A viewer that does not read never delays a process; its stream ends with `Failed` instead. A viewer that drops its stream is let go at once, even by a quiet process. | `slow_viewer_never_stalls_a_process`, `dropped_attach_lets_go`, `workspaces-rpc-socket`: `forward_lets_a_quiet_stream_go_with_its_caller` |
 | **No watcher stalls the tree** | A watcher that does not read never delays a change, and never silently misses one; its stream ends with `Failed` instead. | `slow_watcher_is_dropped` |
 | **One size** | As §1. | `latest_resize_sets_the_size` |
 | **A screen always fits** | The screen of the largest size, every cell styled, fits one line of wire. | `workspaces-screen-vt100`: `largest_screen_fits_a_line` |
 | **A viewer knows the size** | A viewer gets the size its screen was taken at, and a `Resized` before the first byte written at a new size, so a copy kept from its stream matches the process's screen. | `viewer_sees_every_resize` |
-| **A process knows its place** | A process runs in its workspace's folder; its environment holds its `GODEL_PATH` and none of the nesting variables. | `process_runs_in_its_folder`, `no_nesting_variables_reach_a_process` |
+| **A process knows its place** | Its environment holds its `GODEL_PATH` and none of the nesting variables. | `process_runs_in_its_folder`, `no_nesting_variables_reach_a_process` |
 | **The calls are served as described** | Each call over the socket is checked against `calls::describe`, so a malformed one reaches no call, is made as the caller its connection gives, and answers what the direct call does, a refusal by its name with its definition as its text; values are in wire's shapes. An attach ends with no fault when its process exits or is ended, and with `Failed` when its viewer falls behind. | `every_call_is_served_as_described` |
 | **The core is pure** | The `workspaces` crate and everything it pulls in names no runtime, socket, store or terminal crate, and no source file under it names an I/O, clock, thread, process or environment module. Serves invariant 6. | `workspaces_core_is_pure` |
 
@@ -161,14 +172,14 @@ view    : attach, watch     reach a path at or below w
 input   : send, resize      reach c itself
 ```
 
-A process controls only what it started below itself, and nothing types
+A process controls only what is below itself, and nothing types
 into a process but the process itself and the user.
 
 A call is checked in this order, and the first failure is its refusal:
 
 | call | checks |
 |---|---|
-| `start` | `OutOfReach`, `Ending`, `Exists` |
+| `start` | `OutOfReach`, `NotHere` by its parent and folder, unless the tree is unread and that needs it, which fails (§3 *Keeping*), `Ending`, `Exists`, `NotHere` for what is below it |
 | `run` | `OutOfReach`, `Ending`, `Unknown`, `Exists` |
 | `end` | `OutOfReach`, `Unknown` |
 | `attach` | `OutOfReach`, `Unknown`, `NotRunning` |
@@ -242,10 +253,12 @@ it, as every later call does at once until the hub answers again, and the
 writer then writes the tree as it then is. A kept tree found in a shape this
 build does not know is never taken as a tree, declared over or written.
 
-Until the daemon has read the kept tree, a path no holder holds may still be
+Until the daemon has read the kept tree, a path it knows nothing of may still be
 saved, so a run, attach, send or resize there fails rather than being refused
-`Unknown`. A start there runs, and its command is kept in place of what the
-tree held (`a_start_before_the_read_wins`). An end removes what holders hold
+`Unknown`. A start directly under `/` there runs, and its command is kept in place
+of what the tree held (`a_start_before_the_read_wins`, `a_start_over_a_found_process_keeps_its_own_kind`). A start below that fails,
+since the kind and folder of its parent are in the tree alone
+(`a_start_below_a_session_before_the_read_fails`). An end removes what holders hold
 at or below its path, and once the tree is read, removes what it kept there
 too; an end with nothing held below its path fails.
 
@@ -253,7 +266,7 @@ too; an end with nothing held below its path fails.
 |---|---|
 | `start` | claims the path before starting anything; starts a holder in a new cgroup, first stopping any cgroup a cut-short start left for the path, or for a process that is not running and has a holder uses that holder, which runs the process in its folder on a new terminal of the given size; keeps the command; sends `Changed`. An end that began meanwhile then removes the process |
 | `run` | as a start of the kept command |
-| a process's environment is made | takes that of the daemon that started its holder, removes the nesting variables, adds the command's, then `GODEL_PATH` and `TERM=xterm-256color`; `GODEL_WORKSPACES_HOLDER`, which marks a holder, never reaches a process, even when the command sets it |
+| a process's environment is made | takes that of the daemon that started its holder, removes the nesting variables, adds the command's, then `GODEL_PATH` and `TERM=xterm-256color`; `GODEL_WORKSPACES_HOLDER`, which marks a holder, never reaches a process, even when the command sets it (`env::tests::plan_strips_and_adds`) |
 | the process writes | updates the screen copy and the keyboard flags, answers the process's terminal questions from the copy, and passes the bytes to each viewer without waiting; an answer is input like any other, dropped if it would take the unread input past its limit |
 | a viewer or watcher falls behind | ends its stream with `Failed` |
 | a holder does not answer a call within 3 s | the call fails; an end stops the holder's cgroup all the same |
@@ -262,16 +275,47 @@ too; an end with nothing held below its path fails.
 | the process exits | waits up to a second for its last output; marks it exited; sends `Exited` to viewers and `Changed` to watchers; processes below it keep running |
 | `end` | claims every path at or below, so starts there are refused `Ending`; tells each holder it is ending; stops each holder's cgroup, hanging up its OS processes and killing those left after a grace period; removes each from what is kept; sends `Ended` for each |
 | a holder dies | stops its cgroup, so its process ends with all it started; marks the process saved; sends `Changed` |
-| a holder is of another version | leaves its process running, out of reach, at the path its lock file records, and keeps its entry as the kept tree held it: a start or run at its path is refused `Exists`, an attach, send or resize fails, a watch opened after does not show it, and an end removes it |
+| a holder cannot be read | leaves its process running, out of reach, at the path its lock file records, and keeps its entry as the kept tree held it: a start or run at its path is refused `Exists`, an attach, send or resize fails, a watch opened after does not show it, and an end removes it |
 | a holder gets no command within a minute | exits, and its cgroup ends with it; this is a start a stopping daemon cut short |
 | the daemon starts | takes the one-daemon lock, waiting until no other daemon runs; rebuilds the tree from the holders it finds; stops the cgroups of holders that died while it was down, that never ran a command, and that an end told they are ending, which finishes those ends, so what is kept for them is dropped from what is read; reads the kept tree, waiting up to 3 s; then serves |
-| the kept tree is read | saves each kept process no holder holds, drops what an end made meanwhile removed, sends `Changed` for each saved process, and writes the tree if it differs from what was read |
+| the kept tree is read | reads an entry an older build wrote as `Plain` in the root; gives each holder found at the start its kind and folder, sending `Changed` if they differ; saves each kept process no holder holds, drops what an end made meanwhile removed, sends `Changed` for each saved process, and writes the tree if it differs from what was read |
 
 **Limits.** Unread input is at most 1 MiB per process, a viewer's unread
 output at most 4 MiB, and a watcher's unread events at most 1024.
 
 ## 4. Open assumptions
 
+- **A session's kind and folder are kept only in the hub,** not by its holder, so
+  while the tree cannot be read nothing can start in a session.
+- **A process below a plain one or deeper than the levels, kept by an older build,
+  stays** until it is ended; no new one starts there, and a plain start cannot
+  replace what holds it.
+- **A session that crashes stays,** with its processes running, as any process's
+  children do.
+- **An agent that starts an agent gets a plain process under its session,**
+  since a session is refused `NotHere` there. `Kind` is the caller's word: nothing
+  checks that a session runs an agent.
+- **A process read from an older kept shape shows the root,** whichever folder it
+  started in, and a run starts it there.
+- **A holder found by a starting daemon shows as plain in the root until the tree
+  is read,** then `Changed` gives its kind and folder
+  (`a_found_session_takes_its_kind_from_the_tree`, `a_failed_start_during_the_read_tells_watchers`, `a_found_session_that_dies_before_the_read_stays_a_session`). Until then a run of it that is not running fails (`a_found_process_under_a_newer_tree_is_not_run`). If
+  the tree is in a shape this build does not know, it stays so.
+- **A start below a session that is claimed is refused even if it stays a session,**
+  since it may not be one once that settles. Only a replacing start has a guard; a
+  run's and a cleanup's do not.
+- **A plain start directly under `/` before the read can replace a kept session
+  with processes below it,** since those are not known yet. It wins, and they stay
+  below it until ended.
+- **A holder found with nothing in the tree shows plain in the root,** even below a
+  session, as one started in an outage before a daemon restart does; a run starts
+  it there.
+- **A told end cut short leaves what was not told,** so a process can stay held
+  below a session that has gone, until it is ended.
+- **A replacing start whose answer is lost keeps the old kind and folder** with the
+  new command, until the next start.
+- **A start at a session's path may change its folder or leave its processes
+  where they started;** those already below it keep the folder they have.
 - **A caller's path is taken as given.** A process can name any path, so
   access stops mistakes, not a process that lies about where it is. Deferred:
   `Caller` becomes a pass workspaces can verify.
@@ -309,9 +353,9 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   machine last started. Default: every one is stopped, as a scope a dead
   holder left may still be loaded.
 - **A kept tree in a shape this build does not know leaves the tree unread
-  for as long as it is there:** a run, attach, send or resize at a path no
-  holder holds fails, an end with nothing held below its path fails, and no
-  start is kept.
+  for as long as it is there:** a run, attach, send or resize at a path it
+  knows nothing of fails, a plain start below `/`'s level fails, an end
+  with nothing held below its path fails, and no start is kept.
 - **A panic in work beside the calls is a bug, not a contained failure.**
   Every such task of a role shares its one background future, so a panic
   in one stops that daemon's or holder's background. Default: none is
@@ -380,9 +424,8 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   written over.
 - **The shape `Kept` is compared as JSON,** as `schemars` writes it for
   the kept tree's own types, which carry no descriptions, so a change to
-  those types or to `schemars`' output makes a new shape, and
-  `kept_shape_is_pinned` fails. Default: the build that changes it adds
-  the old shape to those `kept::read` knows, read as it was kept.
+  `schemars`' output alone makes a new shape. Default: it is handled as any
+  new shape, as the [conventions](conventions.md) say.
 - **A call that changes what is kept waits up to about three of the hub's
   3 s deadlines** against a hub that is slow but answers: the write before
   it, its own declare and its own write. Default: it waits.
@@ -400,9 +443,16 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   it is retried, never given up on. The pause is pinned by
   `workspaces-holders-socket`: `follow_other_waits_its_after`; the retry,
   a failed call's, has no guard, as below.
-- **What a failed call leaves has no guard:** a part-way end and a failed
-  start are not made to happen in a test, since that needs `systemctl` to
-  fail.
+- **What a failed call leaves has no guard** for a part-way end, or a start
+  whose cgroup or holder fails, since no test makes `systemctl` fail, or a holder
+  fail mid-start. Such a start at an exited process's path may leave the new
+  command running if only its answer was lost, a holder the daemon cannot read if
+  it stopped answering, or a saved process, or none, if its holder has gone. At a
+  new or saved path, a cgroup that will not stop leaves a holder out of reach.
+- **The order of a call's checks has no guard of its own.** `access` pins reach
+  first, and `end_takes_a_frozen_holder` pins `Ending` ahead of `Unknown`.
+- **The viewer and watcher sizes in *Limits* have no guard.** No test pins 4 MiB or 1024; the tests
+  of a viewer or watcher that falls behind pin only that it is dropped.
 - **An OS process that moves itself to another cgroup escapes an end,** as a
   process does when it starts a service of its own.
 - **An end the daemon had not yet told every holder of is lost if the daemon
@@ -410,6 +460,5 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
 - **Processes survive the user logging out only while the user's service
   manager lingers;** without it, the cgroups end at the last logout, and the
   tree comes back saved.
-- **The processes below one that exited keep running** with no process
-  controlling them; only the user, or a process above the one that exited,
-  can end them.
+- **The processes below a session that exited keep running** with no process
+  controlling them; only the user can end them.

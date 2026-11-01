@@ -29,7 +29,7 @@ pub struct Area {
 pub struct Layout {
     /// The processes drawn, each with its area.
     pub drawn: Vec<(Path, Area)>,
-    /// The processes at or below the workspace that are left out.
+    /// The processes at or below the tab that are left out.
     pub left: usize,
 }
 
@@ -50,12 +50,9 @@ fn parts(total: u16, n: u16) -> impl Iterator<Item = (u16, u16)> {
     })
 }
 
-/// Lays out the `processes` at or below `workspace` in `area`.
-pub fn layout(workspace: &Path, processes: &[Path], area: Area) -> Layout {
-    let mut tab: Vec<&Path> = processes
-        .iter()
-        .filter(|p| p.is_at_or_below(workspace))
-        .collect();
+/// Lays out the `processes` at or below `tab` in `area`.
+pub fn layout(tab: &Path, processes: &[Path], area: Area) -> Layout {
+    let mut tab: Vec<&Path> = processes.iter().filter(|p| p.is_at_or_below(tab)).collect();
     tab.sort();
     tab.dedup();
 

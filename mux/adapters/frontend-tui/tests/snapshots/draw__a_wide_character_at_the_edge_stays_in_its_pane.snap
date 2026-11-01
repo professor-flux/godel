@@ -2,11 +2,11 @@
 source: mux/adapters/frontend-tui/tests/draw.rs
 expression: "shown(&model, 6, 40)"
 ---
-"[/]                                     "
-"                    b                   "
-"                                        "
-"                                        "
-"                                        "
-"                                        "
+" /                         +1 not shown "
+"- /                    │                "
+"    a                  │                "
+"    b                  │                "
+"                       │                "
+"                      Ctrl+Space actions"
 
 cursor: 0,0

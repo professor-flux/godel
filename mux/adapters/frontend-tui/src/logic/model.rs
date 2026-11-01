@@ -5,11 +5,14 @@ use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use mux::{Area, Layout, Name, View};
-use wire::Path;
-use workspaces::{Code, Command, Event, Output, Process, Size, Status};
+use wire::{Path, Segment};
+use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
 
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
 pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
+
+/// The left panel's width, its border included.
+pub const PANEL_WIDTH: u16 = 24;
 
 /// The user's terminal's size, which may have no rows or columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +40,10 @@ pub enum Op {
         path: Path,
         /// What it runs.
         command: Command,
+        /// What it is in the tree.
+        kind: Kind,
+        /// A session's folder.
+        folder: Option<Folder>,
         /// The size of its area, when the tab shown draws it.
         size: Option<Size>,
     },
@@ -130,13 +137,15 @@ pub enum Effect {
     Exit(Option<String>),
 }
 
-/// What a pick is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Picking {
-    /// A tab to open.
-    Open,
-    /// A workspace to start a process in.
-    Start,
+/// What a line typed at the foot is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Field {
+    /// A new process under this path: its name, then its command.
+    Process(Path),
+    /// A new session's name.
+    SessionName,
+    /// The folder of a new session of this name.
+    SessionFolder(Segment),
 }
 
 /// What the next key means.
@@ -146,12 +155,23 @@ pub enum Mode {
     Work,
     /// It is an action.
     Prefix,
-    /// It moves through the paths or picks the one at the index.
-    Pick(Picking, Vec<Path>, usize),
-    /// It edits the line typed at the foot for a start in the workspace.
-    Line(Path, String),
+    /// It moves in the panel.
+    InPanel,
+    /// It edits the line typed at the foot.
+    Line(Field, String),
     /// `y` ends these processes; any other key cancels.
     Confirm(Vec<Path>),
+}
+
+/// The left panel, this frontend's alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Panel {
+    /// Whether it is drawn.
+    pub shown: bool,
+    /// The row selected, of [`Model::rows`].
+    pub selected: usize,
+    /// The rows whose processes are hidden.
+    pub folded: BTreeSet<Path>,
 }
 
 /// What a pane shows of its process.
@@ -220,7 +240,6 @@ pub struct Model {
     pub(crate) name: Name,
     pub(crate) size: TermSize,
     pub(crate) view: View,
-    pub(crate) viewed: bool,
     pub(crate) tree: BTreeMap<Path, Process>,
     /// The tree a watch is sending, until it is `Live`.
     pub(crate) incoming: Option<BTreeMap<Path, Process>>,
@@ -229,8 +248,13 @@ pub struct Model {
     pub(crate) showing: Option<Path>,
     pub(crate) focus: BTreeMap<Path, Path>,
     pub(crate) pending: Option<Path>,
+    /// What was pending and the tree now shows, to give focus to if drawn.
+    pub(crate) arrived: Option<Path>,
     pub(crate) screens: BTreeMap<Path, Pane>,
     pub(crate) mode: Mode,
+    pub(crate) panel: Panel,
+    /// The folder `godel` was opened from.
+    pub(crate) opened: Folder,
     pub(crate) error: Option<String>,
     pub(crate) retries: BTreeMap<Held, Retry>,
     /// The layout of the tab shown when last laid out.
@@ -242,20 +266,25 @@ pub struct Model {
 }
 
 impl Model {
-    pub(crate) fn new(name: Name, size: TermSize) -> Model {
+    pub(crate) fn new(name: Name, size: TermSize, opened: Folder) -> Model {
         Model {
             name,
             size,
             view: View::empty(),
-            viewed: false,
             tree: BTreeMap::new(),
             incoming: Some(BTreeMap::new()),
             shown: None,
             showing: None,
             focus: BTreeMap::new(),
             pending: None,
+            arrived: None,
             screens: BTreeMap::new(),
             mode: Mode::Work,
+            panel: Panel {
+                shown: true,
+                ..Panel::default()
+            },
+            opened,
             error: None,
             retries: BTreeMap::new(),
             laid: Vec::new(),
@@ -277,6 +306,54 @@ impl Model {
     /// The processes the frontend knows, in tree order.
     pub fn tree(&self) -> &BTreeMap<Path, Process> {
         &self.tree
+    }
+
+    /// The tabs to show: the view's, less those of paths the tree does not
+    /// hold. Until the tree is live every tab shows, and a process the user
+    /// started keeps its tab until the tree shows it.
+    pub fn tabs(&self) -> Vec<&Path> {
+        self.view
+            .tabs()
+            .iter()
+            .filter(|tab| {
+                tab.is_root()
+                    || self.incoming.is_some()
+                    || self.tree.contains_key(*tab)
+                    || self.pending.as_ref() == Some(*tab)
+            })
+            .collect()
+    }
+
+    /// The left panel.
+    pub fn panel(&self) -> &Panel {
+        &self.panel
+    }
+
+    /// The processes directly under `path` in the tree: those below it with
+    /// none between.
+    pub fn children(&self, path: &Path) -> Vec<&Path> {
+        let below = |p: &&Path| p.is_below(path);
+        self.tree
+            .keys()
+            .filter(below)
+            .filter(|p| !self.tree.keys().filter(below).any(|q| p.is_below(q)))
+            .collect()
+    }
+
+    /// The panel's rows, top to bottom: `/`, then the tree in order, less what
+    /// a fold hides.
+    pub fn rows(&self) -> Vec<Path> {
+        fn walk(model: &Model, path: &Path, rows: &mut Vec<Path>) {
+            rows.push(path.clone());
+            if !model.panel.folded.contains(path) {
+                for child in model.children(path) {
+                    walk(model, child, rows);
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        walk(self, &Path::root(), &mut rows);
+        rows
     }
 
     /// The status of the process at `path`, if the tree shows one.
@@ -314,21 +391,47 @@ impl Model {
         self.error.as_deref()
     }
 
-    /// The area processes are laid out in: the terminal less the tab line on
-    /// top and the foot line below, never under one row.
-    pub fn area(&self) -> Area {
-        Area {
-            row: u16::from(self.size.rows >= 2),
-            col: 0,
-            rows: cells(self.size.rows.saturating_sub(2)),
-            cols: cells(self.size.cols),
+    /// The panel's width on this terminal: none hidden, and never every column.
+    pub fn panel_width(&self) -> u16 {
+        if self.panel.shown {
+            PANEL_WIDTH.min(self.size.cols.saturating_sub(1))
+        } else {
+            0
         }
     }
 
-    /// The layout of the tab shown, with the tree as it is plus `extra`.
+    /// The area processes are laid out in: the terminal less the tab line on
+    /// top, the foot bar below and the panel at the left, never under one row.
+    pub fn area(&self) -> Area {
+        let panel = self.panel_width();
+        Area {
+            row: u16::from(self.size.rows >= 2),
+            col: panel,
+            rows: cells(self.size.rows.saturating_sub(2)),
+            cols: cells(self.size.cols.saturating_sub(panel)),
+        }
+    }
+
+    /// The processes the tab `tab` draws: a session and its processes, or for
+    /// `/` the plain processes directly under it.
+    fn draws(&self, tab: &Path) -> Vec<Path> {
+        self.tree
+            .iter()
+            .filter(|(path, process)| {
+                if tab.is_root() {
+                    process.kind == Kind::Plain && path.parent().is_root()
+                } else {
+                    path.is_at_or_below(tab)
+                }
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
+    /// The layout of the tab shown, with what it draws plus `extra`.
     pub(crate) fn layout_with(&self, extra: Option<&Path>) -> Option<Layout> {
         let tab = self.shown.as_ref()?;
-        let mut procs: Vec<Path> = self.tree.keys().cloned().collect();
+        let mut procs = self.draws(tab);
         procs.extend(extra.cloned());
         Some(mux::layout(tab, &procs, self.area()))
     }

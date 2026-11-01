@@ -1,7 +1,7 @@
 # godel — design
 
 godel is a place to run many agent sessions and commands at once: it keeps them
-alive in a tree of workspaces, stores the data they publish, and shows them in a
+alive in a tree, stores the data they publish, and shows them in a
 multiplexer the user works in. Its first user is its author: CLI-first, running many
 agent sessions at once, and falling back to a bare agent CLI whenever an
 alternative adds friction.
@@ -14,8 +14,8 @@ is defined in that part's own `docs/design.md`.
 
 godel is:
 
-- a tree of workspaces whose processes — agent sessions and commands — stay alive,
-  and whose startups are kept, to run again when the user asks;
+- a tree of agent sessions and the processes beside them, which stay alive and
+  whose startups are kept, to run again when the user asks;
 - a shared store of the data those processes publish;
 - a multiplexer: views of the tree that the user works in, drawn by a frontend;
 - one set of calls that the user, agents and tests all make the same way, from a
@@ -40,7 +40,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | Part | Is |
 |---|---|
 | hub | the shared store of published data |
-| workspaces | the workspace tree and the processes in it, kept alive, and the tree kept in the hub; godel's process topology |
+| workspaces | the tree of sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, what each shows, and the user's actions on them; a frontend draws them |
 | bridge | an agent's way in: the calls it may make, as itself, from a command line or as its tools; for one agent CLI |
 
@@ -53,7 +53,7 @@ A process belongs in workspaces when it reads or writes the hub:
 | process | uses the hub to |
 |---|---|
 | agent session | publish its state and data, and read what others publish, through its bridge |
-| renderer | read a topic and draw it in a pane, such as a queue of work |
+| renderer | read a topic and draw it in a pane, such as a queue of work; a stock board showing each session's status is planned |
 | publishing command | publish what it produces, such as test results |
 
 Work that matters only to the agent that runs it, such as a build it checks,
@@ -164,21 +164,30 @@ shape it does not know is that part's contract.
 ### Workspaces
 
 ```
-root workspace
+/ (global)
 ├─ process
-├─ process
-└─ workspace
-   ├─ process
-   ├─ process
-   └─ workspace
-      └─ process
+├─ session
+│  ├─ process
+│  └─ process
+└─ session
 ```
 
+| level | holds |
+|---|---|
+| global `/` | sessions, processes |
+| session | processes |
+| process | nothing |
+
+A session is an agent CLI's process, marked as one; it has a folder, its own or the root, and
+its processes run there. A process is mostly a dashboard, showing hub data beside
+the agents: one directly under `/` reads everything, and one in a session reads
+that session. An agent's background work stays inside the agent.
+
 Every process godel runs sits at one place in this tree, and that place is its
-identity across all parts; a process's place is also the workspace of the
-processes it starts: the data it publishes is placed under it, and what it may
-read and act on is scoped by it. The root workspace lives in `~/godel`, never the
-user's home, since an agent there would be trusted with everything the user owns.
+identity across all parts; a process's parent is its workspace: the data it
+publishes is placed under the process itself, and what it may read is scoped by
+its workspace. `/` runs in `~/godel`, never the user's home, since a process there would
+start in everything the user owns.
 
 A place is a `Path`, a list of segments; `/` is the root, with none. A segment is
 a non-empty name with no `/` or NUL that is not `.` or `..`; nothing else is a
@@ -247,8 +256,9 @@ command ──▶ godel ──▶ hub                           publish, subscri
    showing it. The mux holds no screen and is never on this path.
 2. **Orchestration.** The user and agents ask workspaces for processes; workspaces
    alone decides whether a process exists, runs or ends.
-3. **State.** An agent's state is what its bridge last published for it; godel never
-   infers it from the screen.
+3. **State.** An agent's state is what its bridge last published for it, at
+   `<session>/status` once a bridge exists; godel never infers it from the screen. A process that shows
+   more reads more topics, so godel never changes for new data.
 4. **Knowledge.** Processes publish data placed under themselves; any process or pane
    with access subscribes to it.
 5. **Coming back.** What runs is what the holders hold; the tree kept in the hub
@@ -293,6 +303,8 @@ The rules that span parts, each guarded in the part that keeps it:
 | a bridge calls only as its agent | planned: bridge: a call naming another caller is made as the agent all the same |
 | only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
+| only the levels of the tree exist | workspaces test `levels_are_refused_elsewhere` |
+| the board marks a session that is gone, and works before any bridge | planned: godel test `the_board_marks_a_gone_session` |
 | a process and its view outlive the daemon, while the view's shape is unchanged | godel test `a_process_and_its_view_outlive_the_daemon` |
 | a kept process outlives its holder | godel test `a_process_whose_holder_died_comes_back_saved` |
 
@@ -320,6 +332,9 @@ The rules that span parts, each guarded in the part that keeps it:
 - **No bridge exists yet,** so agents reach godel only through `godel <part>
   <call>`, and `godel bridge` reads as a view and is refused as one. Every other
   part is defined in its design before code.
+- **Sessions read each other's topics,** since all sit directly under `/`. They can
+  neither write to nor control one another.
+- **No grouping of sessions exists,** so a dashboard shows one session or everything.
 - **A process's screen survives re-attaching end to end**, so a newly opened
   frontend sees its current state: workspaces guards its share
   (`late_attach_sees_current_screen`), and the frontend draws each pane from the

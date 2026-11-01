@@ -162,6 +162,8 @@ async fn serve(spec: String) {
 }
 
 fn config(runtime_dir: std::path::PathBuf, root: std::path::PathBuf) -> DaemonConfig {
+    let root = root.to_str().expect("a root is text");
+    let root = workspaces::Folder::parse(root).expect("a root is absolute");
     DaemonConfig { root, runtime_dir }
 }
 
@@ -235,6 +237,47 @@ impl<T> std::ops::Deref for Ws<T> {
 }
 
 impl<T: Tree> Ws<T> {
+    /// Starts a plain process, as most tests want.
+    pub async fn start(
+        &self,
+        caller: &Caller,
+        path: &Path,
+        command: Command,
+        size: Option<Size>,
+    ) -> Result<workspaces::Process, workspaces::Error> {
+        self.daemon
+            .start(caller, path, command, workspaces::Kind::Plain, None, size)
+            .await
+    }
+
+    /// Starts a process of any kind, as the user.
+    pub async fn start_as(
+        &self,
+        path: &Path,
+        command: Command,
+        kind: workspaces::Kind,
+        folder: Option<workspaces::Folder>,
+    ) -> Result<workspaces::Process, workspaces::Error> {
+        self.daemon
+            .start(&user(), path, command, kind, folder, None)
+            .await
+    }
+
+    /// Starts `command` as a session at `path`, in the root.
+    pub async fn session(&self, path: &Path, command: Command) -> workspaces::Process {
+        self.daemon
+            .start(
+                &user(),
+                path,
+                command,
+                workspaces::Kind::Session,
+                None,
+                None,
+            )
+            .await
+            .expect("a session starts")
+    }
+
     /// Stops the daemon as its process stopping would, leaving its holders
     /// running: its background and server end, and its lock is let go
     /// with the last of it.
@@ -526,9 +569,9 @@ impl Fixture {
             .count()
     }
 
-    /// A file in the root workspace's folder, once it holds `marker`.
+    /// A file in the root folder, once it holds `marker`.
     pub async fn file(&self, relative: &str, marker: &str) -> String {
-        let path = self.config.root.join(relative);
+        let path = self.config.root.as_path().join(relative);
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
             if let Ok(text) = std::fs::read_to_string(&path)
@@ -828,6 +871,17 @@ pub const HELD: &str = "trap '' HUP; echo \"holder=$PPID. process=$$.\"; exec sl
 /// Starts `HELD` at `path`, and gives its holder's pid and its own.
 pub async fn start_held<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
     ws.start(&user(), path, sh(HELD), None).await.unwrap();
+    held_pids(ws, path).await
+}
+
+/// Starts `HELD` as a session at `path`, and gives its holder's pid and
+/// its own.
+pub async fn session_held<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
+    ws.session(path, sh(HELD)).await;
+    held_pids(ws, path).await
+}
+
+async fn held_pids<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
     let view = View::attach(ws, &user(), path).await;
     view.until(|v| v.contents().matches('.').count() >= 2).await;
     let contents = view.contents();
