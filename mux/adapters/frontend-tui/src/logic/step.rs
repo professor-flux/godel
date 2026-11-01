@@ -25,8 +25,14 @@ const PARTS: [&str; 6] = ["hub", "workspaces", "mux", "bridge", "daemon", "board
 const FIRST_WAIT: u64 = 100;
 /// The longest wait.
 const LAST_WAIT: u64 = 5000;
-/// What a new session runs, by name.
-const SESSION_COMMAND: &str = "claude";
+/// What a new session runs, by name: the bridge, which becomes the agent.
+const SESSION_COMMAND: [&str; 3] = ["godel", "bridge", "claude"];
+
+fn session_command() -> Command {
+    let [program, args @ ..] = SESSION_COMMAND;
+    args.iter()
+        .fold(Command::new(program), |c, arg| c.arg(*arg))
+}
 
 /// The frontend of view `name` on a terminal of `size`, or why it cannot start.
 pub fn start(
@@ -400,7 +406,7 @@ fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) 
                 model.pending = Some(path.clone());
                 fx.push(Effect::Call(Op::Start {
                     path,
-                    command: Command::new(SESSION_COMMAND),
+                    command: session_command(),
                     kind: Kind::Session,
                     folder: Some(folder),
                     size: size_of(&model.area()),

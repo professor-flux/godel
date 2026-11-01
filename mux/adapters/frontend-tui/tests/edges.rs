@@ -554,7 +554,10 @@ async fn a_session_reaches_workspaces() {
     }
     let start = first(ws, "start").await.expect("a start");
     assert_eq!(start["path"], "/s");
-    assert_eq!(start["command"], json!({"argv": ["claude"], "env": []}));
+    assert_eq!(
+        start["command"],
+        json!({"argv": ["godel", "bridge", "claude"], "env": []})
+    );
     assert_eq!(start["kind"], "Session");
     assert_eq!(start["folder"], "/work");
     assert!(until(Duration::from_secs(5), || count(&stand.mux, "open") >= 1).await);

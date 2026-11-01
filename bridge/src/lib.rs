@@ -1,0 +1,401 @@
+//! The bridge: ties one agent CLI to godel through the hub.
+//!
+//! It records a session's state as the harness reports moments, and tells the
+//! agent what to publish. The contract is `bridge/docs/design.md`.
+
+mod moment;
+mod settings;
+mod told;
+
+use std::future::Future;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use wire::{Path, Segment, schema_of};
+
+pub use moment::{EVENTS, Moment};
+pub use settings::{AUTO_MEMORY_OFF, settings};
+pub use told::{LIMIT, rules};
+
+/// A session's path, which the bridge's topics sit under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session(Path);
+
+impl Session {
+    /// The session at `path`; the root is the user, and no session.
+    pub fn new(path: Path) -> Option<Session> {
+        (!path.is_root()).then_some(Session(path))
+    }
+
+    /// The session's path, which every call is made as.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The session's topic `name`, one of the bridge's own names.
+    fn topic(&self, name: &str) -> Path {
+        match Segment::new(name) {
+            Ok(segment) => self.0.child(segment),
+            Err(_) => self.0.clone(),
+        }
+    }
+
+    /// The path every memory of the session sits under.
+    pub fn memories(&self) -> Path {
+        self.topic("memory")
+    }
+}
+
+impl std::fmt::Display for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A session's state, as the last moment left it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Status {
+    /// Started, with no message yet.
+    Idle,
+    /// In a turn.
+    Working {
+        /// Whether a tool ran in this turn.
+        worked: bool,
+    },
+    /// Stopped on a tool's permission.
+    Waiting {
+        /// The tool.
+        waiting_on: String,
+        /// Whether a tool ran in this turn.
+        worked: bool,
+    },
+    /// The turn ended.
+    Done {
+        /// Whether the report the turn owes came.
+        report: Mark,
+    },
+    /// The turn ended in an API error.
+    Failed,
+    /// The session ended.
+    Ended,
+}
+
+/// Whether a turn's report came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    /// It came, or the turn owed none.
+    Ok,
+    /// A tool ran, and no report followed the turn's start.
+    Missing,
+}
+
+/// What the harness's status line gives; absent until it knows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Usage {
+    /// The estimated cost so far, at list price.
+    pub cost_usd: Option<f64>,
+    /// How full the conversation is, in percent.
+    pub context_pct: Option<f64>,
+    /// How much of the five-hour plan limit is used, in percent.
+    pub limit_5h: Option<f64>,
+    /// How much of the weekly plan limit is used, in percent.
+    pub limit_week: Option<f64>,
+}
+
+impl Usage {
+    /// The usage in the status line's input.
+    pub fn read(line: &Value) -> Usage {
+        let number = |pointer: &str| line.pointer(pointer).and_then(Value::as_f64);
+        Usage {
+            cost_usd: number("/cost/total_cost_usd"),
+            context_pct: number("/context_window/used_percentage"),
+            limit_5h: number("/rate_limits/five_hour/used_percentage"),
+            limit_week: number("/rate_limits/seven_day/used_percentage"),
+        }
+    }
+
+    /// The line the session shows.
+    pub fn line(&self, session: &Session) -> String {
+        let parts = [
+            ("context", self.context_pct),
+            ("5h", self.limit_5h),
+            ("week", self.limit_week),
+        ];
+        let known = parts
+            .iter()
+            .filter_map(|(name, value)| Some(format!(" · {name} {}%", (*value)?)));
+        format!("{session}{}", known.collect::<String>())
+    }
+}
+
+/// What a turn of real work leaves for the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Report {
+    /// One line: where the work is.
+    pub summary: String,
+    /// What exists now, and where.
+    pub produced: String,
+    /// What was verified.
+    pub checks: String,
+    /// What is the user's to do, or empty.
+    pub needs_you: String,
+}
+
+/// The whole current list of tasks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Tasks {
+    /// Each task.
+    pub tasks: Vec<Task>,
+}
+
+/// One task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Task {
+    /// What it is.
+    pub title: String,
+    /// How far it is.
+    pub state: TaskState,
+}
+
+/// How far a task is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskState {
+    /// Not begun.
+    Todo,
+    /// Under way.
+    Doing,
+    /// Stopped on something.
+    Blocked,
+    /// Finished.
+    Done,
+}
+
+/// A memory: what was learned, or that it is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Memory {
+    /// Told to the agent.
+    Kept {
+        /// One line.
+        title: String,
+        /// The memory.
+        text: String,
+    },
+    /// Its text is erased, and it is never told.
+    Deleted,
+}
+
+impl Memory {
+    /// The memory a value holds, or none where its shape is unknown.
+    pub fn read(value: &Value) -> Option<Memory> {
+        if value.get("deleted").and_then(Value::as_bool) == Some(true) {
+            return Some(Memory::Deleted);
+        }
+        let text = |key: &str| Some(value.get(key)?.as_str()?.to_owned());
+        Some(Memory::Kept {
+            title: text("title")?,
+            text: text("text")?,
+        })
+    }
+}
+
+/// An entry the hub holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// Its event number, which only rises.
+    pub seq: u64,
+    /// The value.
+    pub value: Value,
+}
+
+/// What the hub holds that a moment reads; what it could not read is absent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Held {
+    /// The session's `status`.
+    pub status: Option<Entry>,
+    /// The session's `turn`.
+    pub turn: Option<Entry>,
+    /// The session's last `report`.
+    pub report: Option<Entry>,
+    /// The session's `tasks`.
+    pub tasks: Option<Entry>,
+    /// Each memory's topic and latest value.
+    pub memories: Vec<(Path, Value)>,
+}
+
+impl Held {
+    fn status(&self) -> Option<Status> {
+        let entry = self.status.as_ref()?;
+        serde_json::from_value(entry.value.clone()).ok()
+    }
+
+    /// Whether a tool ran in this turn.
+    fn worked(&self) -> bool {
+        match self.status() {
+            Some(Status::Working { worked } | Status::Waiting { worked, .. }) => worked,
+            _ => false,
+        }
+    }
+
+    /// Whether the last report followed the turn's start.
+    fn reported(&self) -> bool {
+        let turn = self.turn.as_ref().map_or(0, |entry| entry.seq);
+        self.report.as_ref().is_some_and(|entry| entry.seq > turn)
+    }
+}
+
+/// What a moment does to the hub and tells the agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Step {
+    /// What to publish, in order.
+    pub publish: Vec<(Path, Value)>,
+    /// What the agent is told.
+    pub tell: Option<String>,
+}
+
+/// The bridge's own topics and the schema each is declared with.
+pub fn declares(session: &Session) -> Vec<(Path, Value)> {
+    let state = |shape: Value| json!({"kind": "State", "shape": shape});
+    vec![
+        (session.topic("status"), state(schema_of::<Status>())),
+        (session.topic("turn"), state(json!({"type": "object"}))),
+        (session.topic("usage"), state(schema_of::<Usage>())),
+        (session.topic("tasks"), state(schema_of::<Tasks>())),
+        (
+            session.topic("report"),
+            json!({"kind": "Series", "shape": schema_of::<Report>()}),
+        ),
+    ]
+}
+
+/// What `moment` does, given what the hub holds.
+pub fn step(session: &Session, moment: &Moment, held: &Held) -> Step {
+    let status = |status: Status| {
+        let value = serde_json::to_value(status).unwrap_or(Value::Null);
+        (session.topic("status"), value)
+    };
+    let (publish, tell) = match moment {
+        Moment::Started => (vec![status(Status::Idle)], Some(told::told(session, held))),
+        Moment::Compacted => (Vec::new(), Some(told::told(session, held))),
+        Moment::Prompted => (
+            vec![
+                (session.topic("turn"), json!({})),
+                status(Status::Working { worked: false }),
+            ],
+            None,
+        ),
+        Moment::Asked { tool } => (
+            vec![status(Status::Waiting {
+                waiting_on: tool.clone(),
+                worked: held.worked(),
+            })],
+            None,
+        ),
+        Moment::Ran => (vec![status(Status::Working { worked: true })], None),
+        Moment::Stopped => {
+            let owed = held.worked() && !held.reported();
+            let report = if owed { Mark::Missing } else { Mark::Ok };
+            (vec![status(Status::Done { report })], None)
+        }
+        Moment::Stumbled => (vec![status(Status::Failed)], None),
+        Moment::Ended => (vec![status(Status::Ended)], None),
+    };
+    Step { publish, tell }
+}
+
+/// A call to the hub that did not complete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed(pub String);
+
+/// The bridge's reach into the hub, as the session.
+pub trait Topics: Send {
+    /// Declares `topic` with `schema`; the same shape changes nothing.
+    fn declare(
+        &mut self,
+        topic: &Path,
+        schema: Value,
+    ) -> impl Future<Output = Result<(), Failed>> + Send;
+
+    /// Publishes `value` to `topic`.
+    fn publish(
+        &mut self,
+        topic: &Path,
+        value: Value,
+    ) -> impl Future<Output = Result<(), Failed>> + Send;
+
+    /// The latest entry of `topic`, if any.
+    fn latest(
+        &mut self,
+        topic: &Path,
+    ) -> impl Future<Output = Result<Option<Entry>, Failed>> + Send;
+
+    /// Each topic below `path` and its latest value.
+    fn below(
+        &mut self,
+        path: &Path,
+    ) -> impl Future<Output = Result<Vec<(Path, Value)>, Failed>> + Send;
+}
+
+async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> Held {
+    let mut held = Held::default();
+    match moment {
+        Moment::Started | Moment::Compacted => {
+            held.tasks = topics.latest(&session.topic("tasks")).await.unwrap_or(None);
+            held.report = topics
+                .latest(&session.topic("report"))
+                .await
+                .unwrap_or(None);
+            held.memories = topics.below(&session.memories()).await.unwrap_or_default();
+        }
+        Moment::Asked { .. } => {
+            held.status = topics
+                .latest(&session.topic("status"))
+                .await
+                .unwrap_or(None);
+        }
+        Moment::Stopped => {
+            held.status = topics
+                .latest(&session.topic("status"))
+                .await
+                .unwrap_or(None);
+            held.turn = topics.latest(&session.topic("turn")).await.unwrap_or(None);
+            held.report = topics
+                .latest(&session.topic("report"))
+                .await
+                .unwrap_or(None);
+        }
+        Moment::Prompted | Moment::Ran | Moment::Stumbled | Moment::Ended => {}
+    }
+    held
+}
+
+/// Runs `moment` and gives what the agent is told. A call that fails is left
+/// behind, so the agent is told what it can be whatever the hub does.
+pub async fn run<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> Option<String> {
+    if matches!(moment, Moment::Started | Moment::Prompted) {
+        for (topic, schema) in declares(session) {
+            if topics.declare(&topic, schema).await.is_err() {
+                break;
+            }
+        }
+    }
+    let held = held(topics, session, moment).await;
+    let step = step(session, moment, &held);
+    for (topic, value) in step.publish {
+        if topics.publish(&topic, value).await.is_err() {
+            break;
+        }
+    }
+    step.tell
+}
+
+/// Publishes the status line's `usage` and gives the line it shows.
+pub async fn line<T: Topics>(topics: &mut T, session: &Session, usage: &Usage) -> String {
+    let value = serde_json::to_value(usage).unwrap_or(Value::Null);
+    // The line shows whatever the hub does.
+    let _ = topics.publish(&session.topic("usage"), value).await;
+    usage.line(session)
+}

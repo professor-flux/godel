@@ -1,5 +1,6 @@
 //! The godel runtime: starts each part in its role.
 
+mod bridge;
 mod build;
 mod command;
 mod daemon;
@@ -24,8 +25,17 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(error) => {
             eprintln!("{error:#}");
-            ExitCode::from(FAILED)
+            ExitCode::from(failure_code(&words))
         }
+    }
+}
+
+/// The exit code of a run that failed. A moment gives 0: the harness reads 2
+/// as blocking the agent.
+fn failure_code(words: &[String]) -> u8 {
+    match words {
+        [word, verb] if word == "bridge" && (verb == "hook" || verb == "line") => 0,
+        _ => FAILED,
     }
 }
 
@@ -50,10 +60,19 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, ..] if command::asks(word) => {
             return Ok(runtime.block_on(command::run(words, build)));
         }
+        [word, verb, args @ ..] if word == "bridge" && bridge::asks(verb) => {
+            return Ok(match verb.as_str() {
+                "claude" => bridge::claude(args),
+                "hook" => runtime.block_on(bridge::hook(build)),
+                _ => runtime.block_on(bridge::status_line(build)),
+            });
+        }
         [] => view(&runtime, MAIN, build)?,
         [name] if !name.starts_with('-') => view(&runtime, name, build)?,
         _ => {
-            eprintln!("usage: godel [view] | godel daemon | godel <part> <call>; try --help");
+            eprintln!(
+                "usage: godel [view] | godel daemon | godel <part> <call> | godel bridge <verb>; try --help"
+            );
             return Ok(ExitCode::from(USAGE));
         }
     }
@@ -74,4 +93,21 @@ async fn holder(files: &std::path::Path) -> anyhow::Result<()> {
     let side = HolderSocket::new(runtime_dir);
     let (_holder, held) = Holder::<_, Vt100, _>::new(slot, UnixPty, side);
     held.await.map_err(|e| anyhow!("the holder: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_moment_never_exits_2() {
+        assert_eq!(failure_code(&words(&["bridge", "hook"])), 0);
+        assert_eq!(failure_code(&words(&["bridge", "line"])), 0);
+        assert_eq!(failure_code(&words(&["bridge", "claude"])), FAILED);
+        assert_eq!(failure_code(&words(&["daemon"])), FAILED);
+    }
 }

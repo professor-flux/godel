@@ -152,7 +152,7 @@ reply to a request whose id cannot be read carries `null`
 **Agent tools built from a `Describe`.** Two tools: `godel`, taking the same words
 as the command line, and `godel_help`, taking a path into the calls, such as
 `hub publish`. A refusal is a tool result marked as an error, with its text; a
-failure is a JSON-RPC error. Which calls a bridge offers is the bridge's.
+failure is a JSON-RPC error. Nothing offers these tools yet.
 
 ## 4. Open assumptions
 
@@ -165,7 +165,7 @@ failure is a JSON-RPC error. Which calls a bridge offers is the bridge's.
 - **`wire_core_is_pure` checks a list of known I/O crates,** so it does not flag
   `getrandom`, which `jsonschema` pulls in to seed hash maps; nothing outside a
   map's order depends on the seed.
-- **Readable output and tool error-marking have no guard;** the bridge does not
-  yet use wire. Exit codes are guarded by godel's `exit_codes_are_as_wire_says`
+- **Readable output and tool error-marking have no guard;** nothing offers the
+  tools yet. Exit codes are guarded by godel's `exit_codes_are_as_wire_says`
   and `a_caller_of_another_build_makes_no_call`, all but `2`, which no test
   reaches.

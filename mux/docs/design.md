@@ -365,7 +365,7 @@ longer drawn is detached.
 | the prefix is pressed | the foot bar shows the actions and their keys; the next key is the action, and any key it does not bind cancels |
 | `Panel` | shows the panel and moves into it, on the row of the tab shown: arrows move, Enter on a session or `/` calls `open`, shows the tab once a view the watch sends holds it, and leaves; on a process the tab shown hides, or on that tab's own row when its session is hidden, tiles it again in that tab and leaves; on a plain process otherwise it does nothing; Space folds, `e` is `End` of the selected process, Esc leaves |
 | `Fold` | shows or hides the panel, and lays out again |
-| `NewSession` | reads a name at the foot, then a folder filled in with `opened`; a name that is not a segment, or a folder that is not absolute, is shown as such and starts nothing. Starts the session as `claude` at the size of the area and holds it as `pending`; once `start` answers, opens its tab and shows it, so a refused start leaves no tab |
+| `NewSession` | reads a name at the foot, then a folder filled in with `opened`; a name that is not a segment, or a folder that is not absolute, is shown as such and starts nothing. Starts the session as `godel bridge claude` at the size of the area and holds it as `pending`; once `start` answers, opens its tab and shows it, so a refused start leaves no tab |
 | the tree does not hold a tab's path | hides the tab, but for `/`, a path `pending`, and every tab while the tree is not live |
 | the tree watch sends a path's end, and the view holds its tab | calls `close`; a `NoTab` answer is dropped |
 | `Close` | calls `close` on the shown tab |

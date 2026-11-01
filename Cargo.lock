@@ -135,6 +135,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge"
+version = "0.0.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+ "shell-words",
+ "wire",
+]
+
+[[package]]
+name = "bridge-topics-hub"
+version = "0.0.0"
+dependencies = [
+ "bridge",
+ "hub",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wire",
+ "wire-rpc-socket",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -592,6 +616,8 @@ name = "godel"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "bridge",
+ "bridge-topics-hub",
  "directories",
  "hub",
  "hub-clock-system",

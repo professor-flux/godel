@@ -1,0 +1,362 @@
+//! The bridge's rules, at the core's seam.
+
+use bridge::{
+    EVENTS, Entry, Held, LIMIT, Mark, Memory, Moment, Session, Status, Step, Usage, rules,
+    settings, step,
+};
+use serde_json::{Value, json};
+use wire::Path;
+
+fn session() -> Session {
+    Session::new(Path::parse("/notes").expect("a path")).expect("a session")
+}
+
+fn entry(seq: u64, value: Value) -> Option<Entry> {
+    Some(Entry { seq, value })
+}
+
+fn status_of(status: Status) -> Option<Entry> {
+    entry(1, serde_json::to_value(status).expect("a status"))
+}
+
+/// The status a step publishes, last if it publishes more.
+fn published(step: &Step) -> Option<Status> {
+    let (topic, value) = step.publish.last()?;
+    assert_eq!(topic.to_string(), "/notes/status");
+    Some(serde_json::from_value(value.clone()).expect("a status"))
+}
+
+fn after(moment: Moment, held: &Held) -> Option<Status> {
+    published(&step(&session(), &moment, held))
+}
+
+#[test]
+fn every_moment_gives_its_status() {
+    let held = Held::default();
+    let cases = [
+        (Moment::Started, Status::Idle),
+        (Moment::Prompted, Status::Working { worked: false }),
+        (Moment::Ran, Status::Working { worked: true }),
+        (
+            Moment::Asked {
+                tool: "Bash".into(),
+            },
+            Status::Waiting {
+                waiting_on: "Bash".into(),
+                worked: false,
+            },
+        ),
+        (Moment::Stopped, Status::Done { report: Mark::Ok }),
+        (Moment::Stumbled, Status::Failed),
+        (Moment::Ended, Status::Ended),
+    ];
+    for (moment, status) in cases {
+        assert_eq!(after(moment.clone(), &held), Some(status), "{moment:?}");
+    }
+}
+
+#[test]
+fn a_prompt_marks_the_turn_before_the_status() {
+    let step = step(&session(), &Moment::Prompted, &Held::default());
+    let topics: Vec<_> = step.publish.iter().map(|(t, _)| t.to_string()).collect();
+    assert_eq!(topics, ["/notes/turn", "/notes/status"]);
+}
+
+#[test]
+fn asking_keeps_whether_a_tool_ran() {
+    let held = Held {
+        status: status_of(Status::Working { worked: true }),
+        ..Held::default()
+    };
+    let asked = Moment::Asked {
+        tool: "Write".into(),
+    };
+    assert_eq!(
+        after(asked, &held),
+        Some(Status::Waiting {
+            waiting_on: "Write".into(),
+            worked: true,
+        })
+    );
+}
+
+#[test]
+fn a_report_after_a_tool_is_ok() {
+    // The status moved after the report; only the turn's number judges it.
+    let held = Held {
+        status: entry(
+            9,
+            serde_json::to_value(Status::Working { worked: true }).expect("a status"),
+        ),
+        turn: entry(4, json!({})),
+        report: entry(6, json!({})),
+        ..Held::default()
+    };
+    assert_eq!(
+        after(Moment::Stopped, &held),
+        Some(Status::Done { report: Mark::Ok })
+    );
+}
+
+#[test]
+fn a_tool_and_no_report_is_missing() {
+    let cases = [None, entry(3, json!({}))];
+    for report in cases {
+        let held = Held {
+            status: status_of(Status::Working { worked: true }),
+            turn: entry(4, json!({})),
+            report,
+            ..Held::default()
+        };
+        assert_eq!(
+            after(Moment::Stopped, &held),
+            Some(Status::Done {
+                report: Mark::Missing
+            })
+        );
+    }
+}
+
+#[test]
+fn a_tool_run_while_waiting_still_owes_a_report() {
+    let held = Held {
+        status: status_of(Status::Waiting {
+            waiting_on: "Bash".into(),
+            worked: true,
+        }),
+        turn: entry(4, json!({})),
+        ..Held::default()
+    };
+    assert_eq!(
+        after(Moment::Stopped, &held),
+        Some(Status::Done {
+            report: Mark::Missing
+        })
+    );
+}
+
+#[test]
+fn a_turn_without_a_tool_owes_nothing() {
+    let held = Held {
+        status: status_of(Status::Working { worked: false }),
+        turn: entry(4, json!({})),
+        ..Held::default()
+    };
+    assert_eq!(
+        after(Moment::Stopped, &held),
+        Some(Status::Done { report: Mark::Ok })
+    );
+}
+
+#[test]
+fn an_unknown_value_reads_as_none() {
+    let held = Held {
+        status: entry(1, json!({"state": "from another build", "worked": true})),
+        turn: entry(4, json!({})),
+        ..Held::default()
+    };
+    assert_eq!(
+        after(Moment::Stopped, &held),
+        Some(Status::Done { report: Mark::Ok })
+    );
+    assert_eq!(Memory::read(&json!({"title": 1})), None);
+}
+
+#[test]
+fn compaction_only_tells() {
+    let step = step(&session(), &Moment::Compacted, &Held::default());
+    assert!(step.publish.is_empty());
+    assert!(step.tell.is_some());
+}
+
+#[test]
+fn only_a_session_start_tells() {
+    for moment in [
+        Moment::Prompted,
+        Moment::Ran,
+        Moment::Stopped,
+        Moment::Stumbled,
+        Moment::Ended,
+        Moment::Asked {
+            tool: "Bash".into(),
+        },
+    ] {
+        let step = step(&session(), &moment, &Held::default());
+        assert_eq!(step.tell, None, "{moment:?}");
+    }
+}
+
+#[test]
+fn compaction_is_told_as_compaction_and_every_other_source_as_a_start() {
+    let read =
+        |source: &str| Moment::read(&json!({"hook_event_name": "SessionStart", "source": source}));
+    assert_eq!(read("compact"), Some(Moment::Compacted));
+    for source in ["startup", "resume", "clear", "fork"] {
+        assert_eq!(read(source), Some(Moment::Started), "{source}");
+    }
+}
+
+#[test]
+fn a_subagents_moment_is_ignored() {
+    for event in EVENTS {
+        let moment = Moment::read(&json!({
+            "hook_event_name": event,
+            "agent_id": "a1",
+            "tool_name": "Bash",
+        }));
+        assert_eq!(moment, None, "{event}");
+    }
+}
+
+#[test]
+fn every_event_is_read() {
+    for event in EVENTS {
+        let moment = Moment::read(&json!({"hook_event_name": event, "tool_name": "Bash"}));
+        assert!(moment.is_some(), "{event}");
+    }
+    assert_eq!(Moment::read(&json!({"hook_event_name": "Setup"})), None);
+}
+
+#[test]
+fn a_failed_tool_counts_as_run() {
+    let moment = Moment::read(&json!({"hook_event_name": "PostToolUseFailure"}));
+    assert_eq!(moment, Some(Moment::Ran));
+}
+
+#[test]
+fn settings_name_every_moment() {
+    let settings = settings("/opt/my godel");
+    let moments = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PermissionRequest",
+        "PostToolUse",
+        "PostToolUseFailure",
+        "Stop",
+        "StopFailure",
+        "SessionEnd",
+    ];
+    for event in moments {
+        let hook = &settings["hooks"][event][0]["hooks"][0];
+        assert_eq!(hook["command"], "'/opt/my godel' bridge hook", "{event}");
+        assert!(hook["timeout"].as_u64().is_some_and(|t| t > 2), "{event}");
+    }
+    let count = settings["hooks"].as_object().map(|h| h.len());
+    assert_eq!(count, Some(moments.len()));
+    assert_eq!(
+        settings["statusLine"]["command"],
+        "'/opt/my godel' bridge line"
+    );
+}
+
+#[test]
+fn the_rules_name_the_session() {
+    let rules = rules(&session());
+    assert!(rules.contains("godel hub publish /notes/report '{\"summary\""));
+    assert!(rules.contains("/notes/memory/<name> '{\"deleted\":true}'"));
+    assert!(!rules.contains("{{"), "{rules}");
+}
+
+fn told(held: &Held) -> String {
+    step(&session(), &Moment::Started, held).tell.expect("told")
+}
+
+fn memory(name: &str, value: Value) -> (Path, Value) {
+    let topic = Path::parse(&format!("/notes/memory/{name}")).expect("a path");
+    (topic, value)
+}
+
+#[test]
+fn a_deleted_memory_stays_out() {
+    let held = Held {
+        memories: vec![
+            memory("colour", json!({"title": "colour", "text": "teal"})),
+            memory("animal", json!({"deleted": true})),
+            memory(
+                "plant",
+                json!({"title": "plant", "text": "fern", "deleted": true}),
+            ),
+            memory("odd", json!({"title": "no text"})),
+        ],
+        ..Held::default()
+    };
+    let told = told(&held);
+    assert!(
+        told.contains("/notes/memory/colour: colour: teal"),
+        "{told}"
+    );
+    assert!(!told.contains("animal"), "{told}");
+    assert!(!told.contains("fern"), "{told}");
+    assert!(!told.contains("no text"), "{told}");
+}
+
+#[test]
+fn tasks_and_the_last_report_are_told() {
+    let held = Held {
+        tasks: entry(2, json!({"tasks": [{"title": "merge", "state": "todo"}]})),
+        report: entry(3, json!({"summary": "ready"})),
+        ..Held::default()
+    };
+    let told = told(&held);
+    assert!(told.contains("merge"), "{told}");
+    assert!(told.contains("ready"), "{told}");
+}
+
+#[test]
+fn the_rules_always_fit() {
+    let long = "x".repeat(LIMIT);
+    let held = Held {
+        tasks: entry(2, json!({"tasks": long})),
+        report: entry(3, json!({"summary": long})),
+        memories: (0..2000)
+            .map(|n| memory(&format!("m{n}"), json!({"title": "t", "text": long})))
+            .collect(),
+        ..Held::default()
+    };
+    let told = told(&held);
+    assert!(told.chars().count() <= LIMIT, "{}", told.chars().count());
+    assert!(told.starts_with(&rules(&session())));
+    assert!(told.contains("/notes/memory/m0: t"), "the titles follow");
+    assert!(told.contains("godel hub latest <topic>"));
+}
+
+#[test]
+fn memories_that_fit_are_told_whole() {
+    let held = Held {
+        memories: vec![memory("a", json!({"title": "t", "text": "whole"}))],
+        ..Held::default()
+    };
+    assert!(told(&held).contains("whole"));
+}
+
+#[test]
+fn usage_reads_the_status_line() {
+    let usage = Usage::read(&json!({
+        "cost": {"total_cost_usd": 0.5},
+        "context_window": {"used_percentage": 5},
+        "rate_limits": {
+            "five_hour": {"used_percentage": 11},
+            "seven_day": {"used_percentage": 14},
+        },
+    }));
+    assert_eq!(usage.cost_usd, Some(0.5));
+    assert_eq!(usage.context_pct, Some(5.0));
+    assert_eq!(usage.limit_5h, Some(11.0));
+    assert_eq!(usage.limit_week, Some(14.0));
+    assert_eq!(
+        usage.line(&session()),
+        "/notes · context 5% · 5h 11% · week 14%"
+    );
+}
+
+#[test]
+fn usage_without_limits_leaves_them_out() {
+    let usage = Usage::read(&json!({"context_window": {"used_percentage": 5}}));
+    assert_eq!(usage.limit_5h, None);
+    assert_eq!(usage.line(&session()), "/notes · context 5%");
+}
+
+#[test]
+fn the_root_is_no_session() {
+    assert_eq!(Session::new(Path::root()), None);
+}

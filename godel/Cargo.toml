@@ -7,6 +7,8 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bridge.workspace = true
+bridge-topics-hub.workspace = true
 directories.workspace = true
 hub.workspace = true
 hub-clock-system.workspace = true

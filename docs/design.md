@@ -19,7 +19,7 @@ godel is:
 - a shared store of the data those processes publish;
 - a multiplexer: views of the tree that the user works in, drawn by a frontend;
 - one set of calls that the user, agents and tests all make the same way, from a
-  command line or as agent tools.
+  command line.
 
 godel is not:
 
@@ -42,7 +42,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
-| bridge | an agent's way in: the calls it may make, as itself, from a command line or as its tools; for one agent CLI |
+| bridge | what ties one agent CLI to godel: it records the session's state in the hub and teaches the agent to publish its reports, tasks and memories |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -52,7 +52,7 @@ A process belongs in workspaces when it reads or writes the hub:
 
 | process | uses the hub to |
 |---|---|
-| agent session | publish its state and data, and read what others publish, through its bridge |
+| agent session | have its state published by its bridge, and publish and read data itself |
 | renderer | read a topic and draw it in a pane, such as a queue of work; a stock board showing each session's status is planned |
 | publishing command | publish what it produces, such as test results |
 
@@ -86,8 +86,8 @@ part's contract, which the part's core exports at its root, and reaches the
 running part over the call format. A change inside one part then touches at most
 the adapters at its border, never another core.
 
-The runtime picks each core's adapters and wires them. Every part offers its
-calls through one server that serves any core, answered for that core by a
+The runtime picks each core's adapters and wires them. Every part in the daemon
+offers its calls through one server that serves any core, answered for that core by a
 driving adapter of its own, `<part>-rpc-socket`; the command line and agent
 tools are built from one description of those calls. Adapters are named and
 placed as the [conventions](conventions.md#crates) say.
@@ -97,9 +97,7 @@ placed as the [conventions](conventions.md#crates) say.
 ```
 runtime     godel ─────▶ every part and adapter
 
-layer 3     bridge ──┬─▶ mux
-                     ├─▶ workspaces
-                     └─▶ hub
+layer 3     bridge ────▶ hub
 layer 2     mux ─────┬─▶ workspaces
                      └─▶ hub
 layer 1     workspaces ─▶ hub
@@ -135,6 +133,7 @@ godel [view]        the user's frontend: a driving mux adapter that draws
                     is always the part
                     (guard: `a_view_named_as_a_part_is_refused`)
 godel <part> <call> one call, from the command line
+godel bridge <verb>  a session's start and its moments, each a process that exits
 ```
 
 `godel daemon` is one user service, started again if it stops. Its parts start
@@ -144,8 +143,8 @@ stops ends the process and the service starts it again; holders are not in that
 process, so every process keeps running (invariant 1). A second daemon refuses a
 socket that answers and takes over one that does not (guards:
 `a_second_daemon_leaves_the_first_alone`,
-`a_process_and_its_view_outlive_the_daemon`). A bridge runs for its agent, started
-by that agent's harness.
+`a_process_and_its_view_outlive_the_daemon`). The bridge runs once for each moment
+its agent's harness reports, and is not in the daemon.
 
 **Upgrading.** The user restarts the daemon after replacing `godel`, whose build
 is its file's size and time; holders keep
@@ -224,7 +223,8 @@ are its own and never change the workspaces tree.
 user ── keys ──▶ frontend ──▶ mux ─────────────▶ hub
                     └── keys, screens, starts ─▶ workspaces
 user ── godel <part> <call> ──── as / ─────────▶ any part
-agent ── its bridge ──── as the agent's path ──▶ mux, workspaces, hub
+agent ── godel <part> <call> ── as its path ───▶ any part, within its reach
+bridge ── moments ────── as the agent's path ──▶ hub
 command ── godel <part> <call> ── as itself ───▶ any part, within its reach
 ```
 
@@ -233,13 +233,12 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
   and as `/` only where it is not set; a value that is not a path is a usage
   error (guards: `a_command_calls_as_godel_path`,
   `exit_codes_are_as_wire_says`). The frontend refuses to start where it is set, so it always calls as
-  `/`. A bridge always calls as its
-  agent's path, never as one the agent names.
+  `/`. The bridge calls as `GODEL_PATH` too, and does nothing where it is not set.
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
 - **Focus is the frontend's alone,** and only the user moves it, or a process, a
   tab or the layout leaving it. Agents may open, close and arrange a view's tabs
-  within their reach, through the calls their bridge offers.
+  within their reach.
 
 ## Data flow
 
@@ -251,11 +250,11 @@ user ──action──▶ frontend ──▶ workspaces           start, end pr
                          └──▶ mux ──▶ hub           open, close, arrange, save the view
 workspaces ──▶ hub                                  keep the tree
 
-agent ──▶ bridge ──▶ mux                            open, close, arrange tabs
-                 ├─▶ workspaces                     start, end, watch processes
-                 └─▶ hub                            publish its state and data, read
+agent ──▶ bridge ──▶ hub                            publish its state and usage
 
-command ──▶ godel ──▶ hub                           publish, subscribe
+agent, command ──▶ godel ──▶ hub                    publish, subscribe
+                         ├─▶ workspaces             start, end, watch processes
+                         └─▶ mux                    open, close, arrange tabs
 ```
 
 1. **Work.** Keys reach the focused process; its output returns to every frontend
@@ -263,7 +262,7 @@ command ──▶ godel ──▶ hub                           publish, subscri
 2. **Orchestration.** The user and agents ask workspaces for processes; workspaces
    alone decides whether a process exists, runs or ends.
 3. **State.** An agent's state is what its bridge last published for it, at
-   `<session>/status` once a bridge exists; godel never infers it from the screen. A process that shows
+   `<session>/status`; godel never infers it from the screen. A process that shows
    more reads more topics, so godel never changes for new data.
 4. **Knowledge.** Processes publish data placed under themselves; any process or pane
    with access subscribes to it.
@@ -295,7 +294,7 @@ command ──▶ godel ──▶ hub                           publish, subscri
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
 | 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_starts_give_one`; frontend test `only_end_ends_a_process` (the mux's share) |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); planned: for the other parts, a check that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), bridge test `bridge_core_is_pure` (the bridge), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); each checks that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.
@@ -306,7 +305,7 @@ The rules that span parts, each guarded in the part that keeps it:
 |---|---|
 | nothing kept runs again unasked | workspaces test `a_restart_runs_nothing` (workspaces' share, with a fake tree) |
 | a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); mux test `the_topic_holds_the_view_after_each_call` |
-| a bridge calls only as its agent | planned: bridge: a call naming another caller is made as the agent all the same |
+| a bridge calls only as its agent | bridge test `every_call_is_made_as_godel_path` |
 | only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
 | only the levels of the tree exist | workspaces test `levels_are_refused_elsewhere` |
@@ -335,9 +334,6 @@ The rules that span parts, each guarded in the part that keeps it:
   paths; the usual `/run/user/<id>` is well within it.
 - **One daemon at a time rests on the service starting one:** two started at once
   can race for the sockets.
-- **No bridge exists yet,** so agents reach godel only through `godel <part>
-  <call>`, and `godel bridge` reads as a view and is refused as one. Every other
-  part is defined in its design before code.
 - **Sessions read each other's topics,** since all sit directly under `/`. They can
   neither write to nor control one another.
 - **No grouping of sessions exists,** so a dashboard shows one session or everything.
@@ -373,6 +369,7 @@ The rules that span parts, each guarded in the part that keeps it:
 - An in-house agent that godel drives with deep control.
 - Turning how godel is used into programs and tools worth keeping.
 - Bridges for agents other than Claude Code.
+- An agent's calls as its tools, rather than from a command line.
 - Waking an idle agent when something it waits on changes.
 - Frontends other than the terminal, such as a web page or a remote screen.
 - Sharing tools across a group of users.
