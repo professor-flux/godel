@@ -1,9 +1,12 @@
 //! `start` and `step`: the frontend as a state machine. Pure: time arrives only
 //! as `Input::Tick`, and every call, attach and exit is an `Effect`.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use mux::{
     Area, Arrangement, Direction, Layout, View, float, hide, move_pane, nudge, settle, tile,
 };
@@ -13,10 +16,11 @@ use workspaces::{
     Command, Error, Event, Folder, Kind, MAX_COLS, MAX_ROWS, Output, Process, Refused, Size, Status,
 };
 
-use super::encode::{Modes, encode_key, encode_paste};
+use super::chrome::{MENU_ITEMS, Press, Spot, screen_top, spot};
+use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
-    Effect, Field, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply, Retry, TermSize,
-    Wait, viewed_arrangement,
+    Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply, Retry,
+    Selection, TermSize, Wait, viewed_arrangement,
 };
 
 /// The parts' names, the daemon's word and the board's, which no view takes.
@@ -27,6 +31,8 @@ const FIRST_WAIT: u64 = 100;
 const LAST_WAIT: u64 = 5000;
 /// What a new session runs, by name: the bridge, which becomes the agent.
 const SESSION_COMMAND: [&str; 3] = ["godel", "bridge", "claude"];
+/// The rows one notch of the wheel moves.
+const NOTCH: usize = 3;
 
 fn session_command() -> Command {
     let [program, args @ ..] = SESSION_COMMAND;
@@ -56,9 +62,12 @@ pub fn start(
 pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     let mut fx = Vec::new();
     let mut lays_out = true;
-    // The user typing, pasting or resizing the terminal makes this frontend
-    // the one in use, which sets every drawn process's size.
-    let in_use = matches!(input, Input::Key(_) | Input::Paste(_) | Input::Resized(_));
+    // The user typing, pasting, using the mouse or resizing the terminal makes
+    // this frontend the one in use, which sets every drawn process's size.
+    let in_use = matches!(
+        input,
+        Input::Key(_) | Input::Mouse(_) | Input::Paste(_) | Input::Resized(_)
+    );
     if let Input::Answer(Op::Start { path, .. }, Reply::Refused(_) | Reply::Failed(_)) = &input
         && model.pending.as_ref() == Some(path)
     {
@@ -66,12 +75,11 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     }
     match input {
         Input::Key(key) => {
-            // A watch's part unreached stays said until the watch is back.
-            if !model.error.as_ref().is_some_and(|e| is_unreached(e)) {
-                model.error = None;
-            }
+            clear_error(&mut model);
+            model.selection = None;
             on_key(&mut model, key, &mut fx);
         }
+        Input::Mouse(mouse) => on_mouse(&mut model, mouse, &mut fx),
         Input::Paste(text) => on_paste(&mut model, &text, &mut fx),
         Input::Resized(size) => model.size = size,
         Input::Output(path, output) => {
@@ -125,6 +133,13 @@ fn size_of(area: &Area) -> Option<Size> {
     Size::new(area.rows.get().min(MAX_ROWS), area.cols.get().min(MAX_COLS))
 }
 
+/// A watch's part unreached stays said until the watch is back.
+fn clear_error(model: &mut Model) {
+    if !model.error.as_ref().is_some_and(|e| is_unreached(e)) {
+        model.error = None;
+    }
+}
+
 fn is_prefix(key: &KeyEvent) -> bool {
     key.code == PREFIX.code && key.modifiers == PREFIX.modifiers
 }
@@ -144,11 +159,21 @@ fn modes(model: &Model, path: &Path) -> Modes {
         .unwrap_or_default()
 }
 
-fn send(model: &Model, bytes: impl FnOnce(Modes) -> Option<Vec<u8>>, fx: &mut Vec<Effect>) {
+fn send(model: &mut Model, bytes: impl FnOnce(Modes) -> Option<Vec<u8>>, fx: &mut Vec<Effect>) {
     if let Some(path) = focus_taking_input(model)
         && let Some(bytes) = bytes(modes(model, &path))
     {
         fx.push(Effect::Call(Op::Send { path, bytes }));
+    }
+    follow(model);
+}
+
+/// What the user sends a pane brings its view back to the live screen.
+fn follow(model: &mut Model) {
+    if let Some(focus) = model.focus().cloned()
+        && let Some(pane) = model.screens.get_mut(&focus)
+    {
+        pane.parser.screen_mut().set_scrollback(0);
     }
 }
 
@@ -157,10 +182,13 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         return;
     }
     match std::mem::replace(&mut model.mode, Mode::Work) {
-        Mode::Work if is_prefix(&key) => model.mode = Mode::Prefix,
-        Mode::Work => send(model, |m| encode_key(&key, m), fx),
+        Mode::Work if is_prefix(&key) => open_menu(model),
+        Mode::Work => match alt_arrow(&key) {
+            Some(direction) => move_focus(model, direction),
+            None => send(model, |m| encode_key(&key, m), fx),
+        },
         Mode::Prefix if is_prefix(&key) => send(model, |m| encode_key(&key, m), fx),
-        Mode::Prefix => action(model, &key, fx),
+        Mode::Prefix => in_menu(model, &key, fx),
         Mode::InPanel => in_panel(model, &key, fx),
         Mode::Arrange => in_arrange(model, &key, fx),
         Mode::Line(field, mut text) => match key.code {
@@ -187,6 +215,318 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
     }
 }
 
+fn open_menu(model: &mut Model) {
+    model.menu = 0;
+    model.mode = Mode::Prefix;
+}
+
+/// A key in the menu: the arrows walk it and Enter does the item they are on,
+/// or a letter does its item. Any other key cancels.
+fn in_menu(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    let n = MENU_ITEMS.len();
+    match key.code {
+        KeyCode::Left | KeyCode::Up => {
+            model.menu = (model.menu + n - 1) % n;
+            model.mode = Mode::Prefix;
+        }
+        KeyCode::Right | KeyCode::Down => {
+            model.menu = (model.menu + 1) % n;
+            model.mode = Mode::Prefix;
+        }
+        KeyCode::Enter => {
+            if let Some(Press::Action(c)) = MENU_ITEMS.get(model.menu).map(|i| i.press) {
+                action(model, c, fx);
+            }
+        }
+        KeyCode::Char(c) if key.modifiers == KeyModifiers::NONE => action(model, c, fx),
+        _ => {}
+    }
+}
+
+/// The direction of an arrow held with Alt and no other modifier.
+fn alt_arrow(key: &KeyEvent) -> Option<Direction> {
+    (key.modifiers == KeyModifiers::ALT)
+        .then(|| direction(key.code))
+        .flatten()
+}
+
+/// Gives focus to the nearest pane in `direction`, sharing the most of its
+/// edge; from the leftmost pane, left is the panel, when it is shown.
+fn move_focus(model: &mut Model, direction: Direction) {
+    let layout = model.layout();
+    let (Some(layout), Some(tab), Some(focus)) =
+        (layout, model.shown.clone(), model.focus().cloned())
+    else {
+        return;
+    };
+    let Some(from) = area_of(&layout, &focus) else {
+        return;
+    };
+    let span = |at: u16, size: NonZeroU16| (at, at + size.get());
+    let (across, down) = (span(from.col, from.cols), span(from.row, from.rows));
+    let shared = |a: (u16, u16), b: (u16, u16)| a.1.min(b.1).saturating_sub(a.0.max(b.0));
+    let next = layout
+        .drawn
+        .iter()
+        .filter(|(path, _)| *path != focus)
+        .filter_map(|(path, area)| {
+            let (cols, rows) = (span(area.col, area.cols), span(area.row, area.rows));
+            let (gap, edge) = match direction {
+                Direction::Left => (across.0.checked_sub(cols.1)?, shared(rows, down)),
+                Direction::Right => (cols.0.checked_sub(across.1)?, shared(rows, down)),
+                Direction::Up => (down.0.checked_sub(rows.1)?, shared(cols, across)),
+                Direction::Down => (rows.0.checked_sub(down.1)?, shared(cols, across)),
+            };
+            (edge > 0).then_some((gap, Reverse(edge), path))
+        })
+        .min();
+    match next {
+        Some((_, _, path)) => {
+            model.focus.insert(tab, path.clone());
+        }
+        None if direction == Direction::Left && model.panel.shown => enter_panel(model),
+        None => {}
+    }
+}
+
+fn enter_panel(model: &mut Model) {
+    model.panel.shown = true;
+    model.panel.selected = shown_row(model);
+    model.mode = Mode::InPanel;
+}
+
+/// What the mouse did. A press answers where it lands; a drag and a release
+/// follow the press that began them, wherever they land.
+fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
+    let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
+    match mouse.kind {
+        MouseEventKind::Down(button) => {
+            // Read from the frame the user clicked, which an error may have
+            // laid out.
+            let at = spot(model, mouse.column, mouse.row);
+            // Only the left button presses the frontend's own things, and
+            // another leaves a drag to finish.
+            if button != MouseButton::Left {
+                match model.grip.clone() {
+                    Some(Grip::Process(path, _)) => {
+                        report(model, &path, &mouse, fx);
+                        return;
+                    }
+                    Some(Grip::Selecting) => return,
+                    None if !matches!(at, Spot::Pane(_)) => return,
+                    None => {}
+                }
+            }
+            clear_error(model);
+            model.selection = None;
+            click(model, at, &mouse, fx);
+        }
+        MouseEventKind::Drag(button) | MouseEventKind::Up(button) => {
+            let released = matches!(mouse.kind, MouseEventKind::Up(_));
+            // Only the button that began a grip ends it; another's go to a
+            // process that holds the mouse, and leave a selection be.
+            let began = match model.grip.clone() {
+                Some(Grip::Process(path, began)) => {
+                    report(model, &path, &mouse, fx);
+                    began
+                }
+                Some(Grip::Selecting) if button == MouseButton::Left => {
+                    drag_selection(model, &mouse, released, fx);
+                    MouseButton::Left
+                }
+                Some(Grip::Selecting) | None => return,
+            };
+            if released && button == began {
+                model.grip = None;
+            }
+        }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !waiting => {
+            wheel(model, &mouse, fx);
+        }
+        _ => {}
+    }
+}
+
+/// A press at `at`: of the left button anywhere, or of another on a pane,
+/// where only the left selects. While a line or a confirmation waits, only
+/// the foot answers.
+fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
+    let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
+    match at {
+        Spot::Foot(press) => pressed(model, press, fx),
+        _ if waiting => {}
+        Spot::Tab(tab) => {
+            model.mode = Mode::Work;
+            model.shown = Some(tab);
+        }
+        Spot::Fold(row) => toggle_fold(model, row),
+        Spot::Row(row) => {
+            model.mode = Mode::Work;
+            if let Some(selected) = model.rows().iter().position(|p| *p == row) {
+                model.panel.selected = selected;
+            }
+            if drawn(model).contains(&row)
+                && let Some(tab) = model.shown.clone()
+            {
+                model.focus.insert(tab, row);
+            } else {
+                choose_row(model, row, fx);
+            }
+        }
+        Spot::Pane(path) => {
+            if let Some(tab) = model.shown.clone() {
+                model.focus.insert(tab, path.clone());
+            }
+            if model.mode == Mode::Arrange {
+                return;
+            }
+            model.mode = Mode::Work;
+            let MouseEventKind::Down(button) = mouse.kind else {
+                return;
+            };
+            model.grip = if report(model, &path, mouse, fx) {
+                Some(Grip::Process(path, button))
+            } else if button == MouseButton::Left
+                && let Some(cell) = cell_at(model, &path, mouse)
+            {
+                model.selection = Some(Selection {
+                    path,
+                    from: cell,
+                    to: cell,
+                });
+                Some(Grip::Selecting)
+            } else {
+                None
+            };
+        }
+        Spot::Border(path) => {
+            if let Some(tab) = model.shown.clone() {
+                model.focus.insert(tab, path);
+            }
+            if model.mode != Mode::Arrange {
+                model.mode = Mode::Work;
+            }
+        }
+        Spot::Nothing => {
+            if matches!(model.mode, Mode::Prefix | Mode::InPanel) {
+                model.mode = Mode::Work;
+            }
+        }
+    }
+}
+
+/// A foot item pressed.
+fn pressed(model: &mut Model, press: Press, fx: &mut Vec<Effect>) {
+    match press {
+        Press::Menu => open_menu(model),
+        Press::Action(c) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
+        Press::Key(code) => on_key(model, KeyEvent::new(code, KeyModifiers::NONE), fx),
+        Press::Nothing => {}
+    }
+}
+
+/// The cell of the screen of the pane at `path` nearest the mouse, which may
+/// be smaller than its area.
+fn cell_at(model: &Model, path: &Path, mouse: &MouseEvent) -> Option<(u16, u16)> {
+    let area = area_of(&model.layout()?, path)?;
+    let pane = model.screens.get(path)?;
+    let top = screen_top(pane);
+    let col = mouse.column.clamp(area.col, area.col + area.cols.get() - 1);
+    let last = area.row + area.rows.get() - 1;
+    let row = mouse.row.clamp(area.row, last);
+    let (rows, cols) = pane.parser.screen().size();
+    let row = (row - area.row).saturating_sub(top).min(rows.get() - 1);
+    Some((row, (col - area.col).min(cols.get() - 1)))
+}
+
+/// Reports the mouse to the process at `path`, if it is running and asked for
+/// such reports; whether it asked for reports of this kind.
+fn report(model: &Model, path: &Path, mouse: &MouseEvent, fx: &mut Vec<Effect>) -> bool {
+    let Some(pane) = model.screens.get(path) else {
+        return false;
+    };
+    let screen = pane.parser.screen();
+    let mode = screen.mouse_protocol_mode();
+    let live = matches!(pane.state, PaneState::Live | PaneState::Stale);
+    if !live || !asks_for(mode, mouse.kind) {
+        return false;
+    }
+    let bytes = cell_at(model, path, mouse)
+        .and_then(|cell| encode_mouse(mouse, cell, mode, screen.mouse_protocol_encoding()));
+    if let Some(bytes) = bytes {
+        fx.push(Effect::Call(Op::Send {
+            path: path.clone(),
+            bytes,
+        }));
+    }
+    true
+}
+
+/// A drag of the selection; a release copies what it holds, and a press that
+/// never left its cell selects nothing.
+fn drag_selection(model: &mut Model, mouse: &MouseEvent, released: bool, fx: &mut Vec<Effect>) {
+    let Some(mut selection) = model.selection.take() else {
+        return;
+    };
+    if let Some(cell) = cell_at(model, &selection.path, mouse) {
+        selection.to = cell;
+    }
+    if released {
+        if selection.from == selection.to {
+            return;
+        }
+        if let Some(pane) = model.screens.get(&selection.path) {
+            let ((first_row, first_col), (last_row, last_col)) = selection.ordered();
+            let text =
+                pane.parser
+                    .screen()
+                    .contents_between(first_row, first_col, last_row, last_col + 1);
+            if !text.trim().is_empty() {
+                fx.push(Effect::Copy(text));
+            }
+        }
+    }
+    model.selection = Some(selection);
+}
+
+/// The wheel over a pane: reported to a process that asked for the wheel, which
+/// the oldest mode cannot carry; on a full-screen
+/// program, which has no history here, the arrows; or else the pane's history.
+fn wheel(model: &mut Model, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
+    let Spot::Pane(path) = spot(model, mouse.column, mouse.row) else {
+        return;
+    };
+    if report(model, &path, mouse, fx) {
+        return;
+    }
+    let Some(pane) = model.screens.get_mut(&path) else {
+        return;
+    };
+    let up = mouse.kind == MouseEventKind::ScrollUp;
+    let live = matches!(pane.state, PaneState::Live | PaneState::Stale);
+    if live && pane.parser.screen().alternate_screen() {
+        let code = if up { KeyCode::Up } else { KeyCode::Down };
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        let bytes = encode_key(&key, Modes::from(pane.parser.screen())).unwrap_or_default();
+        fx.push(Effect::Call(Op::Send {
+            path,
+            bytes: bytes.repeat(NOTCH),
+        }));
+        return;
+    }
+    let at = pane.parser.screen().scrollback();
+    let to = if up {
+        at.saturating_add(NOTCH)
+    } else {
+        at.saturating_sub(NOTCH)
+    };
+    pane.parser.screen_mut().set_scrollback(to);
+    model.selection = None;
+}
+
 /// A key in the panel. Every key but those that leave it stays in it.
 fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
     model.mode = Mode::InPanel;
@@ -197,23 +537,39 @@ fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
         (KeyCode::Down, _) => model.panel.selected = (model.panel.selected + 1) % n,
         (KeyCode::Esc, _) => model.mode = Mode::Work,
         (KeyCode::Char(' '), Some(row)) => toggle_fold(model, row),
-        (KeyCode::Enter, Some(row)) => {
-            let session = model
-                .tree
-                .get(&row)
-                .is_some_and(|p| p.kind == Kind::Session);
-            if model.hidden().contains(&&row) {
+        (KeyCode::Left, Some(row))
+            if !model.children(&row).is_empty() && !model.panel.folded.contains(&row) =>
+        {
+            toggle_fold(model, row);
+        }
+        (KeyCode::Right, Some(row)) => {
+            if model.panel.folded.contains(&row) {
+                toggle_fold(model, row);
+            } else {
                 model.mode = Mode::Work;
-                if let (Some(tab), Some(placed)) = (model.shown.clone(), model.placed(&row)) {
-                    arrange(model, &tab, Some(placed), fx);
-                }
-            } else if row.is_root() || session {
-                model.mode = Mode::Work;
-                fx.push(Effect::Call(Op::Open(row)));
             }
         }
+        (KeyCode::Enter, Some(row)) => choose_row(model, row, fx),
         (KeyCode::Char('e'), Some(row)) if !row.is_root() => confirm_end(model, &row),
         _ => {}
+    }
+}
+
+/// A row chosen: a process the tab shown hides comes back in it, and `/` or a
+/// session opens, each leaving the panel; a plain process does nothing.
+fn choose_row(model: &mut Model, row: Path, fx: &mut Vec<Effect>) {
+    let session = model
+        .tree
+        .get(&row)
+        .is_some_and(|p| p.kind == Kind::Session);
+    if model.hidden().contains(&&row) {
+        model.mode = Mode::Work;
+        if let (Some(tab), Some(placed)) = (model.shown.clone(), model.placed(&row)) {
+            arrange(model, &tab, Some(placed), fx);
+        }
+    } else if row.is_root() || session {
+        model.mode = Mode::Work;
+        fx.push(Effect::Call(Op::Open(row)));
     }
 }
 
@@ -314,21 +670,14 @@ fn confirm_end(model: &mut Model, path: &Path) {
     model.mode = Mode::Confirm(list);
 }
 
-/// An action: the key after the prefix. Any key it does not bind cancels.
-fn action(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
-    let KeyCode::Char(c) = key.code else { return };
-    if key.modifiers != KeyModifiers::NONE {
-        return;
-    }
+/// An action: the letter of a menu item, pressed or clicked. Any letter it
+/// does not bind cancels.
+fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
         ('a', _, _) => model.mode = Mode::Line(Field::SessionName, String::new()),
-        ('p', _, _) => {
-            model.panel.shown = true;
-            model.panel.selected = shown_row(model);
-            model.mode = Mode::InPanel;
-        }
+        ('p', _, _) => enter_panel(model),
         ('f', _, _) => model.panel.shown = !model.panel.shown,
         ('c', Some(tab), _) => fx.push(Effect::Call(Op::Close(tab))),
         ('t', Some(tab), _) => {

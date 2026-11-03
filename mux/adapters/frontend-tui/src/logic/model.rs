@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 use mux::{Area, Arrangement, Layout, Name, Tab, View, beside, settle};
 use wire::{Path, Segment};
 use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
@@ -13,6 +13,9 @@ pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CON
 
 /// The left panel's width, its border included.
 pub const PANEL_WIDTH: u16 = 24;
+
+/// The rows of a pane's history kept since it was attached.
+pub const SCROLLBACK: usize = 2000;
 
 /// The user's terminal's size, which may have no rows or columns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +107,8 @@ pub enum Held {
 pub enum Input {
     /// A key the user's terminal reported.
     Key(KeyEvent),
+    /// What the user's mouse did.
+    Mouse(MouseEvent),
     /// Text the user pasted.
     Paste(String),
     /// The user's terminal is now this size.
@@ -135,6 +140,8 @@ pub enum Effect {
     Draw,
     /// Send a [`Input::Tick`] this many milliseconds from now.
     Wake(u64),
+    /// Put this text on the user's clipboard.
+    Copy(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
 }
@@ -178,6 +185,40 @@ pub struct Panel {
     pub folded: BTreeSet<Path>,
 }
 
+/// Text the user is selecting or selected in a pane, from one cell of its
+/// screen to another, in the order the mouse went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Selection {
+    /// Which pane.
+    pub path: Path,
+    /// The row and column the drag began on.
+    pub from: (u16, u16),
+    /// The row and column it reached.
+    pub to: (u16, u16),
+}
+
+impl Selection {
+    /// Its ends, first in reading order.
+    pub fn ordered(&self) -> ((u16, u16), (u16, u16)) {
+        (self.from.min(self.to), self.from.max(self.to))
+    }
+
+    /// Whether it holds this cell.
+    pub fn holds(&self, cell: (u16, u16)) -> bool {
+        let (first, last) = self.ordered();
+        first <= cell && cell <= last
+    }
+}
+
+/// Where a drag that began with a press goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Grip {
+    /// To this process, which asked for it, until this button's release.
+    Process(Path, MouseButton),
+    /// To the selection.
+    Selecting,
+}
+
 /// What a pane shows of its process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaneState {
@@ -202,7 +243,7 @@ pub struct Pane {
 impl Pane {
     pub(crate) fn new(size: Size, state: PaneState) -> Pane {
         Pane {
-            parser: vt100::Parser::new(size.rows(), size.cols(), 0),
+            parser: vt100::Parser::new(size.rows(), size.cols(), SCROLLBACK),
             state,
         }
     }
@@ -224,6 +265,22 @@ pub(crate) fn viewed_arrangement<'a>(view: &'a View, tab: &Path) -> Option<&'a A
 
 pub(crate) fn cells(n: u16) -> NonZeroU16 {
     NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
+}
+
+/// `layout` with a column or row taken from each tiled pane that has a
+/// neighbour past it, for the line between them. A pane's area only shrinks, so
+/// the rule stays the core's; a pane of one cell keeps it.
+fn gutters(mut layout: Layout, tab: Area) -> Layout {
+    let tiled = layout.drawn.len().saturating_sub(layout.floating);
+    for (_, area) in &mut layout.drawn[..tiled] {
+        if area.col + area.cols.get() < tab.col + tab.cols.get() {
+            area.cols = cells(area.cols.get().saturating_sub(1));
+        }
+        if area.row + area.rows.get() < tab.row + tab.rows.get() {
+            area.rows = cells(area.rows.get().saturating_sub(1));
+        }
+    }
+    layout
 }
 
 /// A wait before a lost stream is made again.
@@ -274,6 +331,11 @@ pub struct Model {
     pub(crate) screens: BTreeMap<Path, Pane>,
     pub(crate) mode: Mode,
     pub(crate) panel: Panel,
+    /// The menu's item the arrows are on.
+    pub(crate) menu: usize,
+    /// Where a drag goes.
+    pub(crate) grip: Option<Grip>,
+    pub(crate) selection: Option<Selection>,
     /// The folder `godel` was opened from.
     pub(crate) opened: Folder,
     pub(crate) error: Option<String>,
@@ -308,6 +370,9 @@ impl Model {
                 shown: true,
                 ..Panel::default()
             },
+            menu: 0,
+            grip: None,
+            selection: None,
             opened,
             error: None,
             retries: BTreeMap::new(),
@@ -376,16 +441,21 @@ impl Model {
     /// The panel's rows, top to bottom: `/`, then the tree in order, less what
     /// a fold hides.
     pub fn rows(&self) -> Vec<Path> {
-        fn walk(model: &Model, path: &Path, rows: &mut Vec<Path>) {
-            rows.push(path.clone());
+        self.deep_rows().into_iter().map(|(row, _)| row).collect()
+    }
+
+    /// The panel's rows, each with how many rows it lies under.
+    pub fn deep_rows(&self) -> Vec<(Path, usize)> {
+        fn walk(model: &Model, path: &Path, depth: usize, rows: &mut Vec<(Path, usize)>) {
+            rows.push((path.clone(), depth));
             if !model.panel.folded.contains(path) {
                 for child in model.children(path) {
-                    walk(model, child, rows);
+                    walk(model, child, depth + 1, rows);
                 }
             }
         }
         let mut rows = Vec::new();
-        walk(self, &Path::root(), &mut rows);
+        walk(self, &Path::root(), 0, &mut rows);
         rows
     }
 
@@ -417,6 +487,16 @@ impl Model {
     /// What the next key means.
     pub fn mode(&self) -> &Mode {
         &self.mode
+    }
+
+    /// The menu's item the arrows are on.
+    pub fn menu(&self) -> usize {
+        self.menu
+    }
+
+    /// The text selected.
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
     }
 
     /// The last refusal or failure, shown at the foot.
@@ -489,14 +569,16 @@ impl Model {
         Some(beside(&settled, self.focus(), new))
     }
 
-    /// The layout of the tab shown, with what it draws plus `extra`.
+    /// The layout of the tab shown, with what it draws plus `extra`: each tiled
+    /// pane gives its last column and row to the line beside its neighbour.
     pub(crate) fn layout_with(&self, extra: Option<&Path>) -> Option<Layout> {
         let tab = self.shown.as_ref()?;
         let mut procs = self.draws(tab);
         procs.extend(extra.cloned());
         let placed = extra.and_then(|new| self.placed(new));
         let arrangement = placed.as_ref().or(self.arrangement(tab));
-        Some(mux::layout(tab, arrangement, &procs, self.area()))
+        let area = self.area();
+        Some(gutters(mux::layout(tab, arrangement, &procs, area), area))
     }
 
     /// The layout of the tab shown.

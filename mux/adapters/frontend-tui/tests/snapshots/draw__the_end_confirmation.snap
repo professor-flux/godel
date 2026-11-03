@@ -2,9 +2,9 @@
 source: mux/adapters/frontend-tui/tests/draw.rs
 expression: "shown(&model, 24, 80)"
 ---
-" /                                                                              "
-"- /                    │                                                        "
-"  - a                  │                                                        "
+" main   /                                                                       "
+"▾ /                    │                                                        "
+"  ▾ a                  │                                                        "
 "      b                │                                                        "
 "                       │                                                        "
 "                       │                                                        "
@@ -25,6 +25,6 @@ expression: "shown(&model, 24, 80)"
 "                       │                                                        "
 "                       │                                                        "
 "                       │                                                        "
-"end /a and 1 below it?                                       y end other cancels"
+"end /a and 1 below it?                                   y  end  other  cancels "
 
-cursor: 24,1
+cursor: 0,0

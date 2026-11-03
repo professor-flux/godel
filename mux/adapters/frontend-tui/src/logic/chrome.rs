@@ -1,0 +1,416 @@
+//! Where the frontend's own things lie on the terminal. `draw` puts them there
+//! and `step` reads a click from the same answers, so what the user sees is
+//! what the user clicks.
+
+use std::ops::Range;
+
+use crossterm::event::KeyCode;
+use mux::Area;
+use ratatui::layout::{Position, Rect};
+use ratatui::text::Line;
+use ratatui::widgets::Borders;
+use wire::Path;
+
+use super::model::{Mode, Model, Pane, PaneState};
+
+/// What a foot item does when pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    /// Opens the menu.
+    Menu,
+    /// Does the action of this key of the menu.
+    Action(char),
+    /// Is this key, in the mode shown.
+    Key(KeyCode),
+    /// Says what keys do, and is not a button.
+    Nothing,
+}
+
+/// A key or button at the foot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Item {
+    /// Its label.
+    pub key: &'static str,
+    /// What it does, in words that give way first.
+    pub does: &'static str,
+    /// What pressing it does.
+    pub press: Press,
+    /// Whether it leaves the foot when there is no room for it.
+    pub optional: bool,
+}
+
+const fn item(key: &'static str, does: &'static str, press: Press) -> Item {
+    Item {
+        key,
+        does,
+        press,
+        optional: false,
+    }
+}
+
+const fn action(key: &'static str, does: &'static str) -> Item {
+    let code = key.as_bytes()[0] as char;
+    item(key, does, Press::Action(code))
+}
+
+/// A menu item on the foot in `Work`: there while it fits, clicked as it is, or
+/// pressed after the prefix.
+const fn spare(key: &'static str, does: &'static str) -> Item {
+    Item {
+        optional: true,
+        ..action(key, does)
+    }
+}
+
+const WORK_ITEMS: &[Item] = &[
+    item("Ctrl+Space", "menu", Press::Menu),
+    spare("a", "session"),
+    spare("s", "process"),
+    spare("p", "panel"),
+    spare("f", "fold"),
+    spare("c", "close"),
+    spare("t", "tab"),
+    spare("n", "pane"),
+    spare("m", "arrange"),
+    spare("r", "run"),
+    spare("e", "end"),
+    spare("q", "quit"),
+];
+/// The menu, as `step` binds its letters and walks it with arrows.
+pub const MENU_ITEMS: &[Item] = &[
+    action("a", "session"),
+    action("s", "process"),
+    action("p", "panel"),
+    action("f", "fold"),
+    action("c", "close"),
+    action("t", "tab"),
+    action("n", "pane"),
+    action("m", "arrange"),
+    action("r", "run"),
+    action("e", "end"),
+    action("q", "quit"),
+];
+const PANEL_ITEMS: &[Item] = &[
+    item("\u{2191}\u{2193}", "move", Press::Nothing),
+    item("Enter", "open", Press::Key(KeyCode::Enter)),
+    item("Space", "fold", Press::Key(KeyCode::Char(' '))),
+    item("e", "end", Press::Key(KeyCode::Char('e'))),
+    item("Esc", "leave", Press::Key(KeyCode::Esc)),
+];
+const ARRANGE_ITEMS: &[Item] = &[
+    item("arrows", "move it", Press::Nothing),
+    item("h", "hide it", Press::Key(KeyCode::Char('h'))),
+    item(
+        "f",
+        "float it, or tile it again",
+        Press::Key(KeyCode::Char('f')),
+    ),
+    item(
+        "d",
+        "this tab back to its default",
+        Press::Key(KeyCode::Char('d')),
+    ),
+    item("Esc", "done", Press::Key(KeyCode::Esc)),
+];
+const LINE_ITEMS: &[Item] = &[
+    item("Enter", "ok", Press::Key(KeyCode::Enter)),
+    item("Esc", "cancel", Press::Key(KeyCode::Esc)),
+];
+const CONFIRM_ITEMS: &[Item] = &[
+    item("y", "end", Press::Key(KeyCode::Char('y'))),
+    item("other", "cancels", Press::Key(KeyCode::Esc)),
+];
+
+/// A foot item where it lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// The item.
+    pub item: Item,
+    /// Its place in its mode's list.
+    pub index: usize,
+    /// Its first column.
+    pub x: u16,
+    /// Its columns, the blank before it and any words included.
+    pub width: u16,
+    /// Whether its words show.
+    pub worded: bool,
+}
+
+fn items(model: &Model) -> &'static [Item] {
+    match model.mode() {
+        Mode::Work => WORK_ITEMS,
+        Mode::Prefix => MENU_ITEMS,
+        Mode::InPanel => PANEL_ITEMS,
+        Mode::Arrange => ARRANGE_ITEMS,
+        Mode::Line(..) => LINE_ITEMS,
+        Mode::Confirm(_) => CONFIRM_ITEMS,
+    }
+}
+
+pub(super) fn width(text: &str) -> u16 {
+    u16::try_from(Line::from(text).width()).unwrap_or(u16::MAX)
+}
+
+/// The two ribbons a foot item is drawn as: a blank and its key when it stands
+/// alone, or its key and its words, each with a blank either side.
+pub fn ribbons(item: &Item, worded: bool) -> [String; 2] {
+    if worded {
+        [format!(" {} ", item.key), format!(" {} ", item.does)]
+    } else {
+        [" ".to_string(), item.key.to_string()]
+    }
+}
+
+/// The error the foot shows, which a line or a confirmation holds back.
+pub fn foot_error(model: &Model) -> Option<&str> {
+    match model.mode() {
+        Mode::Line(..) | Mode::Confirm(_) => None,
+        _ => model.error(),
+    }
+}
+
+/// The foot's items on a terminal `cols` wide: every item not optional, those
+/// optional that fit after the words of the rest, in order, and the words of as many of the leading ones as there is
+/// room for: from the left edge, or against the right beside an error, a line
+/// or a confirmation.
+pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
+    let room = cols.saturating_sub(foot_error(model).map_or(0, width));
+    let columns =
+        |item: &Item, worded| -> u16 { ribbons(item, worded).iter().map(|text| width(text)).sum() };
+    let alone = |item: &Item| columns(item, false);
+    let words = |item: &Item| columns(item, true).saturating_sub(alone(item));
+    let all = items(model);
+    let needed = all.iter().filter(|i| !i.optional);
+    let mut used: u16 = needed.map(|i| alone(i) + words(i)).sum();
+    let mut full = false;
+    let kept: Vec<(usize, &Item)> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            if !item.optional {
+                return true;
+            }
+            full = full || used.saturating_add(alone(item)) > room;
+            used = used.saturating_add(if full { 0 } else { alone(item) });
+            !full
+        })
+        .collect();
+    let alones: u16 = kept.iter().map(|(_, item)| alone(item)).sum();
+    let mut left = room.saturating_sub(alones);
+    let mut words_stop = false;
+    let mut placed: Vec<Placed> = kept
+        .into_iter()
+        .map(|(index, item)| {
+            words_stop = words_stop || words(item) > left;
+            let worded = !words_stop;
+            if worded {
+                left -= words(item);
+            }
+            Placed {
+                item: *item,
+                index,
+                x: 0,
+                width: alone(item) + if worded { words(item) } else { 0 },
+                worded,
+            }
+        })
+        .collect();
+    let total: u16 = placed.iter().map(|p| p.width).sum();
+    let beside =
+        foot_error(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
+    let mut x = if beside {
+        cols.saturating_sub(total)
+    } else {
+        0
+    };
+    for place in &mut placed {
+        place.x = x;
+        x = x.saturating_add(place.width);
+    }
+    placed
+}
+
+/// The view's name as the tab line shows it, a blank each side.
+pub fn view_label(model: &Model) -> String {
+    format!(" {} ", model.name())
+}
+
+/// A tab as the tab line shows it, a blank each side.
+pub fn tab_label(tab: &Path) -> String {
+    format!(" {tab} ")
+}
+
+/// Each tab with its first column and its columns, on the tab line after the
+/// view's name: each is its label, and a blank divides them.
+pub fn tabs(model: &Model) -> Vec<(Path, u16, u16)> {
+    let mut x = width(&view_label(model)).saturating_add(1);
+    model
+        .tabs()
+        .into_iter()
+        .map(|tab| {
+            let cols = width(&tab_label(tab));
+            let at = x;
+            x = x.saturating_add(cols).saturating_add(1);
+            (tab.clone(), at, cols)
+        })
+        .collect()
+}
+
+/// The row the panel marks: the row selected while the keys are in the panel,
+/// or else the tab shown.
+pub fn marked_row(model: &Model) -> Option<Path> {
+    let rows = model.rows();
+    if *model.mode() == Mode::InPanel {
+        rows.into_iter().nth(model.panel().selected)
+    } else {
+        model.shown().filter(|s| rows.contains(s)).cloned()
+    }
+}
+
+/// The panel's rows that fit, each with how deep it is, from the first shown:
+/// the rows scroll just enough to keep the marked one in view.
+pub fn panel_rows(model: &Model) -> Vec<(Path, usize)> {
+    let rows = model.deep_rows();
+    let height = usize::from(model.area().rows.get());
+    let marked = marked_row(model);
+    let at = rows
+        .iter()
+        .position(|(path, _)| Some(path) == marked.as_ref());
+    let top = at.unwrap_or(0).saturating_sub(height - 1);
+    rows.into_iter().skip(top).take(height).collect()
+}
+
+/// The columns of the fold mark of a panel row `depth` deep: two a level in,
+/// and two wide; the row's name follows it.
+pub fn fold_mark(depth: usize) -> Range<u16> {
+    let at = u16::try_from(depth * 2).unwrap_or(u16::MAX);
+    at..at.saturating_add(2)
+}
+
+/// What the float with inside `area` covers, and the sides of it that are
+/// border: each the tab has room for, which is all four in a tab of 3 by 3 or
+/// more.
+pub fn float_frame(model: &Model, area: &Area) -> (Rect, Borders) {
+    let tab = model.area();
+    let top = area.row > tab.row;
+    let left = area.col > tab.col;
+    let bottom = area.row + area.rows.get() < tab.row + tab.rows.get();
+    let right = area.col + area.cols.get() < tab.col + tab.cols.get();
+    let sides = [
+        (top, Borders::TOP),
+        (left, Borders::LEFT),
+        (bottom, Borders::BOTTOM),
+        (right, Borders::RIGHT),
+    ];
+    let borders = sides
+        .into_iter()
+        .filter(|(room, _)| *room)
+        .fold(Borders::NONE, |borders, (_, side)| borders | side);
+    let frame = Rect::new(
+        area.col - u16::from(left),
+        area.row - u16::from(top),
+        area.cols.get() + u16::from(left) + u16::from(right),
+        area.rows.get() + u16::from(top) + u16::from(bottom),
+    );
+    (frame, borders)
+}
+
+/// The row of a pane its screen starts on: a pane that is not live keeps its
+/// first row for its mark, so the mark covers none of the process's cells.
+pub fn screen_top(pane: &Pane) -> u16 {
+    u16::from(pane.state != PaneState::Live)
+}
+
+fn rect(area: &Area) -> Rect {
+    Rect::new(area.col, area.row, area.cols.get(), area.rows.get())
+}
+
+/// The floating processes, those drawn last first, the one in focus before all.
+fn floats_on_top<'a>(model: &Model, floating: &'a [(Path, Area)]) -> Vec<&'a (Path, Area)> {
+    let mut stacked: Vec<_> = floating.iter().rev().collect();
+    stacked.sort_by_key(|(path, _)| model.focus() != Some(path));
+    stacked
+}
+
+/// The note of how many processes have no room, and its first column.
+pub fn not_shown(model: &Model) -> Option<(String, u16)> {
+    let left = model.layout()?.left;
+    (left > 0).then(|| {
+        let text = format!("+{left} not shown ");
+        let x = model.size.cols.saturating_sub(width(&text));
+        (text, x)
+    })
+}
+
+/// What lies at a column and row of the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Spot {
+    /// A tab on the tab line.
+    Tab(Path),
+    /// The fold mark of a panel row.
+    Fold(Path),
+    /// The rest of a panel row.
+    Row(Path),
+    /// A foot item.
+    Foot(Press),
+    /// A process's area.
+    Pane(Path),
+    /// The border of a floating process.
+    Border(Path),
+    /// Nothing that answers.
+    Nothing,
+}
+
+/// What lies at (`col`, `row`). Each thing answers where it is drawn, so a
+/// float answers over what it covers.
+pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
+    let at = Position::new(col, row);
+    let area = model.area();
+    if row + 1 == model.size.rows {
+        let item = foot(model, model.size.cols)
+            .into_iter()
+            .find(|p| (p.x..p.x.saturating_add(p.width)).contains(&col));
+        return item.map_or(Spot::Nothing, |p| Spot::Foot(p.item.press));
+    }
+    if row == 0 && area.row == 1 {
+        if not_shown(model).is_some_and(|(_, x)| col >= x) {
+            return Spot::Nothing;
+        }
+        let tab = tabs(model)
+            .into_iter()
+            .find(|(_, x, cols)| (*x..x.saturating_add(*cols)).contains(&col));
+        return tab.map_or(Spot::Nothing, |(path, ..)| Spot::Tab(path));
+    }
+    let panel = model.panel_width();
+    if col + 1 < panel {
+        let shown = panel_rows(model);
+        let entry = shown.get(usize::from(row.saturating_sub(area.row)));
+        let Some((path, depth)) = entry else {
+            return Spot::Nothing;
+        };
+        let folds = !model.children(path).is_empty();
+        return if folds && fold_mark(*depth).contains(&col) {
+            Spot::Fold(path.clone())
+        } else {
+            Spot::Row(path.clone())
+        };
+    }
+    let Some(layout) = model.layout() else {
+        return Spot::Nothing;
+    };
+    let (tiled, floating) = layout
+        .drawn
+        .split_at(layout.drawn.len().saturating_sub(layout.floating));
+    for (path, inside) in floats_on_top(model, floating) {
+        if rect(inside).contains(at) {
+            return Spot::Pane(path.clone());
+        }
+        if float_frame(model, inside).0.contains(at) {
+            return Spot::Border(path.clone());
+        }
+    }
+    tiled
+        .iter()
+        .find(|(_, inside)| rect(inside).contains(at))
+        .map_or(Spot::Nothing, |(path, _)| Spot::Pane(path.clone()))
+}

@@ -24,7 +24,7 @@ use workspaces::{Folder, Size};
 use crate::logic::draw::draw;
 use crate::logic::model::{Effect, Held, Input, Model, Op, Reply, TermSize};
 use crate::logic::step::{start, step};
-use crate::terminal::{Restore, install_panic_hook};
+use crate::terminal::{Restore, copy, install_panic_hook};
 
 /// The shortest time between two frames.
 const FRAME: Duration = Duration::from_millis(16);
@@ -118,6 +118,7 @@ pub async fn edges<W: Write>(
                 Effect::Draw => dirty = true,
                 Effect::Wake(0) => ticks.push_back(Input::Tick(now())),
                 Effect::Wake(ms) => calls.wake(ms, now),
+                Effect::Copy(text) => copy(terminal.backend_mut(), &text).map_err(drew)?,
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
             }
         }
@@ -169,6 +170,7 @@ fn frame<W: Write>(terminal: &mut Terminal<CrosstermBackend<W>>, model: &Model) 
 fn from_terminal(event: Event) -> Option<Input> {
     match event {
         Event::Key(key) => Some(Input::Key(key)),
+        Event::Mouse(mouse) => Some(Input::Mouse(mouse)),
         Event::Paste(text) => Some(Input::Paste(text)),
         Event::Resize(cols, rows) => Some(Input::Resized(TermSize { rows, cols })),
         _ => None,

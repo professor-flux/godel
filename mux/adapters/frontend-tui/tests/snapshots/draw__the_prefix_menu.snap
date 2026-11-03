@@ -2,8 +2,8 @@
 source: mux/adapters/frontend-tui/tests/draw.rs
 expression: "shown(&model, 24, 80)"
 ---
-" /                                                                              "
-"- /                    │$                                                       "
+" main   /                                                                       "
+"▾ /                    │$                                                       "
 "    a                  │                                                        "
 "                       │                                                        "
 "                       │                                                        "
@@ -25,6 +25,6 @@ expression: "shown(&model, 24, 80)"
 "                       │                                                        "
 "                       │                                                        "
 "                       │                                                        "
-" a session s process p panel f fold c close t tab n pane m arrange r run e end q"
+" a  session  s  process  p  panel  f  fold  c  close  t  tab  n  pane  m r e q  "
 
-cursor: 26,1
+cursor: 0,0

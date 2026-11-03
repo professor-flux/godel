@@ -262,9 +262,94 @@ fn an_overlong_foot_line_draws() {
     assert!(
         foot.lines()
             .nth(4)
-            .is_some_and(|l| l.contains("Esc cancel")),
+            .is_some_and(|l| l.contains("Enter  ok") && l.contains("Esc")),
         "{foot}"
     );
+}
+
+/// A typed line of wide characters gives up its start by columns, so it and
+/// its cursor stay off the keys.
+#[test]
+fn a_wide_typed_line_keeps_off_the_keys() {
+    let model = || showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let wide = "\u{65e5}".repeat(20);
+    let typing = feed(model(), [Input::Key(PREFIX), key('s'), Input::Paste(wide)]);
+    // A label wider than its room gives way too: `folder of abcdefghij: `.
+    let long_label = feed(
+        model(),
+        [
+            Input::Key(PREFIX),
+            key('a'),
+            Input::Paste("abcdefghij".into()),
+            code(KeyCode::Enter),
+        ],
+    );
+    // A character with a variation selector is wider than its chars.
+    let hearts = "\u{2764}\u{fe0f}".repeat(20);
+    let emoji = feed(
+        model(),
+        [Input::Key(PREFIX), key('s'), Input::Paste(hearts)],
+    );
+    for model in [typing, long_label, emoji] {
+        let mut terminal = Terminal::new(TestBackend::new(40, 24)).expect("a terminal");
+        terminal.draw(|frame| draw(&model, frame)).expect("a draw");
+        let cursor = terminal.get_cursor_position().expect("a cursor");
+        let foot = row(terminal.backend().buffer(), 23);
+        // Found by cells, not chars, since a wide character takes two.
+        let buffer = terminal.backend().buffer();
+        let keys = (0..40u16 - 5)
+            .find(|x| {
+                (0..5u16).all(|i| {
+                    buffer[(x + i, 23)].symbol() == &"Enter"[usize::from(i)..=usize::from(i)]
+                })
+            })
+            .expect("keys")
+            - 1;
+        assert!(
+            cursor.x < keys,
+            "{cursor:?} on the keys from {keys}: {foot:?}"
+        );
+    }
+}
+
+/// A typed line that fills its room leaves the start of its label, so the
+/// foot still says what it asks.
+#[test]
+fn a_long_typed_line_keeps_the_start_of_its_label() {
+    let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let path = "/home/someone/Work/projects/godel".to_string();
+    let typing = feed(model, [Input::Key(PREFIX), key('s'), Input::Paste(path)]);
+    let foot = row(&buffer(&typing, 24, 40), 23);
+    assert!(foot.starts_with("start \u{2026}"), "{foot:?}");
+    assert!(foot.contains("godel"), "{foot:?}");
+}
+
+/// A label the typed line cuts ends in an ellipsis, also where the cut falls
+/// on a wide character.
+#[test]
+fn a_cut_label_ends_in_an_ellipsis() {
+    let names = [
+        "abcdefghijkl",
+        "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}",
+    ];
+    for (name, cols) in names
+        .into_iter()
+        .flat_map(|n| (36..=46).map(move |c| (n, c)))
+    {
+        let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        let model = feed(
+            model,
+            [
+                Input::Key(PREFIX),
+                key('a'),
+                Input::Paste(name.into()),
+                code(KeyCode::Enter),
+            ],
+        );
+        assert!(model.error().is_none(), "{name}");
+        let foot = row(&buffer(&model, 24, cols), 23);
+        assert!(foot.contains('\u{2026}'), "{name} at {cols}: {foot:?}");
+    }
 }
 
 fn buffer(model: &Model, rows: u16, cols: u16) -> Buffer {
@@ -282,27 +367,33 @@ fn row(buffer: &Buffer, y: u16) -> String {
 
 #[test]
 fn the_foot_bar_is_always_drawn() {
-    let model = || showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 100), 23);
+    let model = || showing(24, 110, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 110), 23);
     assert!(foot(vec![]).contains("Ctrl+Space"));
     let keys = foot(vec![Input::Key(PREFIX)]);
-    for word in ["a session", "s process", "p panel", "f fold", "c close"] {
+    for word in [
+        "a  session",
+        "s  process",
+        "p  panel",
+        "f  fold",
+        "c  close",
+    ] {
         assert!(keys.contains(word), "{keys}");
     }
-    for word in ["t tab", "n pane", "r run", "e end", "q quit"] {
+    for word in ["t  tab", "n  pane", "r  run", "e  end", "q  quit"] {
         assert!(keys.contains(word), "{keys}");
     }
     let panel = foot(vec![Input::Key(PREFIX), key('p')]);
     assert!(
-        panel.contains("Enter open") && panel.contains("Esc leave"),
+        panel.contains("Enter  open") && panel.contains("Esc  leave"),
         "{panel}"
     );
-    assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc cancel"));
-    assert!(foot(vec![Input::Key(PREFIX), key('e')]).contains("y end"));
-    assert!(foot(vec![Input::Key(PREFIX)]).contains("m arrange"));
-    assert!(foot(vec![Input::Key(PREFIX), key('m')]).contains("Esc done"));
+    assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc  cancel"));
+    assert!(foot(vec![Input::Key(PREFIX), key('e')]).contains("y  end"));
+    assert!(foot(vec![Input::Key(PREFIX)]).contains("m  arrange"));
+    assert!(foot(vec![Input::Key(PREFIX), key('m')]).contains("Esc  done"));
     let hiding = vec![Input::Key(PREFIX), key('m'), key('h'), key('d')];
-    assert!(foot(hiding).contains("Esc done"));
+    assert!(foot(hiding).contains("Esc  done"));
     let error = Input::Answer(Op::Close(p("/")), Reply::Failed("gone".into()));
     let failed = foot(vec![error]);
     assert!(
@@ -314,11 +405,11 @@ fn the_foot_bar_is_always_drawn() {
 #[test]
 fn an_empty_tab_says_what_to_press() {
     let model = showing(24, 100, &["/"], vec![session("/api")]);
-    let text = shown(&model, 24, 100);
-    assert!(
-        text.contains("a new session") && text.contains("s new process"),
-        "{text}"
-    );
+    // At 60 columns the foot has no room for the word `session`.
+    for cols in [60, 100] {
+        let text = shown(&model, 24, cols);
+        assert!(text.contains("Ctrl+Space, then a: new session"), "{text}");
+    }
     let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     assert!(!shown(&model, 24, 100).contains("a new session"));
 }
@@ -484,17 +575,22 @@ fn the_widest_foot_fits_22_columns() {
     };
     let prefix = || vec![Input::Key(PREFIX)];
     let then = |c: char| vec![Input::Key(PREFIX), key(c)];
+    for (inputs, keys) in [
+        (prefix(), " a s p f c t n m r e q"),
+        (then('p'), " \u{2191}\u{2193} Enter Space e Esc"),
+        (then('m'), " arrows h f d Esc"),
+    ] {
+        assert_eq!(foot(22, inputs.clone()), format!("{keys:<22}"));
+        assert_eq!(foot(23, inputs), format!("{keys:<23}"));
+    }
     for (inputs, left, keys) in [
-        (vec![], "", " Ctrl+Space actions"),
-        (prefix(), "", " a s p f c t n m r e q"),
-        (then('p'), "", " \u{2191}\u{2193} Enter Space e Esc"),
-        (then('m'), "", " arrows h f d Esc"),
-        (then('a'), "session name: ", " Enter ok Esc cancel"),
-        (then('e'), "end /a? ", " y end other cancels"),
+        (then('a'), "session name: ", " Enter  ok  Esc"),
+        (then('e'), "end /a? ", " y  end  other"),
     ] {
         assert_eq!(foot(22, inputs.clone()), whole_foot(22, left, keys));
         assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
     }
+    assert_eq!(foot(22, vec![]), " Ctrl+Space  menu  a s");
     assert_eq!(foot(21, prefix()), " a s p f c t n m r e ");
 }
 
@@ -509,7 +605,7 @@ fn a_long_line_shows_its_end_and_a_confirm_its_count() {
             Input::Paste(format!("{}end", "x".repeat(60))),
         ],
     );
-    assert!(row(&buffer(&typed, 24, 40), 23).contains("xend"));
+    assert!(row(&buffer(&typed, 24, 44), 23).contains("xend"));
     let model = showing(
         24,
         60,
@@ -556,11 +652,11 @@ fn m_enters_arrange_and_the_foot_shows_its_keys() {
     );
     let foot = row(&buffer(&model, 24, 120), 23);
     for words in [
-        "arrows move it",
-        "h hide it",
-        "f float it, or tile it again",
-        "d this tab back to its default",
-        "Esc done",
+        "arrows  move it",
+        "h  hide it",
+        "f  float it, or tile it again",
+        "d  this tab back to its default",
+        "Esc  done",
     ] {
         assert!(foot.contains(words), "{foot}");
     }
@@ -576,11 +672,11 @@ fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     };
     assert_eq!(
         foot(vec![Input::Key(PREFIX)]).trim(),
-        "a session s process p panel f fold c close t tab n pane m arrange r run e end q"
+        "a  session  s  process  p  panel  f  fold  c  close  t  tab  n  pane  m r e q"
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),
-        "arrows move it h hide it f float it, or tile it again d Esc"
+        "arrows  move it  h  hide it  f  float it, or tile it again  d Esc"
     );
 }
 
@@ -601,7 +697,7 @@ fn an_error_outranks_the_foots_words() {
     let wide = foot(80);
     assert!(wide.starts_with(error), "{wide}");
     assert!(
-        wide.ends_with(" arrows move it h hide it f d Esc"),
+        wide.ends_with(" arrows  move it  h  hide it  f d Esc"),
         "{wide}"
     );
     let narrow = foot(40);
@@ -629,12 +725,17 @@ fn an_all_hidden_tab_says_how_to_bring_one_back() {
         changed("/a", &["sh"], RUNNING),
         changed("/b", &["sh"], RUNNING),
     ];
-    let text = shown(&showing_arranged(24, 100, all, procs), 24, 100);
+    let model = showing_arranged(24, 100, all, procs);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains("2 hidden: click one in the panel"), "{text}");
+    assert!(!text.contains("then a"), "{text}");
+    let folded = feed(model, [Input::Key(PREFIX), key('f')]);
+    assert_eq!(folded.panel_width(), 0);
+    let text = shown(&folded, 24, 100);
     assert!(
-        text.contains("2 hidden: Ctrl+Space, p, then Enter on one"),
+        text.contains("2 hidden: press Ctrl+Space, then p"),
         "{text}"
     );
-    assert!(!text.contains("a new session"), "{text}");
 }
 
 #[test]

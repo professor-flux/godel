@@ -1,6 +1,6 @@
 //! The frontend's `step`: inputs in, effects out.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use mux::{
     Arrangement, Change, Direction, Float, Split, View, Weight, adopt, apply, beside, float, hide,
     move_pane, nudge, settle, tile,
@@ -340,6 +340,41 @@ fn other_input() -> impl Strategy<Value = Input> {
         Just(Held::Tree),
         Just(Held::View),
     ];
+    let button = prop::sample::select(vec![
+        MouseButton::Left,
+        MouseButton::Right,
+        MouseButton::Middle,
+    ]);
+    // Anywhere, for what is not a press; a press only where it is no user's
+    // move of focus: the foot's first item, the panel's edge and its rows
+    // below the tree.
+    let anywhere = (0..TERM.cols, 0..TERM.rows);
+    let no_move = prop_oneof![
+        Just((1, TERM.rows - 1)),
+        (1..TERM.rows - 1).prop_map(|row| (23, row)),
+        (0u16..23, 12..TERM.rows - 1),
+    ];
+    let mouse = prop_oneof![
+        (prop::bool::ANY, anywhere.clone()).prop_map(|(up, at)| {
+            let kind = if up {
+                MouseEventKind::ScrollUp
+            } else {
+                MouseEventKind::ScrollDown
+            };
+            (kind, at)
+        }),
+        (button.clone(), anywhere.clone()).prop_map(|(b, at)| (MouseEventKind::Drag(b), at)),
+        (button.clone(), anywhere).prop_map(|(b, at)| (MouseEventKind::Up(b), at)),
+        (button, no_move).prop_map(|(b, at)| (MouseEventKind::Down(b), at)),
+    ]
+    .prop_map(|(kind, (column, row))| {
+        Input::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    });
     prop_oneof![
         prop::sample::select(vec![vec!["/"], vec!["/", "/x"], vec!["/x", "/"]])
             .prop_map(|tabs| viewed(&tabs)),
@@ -360,6 +395,7 @@ fn other_input() -> impl Strategy<Value = Input> {
         Just(prefix()),
         Just(code(KeyCode::Esc)),
         prop::sample::select(vec!['m', 'h', 'd']).prop_map(key),
+        mouse,
     ]
 }
 
@@ -423,6 +459,7 @@ proptest! {
             let was = model.mode().clone();
             let is_y = input == key('y');
             let is_e = input == key('e');
+            let is_enter = input == Input::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
             let effects;
             (model, effects) = step(model, input);
             let ends = calls(&effects).into_iter().filter(|op| matches!(op, Op::End(_))).count();
@@ -431,7 +468,8 @@ proptest! {
             }
             if matches!(model.mode(), Mode::Confirm(_)) {
                 prop_assert!(
-                    is_e && matches!(was, Mode::Prefix | Mode::InPanel | Mode::Confirm(_)),
+                    is_e && matches!(was, Mode::Prefix | Mode::InPanel | Mode::Confirm(_))
+                        || is_enter && was == Mode::Prefix,
                     "a confirm from {:?}",
                     was
                 );

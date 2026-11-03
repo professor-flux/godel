@@ -991,6 +991,7 @@ dependencies = [
 name = "mux-frontend-tui"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "crossterm",
  "insta",
  "mux",
@@ -1001,7 +1002,6 @@ dependencies = [
  "shell-words",
  "tempfile",
  "tokio",
- "tui-tree-widget",
  "vt100",
  "wire",
  "wire-rpc-socket",
@@ -1963,17 +1963,6 @@ dependencies = [
  "sharded-slab",
  "thread_local",
  "tracing-core",
-]
-
-[[package]]
-name = "tui-tree-widget"
-version = "0.24.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "246c1142baa1e7a42b94f0fb2b60d838fc884c16281e330bf8624da65ed8f89a"
-dependencies = [
- "ratatui-core",
- "ratatui-widgets",
- "unicode-width",
 ]
 
 [[package]]

@@ -1,5 +1,6 @@
 //! The frontend's pure logic.
 
+pub mod chrome;
 pub mod draw;
 pub mod encode;
 pub mod model;

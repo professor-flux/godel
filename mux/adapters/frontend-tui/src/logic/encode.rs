@@ -2,6 +2,8 @@
 //! (<https://invisible-island.net/xterm/ctlseqs/ctlseqs.html>).
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 
 /// The modes of the process behind a pane that change what a key sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -113,6 +115,84 @@ pub fn encode_key(key: &KeyEvent, modes: Modes) -> Option<Vec<u8>> {
         }
         _ => return None,
     })
+}
+
+/// The button number of a report, before modifiers, and whether it reports a
+/// press rather than a release.
+fn mouse_button(kind: MouseEventKind) -> Option<(u8, bool)> {
+    let number = |button| match button {
+        MouseButton::Left => 0,
+        MouseButton::Middle => 1,
+        MouseButton::Right => 2,
+    };
+    match kind {
+        MouseEventKind::Down(button) => Some((number(button), true)),
+        MouseEventKind::Up(button) => Some((number(button), false)),
+        MouseEventKind::Drag(button) => Some((number(button) + 32, true)),
+        MouseEventKind::ScrollUp => Some((64, true)),
+        MouseEventKind::ScrollDown => Some((65, true)),
+        _ => None,
+    }
+}
+
+/// Whether a process in mouse mode `mode` asked for reports of this kind.
+pub fn asks_for(mode: MouseProtocolMode, kind: MouseEventKind) -> bool {
+    // The oldest mode reports a button alone: no wheel, and no modifier.
+    let oldest = mode == MouseProtocolMode::Press;
+    match kind {
+        MouseEventKind::Down(_) => mode != MouseProtocolMode::None,
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+            mode != MouseProtocolMode::None && !oldest
+        }
+        MouseEventKind::Up(_) => matches!(
+            mode,
+            MouseProtocolMode::PressRelease
+                | MouseProtocolMode::ButtonMotion
+                | MouseProtocolMode::AnyMotion
+        ),
+        MouseEventKind::Drag(_) => matches!(
+            mode,
+            MouseProtocolMode::ButtonMotion | MouseProtocolMode::AnyMotion
+        ),
+        _ => false,
+    }
+}
+
+/// The bytes that report `mouse` at (`row`, `col`) of a process's screen, from
+/// 0, in the protocol it asked for; none when it did not ask for this kind of
+/// report, or the older forms cannot say where.
+pub fn encode_mouse(
+    mouse: &MouseEvent,
+    (row, col): (u16, u16),
+    mode: MouseProtocolMode,
+    encoding: MouseProtocolEncoding,
+) -> Option<Vec<u8>> {
+    if !asks_for(mode, mouse.kind) {
+        return None;
+    }
+    let oldest = mode == MouseProtocolMode::Press;
+    let (button, pressed) = mouse_button(mouse.kind)?;
+    let held = |modifier| !oldest && mouse.modifiers.contains(modifier);
+    let mods = 4 * u8::from(held(KeyModifiers::SHIFT))
+        + 8 * u8::from(held(KeyModifiers::ALT))
+        + 16 * u8::from(held(KeyModifiers::CONTROL));
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    if encoding == MouseProtocolEncoding::Sgr {
+        let end = if pressed { 'M' } else { 'm' };
+        return Some(format!("\x1b[<{};{x};{y}{end}", button + mods).into_bytes());
+    }
+    // The older forms cannot say which button came up.
+    let code = u32::from(if pressed { button } else { 3 } + mods) + 32;
+    let values = [code, x + 32, y + 32];
+    let mut out = b"\x1b[M".to_vec();
+    for value in values {
+        if encoding == MouseProtocolEncoding::Utf8 {
+            out.extend(char::from_u32(value)?.to_string().into_bytes());
+        } else {
+            out.push(u8::try_from(value).ok()?);
+        }
+    }
+    Some(out)
 }
 
 /// A paste as bytes: every `ESC [ 201 ~` removed from the text, so the text

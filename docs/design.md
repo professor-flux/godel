@@ -257,8 +257,9 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
                          └─▶ mux                    open, close, arrange tabs
 ```
 
-1. **Work.** Keys reach the focused process; its output returns to every frontend
-   showing it. The mux holds no screen and is never on this path.
+1. **Work.** Keys reach the focused process, and mouse reports a process that
+   asked for them; a process's output returns to every frontend showing it. The
+   mux holds no screen and is never on this path.
 2. **Orchestration.** The user and agents ask workspaces for processes; workspaces
    alone decides whether a process exists, runs or ends.
 3. **State.** An agent's state is what its bridge last published for it, at

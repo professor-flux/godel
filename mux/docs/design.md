@@ -127,15 +127,18 @@ Frontend {
 Model  { name : Name, view : View, tree : Tree, shown : Path?,
          arranging : Path ↦ Arrangement?, focus : Path ↦ Path,
          pending : Path?, screens : Screens,
-         mode : Mode, panel : Panel, opened : Folder }
+         mode : Mode, menu : ℕ, panel : Panel, selection : Selection?,
+         opened : Folder }
 Mode   = Work | Prefix | InPanel | Arrange | Line(Field, Text) | Confirm([Path])
 Field  = Process(Path) | SessionName | SessionFolder(Segment)
 Panel  { shown : Bool, selected : ℕ, folded : [Path] }
-Input  = Key(Key) | Paste(Text) | Resized(TermSize)
+Selection { path : Path, from : Cell, to : Cell }
+Cell   { row : ℕ, col : ℕ }
+Input  = Key(Key) | Mouse(Mouse) | Paste(Text) | Resized(TermSize)
        | Output(Path, Output) | Watched(Event) | Viewed(View)
        | Answer(Op, Reply) | Lost(Held) | Mismatched | Tick(Time)
 Held   = Attach(Path) | Tree | View
-Effect = Call(Op) | Detach(Path) | Draw | Wake(Duration) | Exit(Text?)
+Effect = Call(Op) | Detach(Path) | Draw | Wake(Duration) | Copy(Text) | Exit(Text?)
 TermSize { rows : ℕ, cols : ℕ }
 ```
 
@@ -147,25 +150,34 @@ TermSize { rows : ℕ, cols : ℕ }
 | `pending` | a process the user started that the tree does not show yet; it takes focus when the tree shows it, if the tab shown draws it |
 | `Tree` | the processes the frontend knows, with each one's kind, from its watch of workspaces |
 | `Panel` | the left panel: the tree, always drawn unless the user hides it, 24 columns wide and never every column; this frontend's alone |
+| `menu` | the menu item the arrows are on, by its place in the menu; it starts on the first each time the menu opens, and means nothing outside `Prefix` |
+| `Selection` | text the user dragged over in a pane, between two cells of its screen; this frontend's alone |
+| `Cell` | a cell of a process's screen, from its top left, from 0 |
 | `opened` | the folder `godel` was opened from, a workspaces `Folder`, which fills in a new session's |
 | `Screens` | the frontend's copy of the screen of every process it draws, at that process's size |
-| `Mode` | what the next key means: work, an action after the prefix, moving in the panel, arranging the tab shown, a line typed at the foot for a new process or session, or a list to confirm |
-| action | what the user asks of the frontend, by a key pressed after the prefix: `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Arrange`, `Start`, `NewSession`, `Run`, `End` or `Quit`; `step` reads each from its key |
+| `Mode` | what the next key means: work, a menu item after the prefix, moving in the panel, arranging the tab shown, a line typed at the foot for a new process or session, or a list to confirm |
+| action | what the user asks of the frontend, by a menu item chosen by its letter, by arrows and Enter, or by a click at the foot: `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Arrange`, `Start`, `NewSession`, `Run`, `End` or `Quit`; `step` reads each from its letter |
 | `Op` | a mux or workspaces call, made as the frontend's caller |
 | `Reply` | what an `Op` answered: its value, the refusal its part names, or `Failed` |
 | `Watched`, `Viewed` | an event from the tree watch; a view from the view watch |
 | `Lost` | a stream the frontend holds ended: an attach, the tree watch or the view watch |
 | `Mismatched` | a daemon answered `build` with another build |
-| `Effect` | what `step` asks the edges to do: make a call, drop an attach, draw a frame, send a `Tick` after a wait (at once for none, which is how `step` learns the time), or give back the terminal and exit, printing why if there is a why |
-| `Key`, `Text`, `Time`, `Duration` | a key the user's terminal reported, a string, an instant, a wait; `Time` reaches `step` only as `Tick` |
-| `Frame` | what the user's terminal shows: the panel, the tab names, the foot bar, each drawn process's screen in its area, a floating one's in its border, how many processes were left out, and the cursor of the process in focus, unless a float covers it |
+| `Effect` | what `step` asks the edges to do: make a call, drop an attach, draw a frame, send a `Tick` after a wait (at once for none, which is how `step` learns the time), put text on the user's clipboard, or give back the terminal and exit, printing why if there is a why |
+| `Key`, `Mouse`, `Text`, `Time`, `Duration` | a key or a mouse report from the user's terminal, a string, an instant, a wait; `Time` reaches `step` only as `Tick` |
+| `Frame` | what the user's terminal shows: the panel, the view's name and the tabs, the foot bar, each drawn process's screen in its area, a line between tiled panes, a floating one's in its border, how many processes were left out, and, in `Work` or a typed line, the cursor of the process in focus, unless a float covers it or its pane is scrolled back |
 | `TermSize` | the user's terminal's size, of any number of rows and columns; the area its processes are laid out in has at least one of each |
-| `Output`, `Event`, `Size` | workspaces' contract types, named from its core's root, as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; the size the frontend asks of a process is its area's, clamped to `MAX_ROWS` by `MAX_COLS` |
+| `Output`, `Event`, `Size` | workspaces' contract types, named from its core's root, as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; the size the frontend asks of a process is its area's, less the line beside any neighbour, clamped to `MAX_ROWS` by `MAX_COLS` |
 
 - **A key reaches the process in focus, and only it,** unless it is the prefix,
-  the key after it, or typed in the panel, arrange mode, a line or a confirmation. The foot bar
-  shows the keys the mode accepts, on any terminal of 22 columns or more; after the prefix the frontend takes one
+  the key after it, Alt with an arrow, or typed in the panel, arrange mode, a line or a confirmation. The foot bar
+  shows the keys the mode accepts but the arrows and Enter on the menu, the
+  panel's left and right, and Alt with an arrow, on any terminal of 22 columns or
+  more; after the prefix the frontend takes one
   as an action; the prefix twice sends the prefix itself.
+- **Every key the foot names can be clicked,** so no key needs remembering; the
+  arrows it names only say what they do. A
+  click means what it lies on, as `chrome` says; `draw` places things by the same
+  answers, so a click cannot miss what is drawn.
 - **Only the user moves focus,** or a process, a tab or the layout leaving it:
   the user by `NextPane`, by `Start`, which gives the new process focus once the
   tree shows it, if the tab shown draws it, and by `NextTab`, the panel's Enter
@@ -221,14 +233,21 @@ one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, which fit on any terminal of 22 columns or more, the width of the prefix foot's keys, the widest mode's; an error outranks the words. A tab that draws nothing says what to press, or, when it hides processes, how to bring one back. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_22_columns`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back` |
+| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, from the left edge, or against the right beside an error, a line or a confirmation; in `Work` the menu's key leads, then the menu's own keys, in the menu's order, while they fit, each of which can be clicked or pressed after the prefix; which fit on any terminal of 22 columns or more, the width of the prefix foot's keys, the widest mode's; an error outranks the words; the keys outrank a typed line and its label: a line too long for its room shows its end, by columns, its label gives up its end to it, marked with an ellipsis, but keeps up to half the room, and the cursor never lies on the keys. A tab that draws nothing says what to press, or, when it hides processes, how to bring one back, by the panel if it shows or by the keys that show it. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_22_columns`, `the_spare_keys_of_a_narrow_foot_give_way_and_its_menu_stays`, `every_menu_key_shows_at_work_and_is_clicked_there`, `the_spare_keys_at_work_are_the_menu`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back`, `a_wide_typed_line_keeps_off_the_keys`, `a_long_typed_line_keeps_the_start_of_its_label`, `a_cut_label_ends_in_an_ellipsis` |
 | **The panel shows the tree** | Unless hidden, every frame shows the tree, as many rows as the panel has room for and always the row marked, with sessions marked and folds kept. | `the_panel_shows_the_tree` |
 | **A tab draws its own** | A session's tab draws the session and its processes, the `/` tab the plain processes directly under it, and a session only its own tab. | `a_tab_draws_its_own` |
 | **A tab goes with its path** | The tree sending a path's end closes its tab; a second frontend's `NoTab` is dropped. A path merely missing from the tree hides its tab and leaves it in the view, since it may be saved and not read yet: it comes back with the path. | `a_gone_paths_tab_is_closed`, `a_missing_paths_tab_stays_in_the_view`, `a_view_ahead_of_the_tree_closes_nothing`, `unknown_closes_no_tab`, `a_failed_close_is_not_made_again_at_once`, `tabs_stay_until_the_tree_is_live`, `a_pending_session_keeps_its_tab` |
-| **Colour stays godel's** | The panel, tabs, borders and bar use only the terminal's ANSI colours, and no process cell is changed. | `chrome_uses_ansi_colours`, `process_cells_are_never_themed` |
-| **A mark covers no cell** | A pane that is exited, saved or out of date draws its mark on a row above its screen, so a screen the size of its pane loses its last row while marked. | `an_exited_and_a_saved_pane`, `a_stale_pane_and_what_is_left_out` snapshots |
-| **Keys reach the focus only** | Every key outside a prefix sequence, the panel, arrange mode, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus`, `arrange_keys_reach_no_process` |
-| **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start`, `NewSession`, `NextTab` or the panel's Enter, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout` |
+| **Colour stays godel's** | The panel, tabs, borders, the lines between panes and the bar use only the terminal's ANSI colours, and no process cell is changed but by a selection, which reverses the cells of the screen it holds, or by the mark of a live pane scrolled back, which lies over its first row. | `chrome_uses_ansi_colours`, `the_lines_join_and_light_along_the_pane_in_focus`, `process_cells_are_never_themed`, `a_drag_selects_and_a_release_copies`, `a_selection_stays_on_a_screen_smaller_than_its_pane`, `the_wheel_reads_a_panes_history_and_a_key_comes_back` |
+| **A mark covers no cell of a pane not live** | A pane that is exited, saved or out of date draws its mark on a row above its screen, so a screen the size of its pane loses its last row while marked. | `an_exited_and_a_saved_pane`, `a_stale_pane_and_what_is_left_out` snapshots |
+| **Keys reach the focus only** | Every key but Alt with an arrow, outside a prefix sequence, the panel, arrange mode, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus`, `arrange_keys_reach_no_process`, `alt_and_an_arrow_move_focus_and_reach_no_process` |
+| **What is drawn is what is clicked** | A click on a foot item, tab, panel row or its fold mark acts on the thing drawn there, at any width and however the panel has scrolled, and a press on a float's border focuses it and selects nothing. Only the left button presses anything but a pane; another does what the left does on a pane, but selects nothing, and while the mouse is held it goes only to the process holding it. While a line or a confirmation waits only the foot answers. | `every_foot_item_is_pressed_where_it_is_drawn`, `every_panel_fold_mark_is_pressed_where_it_is_drawn`, `a_foot_button_does_what_its_key_does`, `a_click_on_a_tab_shows_it`, `a_click_on_a_panel_row_focuses_opens_or_folds`, `a_click_lands_on_the_row_drawn_when_the_panel_has_scrolled`, `a_press_on_a_floats_border_focuses_it_and_selects_nothing`, `another_button_acts_only_on_a_pane`, `a_line_or_a_confirmation_takes_only_the_foot`, `a_waiting_confirmation_keeps_the_mouse_from_processes`, `a_click_with_an_error_showing_lands_on_what_is_drawn`, `the_foot_answers_on_a_terminal_of_two_rows`, `the_not_shown_note_is_no_tab`, `a_long_tab_line_does_not_overflow` |
+| **The mouse goes where a process asked** | A press of any button on a pane gives it focus; in `Arrange` that is all, and no process gets a report. Otherwise a process that asked for mouse reports gets those of each button in its own form and cells, and a drag and release follow their press wherever they land. One that did not gets no report. | `the_mouse_reaches_a_process_that_asked_at_its_own_cell`, `a_mouse_report_keeps_to_what_the_process_asked_for`, `a_click_on_a_pane_gives_it_focus_and_reaches_no_process_that_did_not_ask`, `a_press_of_any_button_on_a_pane_gives_it_focus`, `a_press_of_any_button_in_arrange_reaches_no_process`, `a_process_keeps_its_drag_through_another_buttons_release`, `the_wheel_reaches_a_process_that_asked`, `another_button_keeps_its_release`, `the_oldest_reports_carry_no_modifier_and_no_wheel` |
+| **A drag copies what it selects** | A drag over a pane whose process did not ask selects its text, and the release copies it to the user's terminal by `OSC 52`; a click or a drag over blanks copies nothing, a key clears the selection, another button pressed during the drag leaves it to finish, and a selection stays on the process's screen. | `a_drag_selects_and_a_release_copies`, `a_click_copies_nothing`, `a_drag_over_blanks_copies_nothing`, `a_selection_stays_on_a_screen_smaller_than_its_pane`, `a_copy_reaches_the_clipboard_by_osc_52`, `another_button_during_a_drag_keeps_the_selection` |
+| **The wheel reads, and a key comes back** | Over a pane whose process did not ask for the wheel, or asked in the oldest mode, which cannot carry it ([ctlseqs](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): X10 reports buttons 1 to 3), the wheel sends arrows to a full-screen program and otherwise moves through the pane's own history, marked with how far back it is: over the first row of a live pane, and beside the mark of one that is not. A key or paste sent to the pane returns it to the live screen. | `the_wheel_reads_a_panes_history_and_a_key_comes_back`, `the_wheel_on_a_full_screen_program_sends_arrows`, `the_wheel_over_a_process_whose_reports_carry_none_is_as_if_it_did_not_ask`, `a_pane_not_live_scrolled_back_is_marked` |
+| **A line divides tiled panes** | One line of cells lies between neighbouring tiled panes, joined where lines meet and to the panel's edge, and bright along the pane in focus. A process's size excludes it. | `a_line_runs_between_panes_and_takes_no_cell_of_theirs`, `the_lines_join_and_light_along_the_pane_in_focus`, `a_line_meets_the_panels_edge_in_a_tee` |
+| **The menu needs no letter** | Arrows walk the menu, Enter does the item they are on, which is drawn bright whether or not its words show, and in the panel left folds, right unfolds or leaves. | `the_arrows_walk_the_menu_and_enter_does_its_item`, `the_menu_item_the_arrows_are_on_shows_when_its_words_gave_way`, `the_arrows_fold_a_panel_row_and_right_leaves` |
+| **The cursor shows only where keys go** | The process's cursor is drawn in `Work` and a typed line's at the foot; in the panel, the menu, arrange mode and a confirmation none is. | `the_cursor_shows_only_where_keys_go` |
+| **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start`, `NewSession`, `NextTab`, the panel's Enter, a click or Alt with an arrow, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. What the frontend last asked of a tab's arrangement is drawn in place of the view's only until a watched view holds it, or its calls are all answered and a view has arrived since the last was made, or the last call fails. | `an_open_answer_keeps_a_newer_view`, `quick_moves_build_on_each_other`, `a_view_that_holds_the_arrange_before_its_answer_ends_it`, `a_view_that_skips_an_arrange_stands`, `an_answer_with_no_view_since_keeps_the_ask`, `a_view_of_an_older_arrange_keeps_the_newer_while_calls_remain`, `a_view_before_a_newer_arrange_does_not_end_it`, `a_failed_arrange_goes_back_to_the_view`, `a_failed_arrange_keeps_a_newer_one`, `an_older_answer_of_the_same_value_is_not_the_newest` |
 | **A tab is drawn by its arrangement** | The frontend lays out the tab shown by the arrangement it holds for it. | `a_tab_is_laid_out_by_its_arrangement` |
 | **Arranging stores only a change** | The first change on a default tab starts from `adopt`, so it stores what the screen already shows; a change that changes nothing, such as a move at an edge, and a process started in a default tab, store nothing and make no call; `d` stores the default. Arrange mode opens with or without a process in focus, and Esc leaves it. | `the_first_arrow_on_a_default_tab_stores_what_the_screen_shows`, `a_change_of_nothing_is_not_sent`, `arrange_opens_with_nothing_in_focus`, `an_arrow_at_the_edge_of_a_default_tab_stores_nothing`, `an_arrow_at_the_edge_of_a_float_stores_nothing`, `a_process_started_in_a_default_tab_stores_nothing`, `d_puts_the_tab_back_to_its_default`, `esc_leaves_arrange`, `an_arrange_reaches_the_mux` |
@@ -246,7 +265,7 @@ one.
 | **A dropped stream recovers** | An attach that ends while its process runs, and a watch that ends, is made again, so panes show the current screen and the tree and view are current; what a stream dropped or made again had already sent never reaches the frontend; a daemon of another build makes the frontend give back the terminal and exit, saying why. | `ended_attach_is_made_again`, `ended_watch_is_made_again`, `an_old_streams_items_are_dropped`, `mismatch_exits_saying_why` |
 | **An exit shows, an end leaves** | An exited process keeps its pane, its last screen and its exit code, and a saved one a pane that says so, until a process starts or runs again at its path and the pane shows that one; an ended one leaves the tab. | `exit_keeps_the_pane`, `saved_shows_and_runs`, `restarted_path_is_attached_again`, `end_removes_the_pane` |
 | **A view is never named as a part** | `godel [view]` refuses a view named `hub`, `workspaces`, `mux`, `bridge`, `daemon` or `board`, so `godel <part>` is always the part. Serves the system's [Daemon](../../docs/design.md#daemon) rule. | `a_view_named_as_a_part_is_refused`, godel test `a_part_is_never_a_view` |
-| **The terminal is given back** | On every exit, an error or a panic included, the frontend ends a synchronized update, leaves the alternate screen and bracketed paste, turns alternate scroll on, and shows the cursor; once it has exited, a panic is the panic hook's before it alone. | `terminal_is_restored_on_every_exit` |
+| **The terminal is given back** | On every exit, an error or a panic included, the frontend ends a synchronized update, turns mouse reports off, leaves the alternate screen and bracketed paste, turns alternate scroll on, and shows the cursor; once it has exited, a panic is the panic hook's before it alone. | `terminal_is_restored_on_every_exit` |
 | **The frontend calls as the user** | The frontend refuses to start inside godel, where `GODEL_PATH` is set, so it calls as `/`. | `inside_godel_is_refused` |
 | **A restarted daemon gets the calls** | Once a stream the frontend holds to a daemon ends, its next call to that daemon goes on a new connection, so a daemon started again gets it, and it does not fail. | `a_call_after_a_restart_reaches_the_new_daemon` |
 | **Typing never waits for an end** | Workspaces' `end`, with `start` and `run`, goes on a connection apart from `send`, so a key reaches `send` while one is still answering. | `a_slow_end_does_not_hold_up_typing` |
@@ -358,12 +377,20 @@ longer drawn is detached.
 
 | when | the frontend |
 |---|---|
-| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's, `daemon` or `board`, or `name` is not a segment; else turns on raw mode, the alternate screen and bracketed paste, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
+| it starts as `godel [name]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's, `daemon` or `board`, or `name` is not a segment; else turns on raw mode, the alternate screen, bracketed paste and mouse reports, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
 | the view watch sends a view | adopts it, the only view it adopts; a shown tab no longer in it gives way to the next tab, the first after the last; a view with no tabs opens a tab of `/` |
 | no tab of the view is left to show | opens a tab of `/` |
 | the tree watch is `Live`, first or again | takes the tree it sent as the whole tree |
-| the prefix is pressed | the foot bar shows the actions and their keys; the next key is the action, and any key it does not bind cancels |
-| `Panel` | shows the panel and moves into it, on the row of the tab shown: arrows move, Enter on a session or `/` calls `open`, shows the tab once a view the watch sends holds it, and leaves; on a process the tab shown hides, or on that tab's own row when its session is hidden, tiles it again in that tab and leaves; on a plain process otherwise it does nothing; Space folds, `e` is `End` of the selected process, Esc leaves |
+| the prefix is pressed, or the foot's `Ctrl+Space` clicked | the foot bar shows the menu, on its first item: a letter does its item, arrows walk it and Enter does the item they are on, a click does the one clicked, and any other key cancels |
+| Alt with an arrow | focuses the nearest pane that way sharing part of an edge; left of the leftmost pane moves into the panel, when it is shown |
+| a press on a tab | shows it |
+| a press on a panel row | a drawn process takes focus; otherwise as Enter on it; on its fold mark it folds or unfolds |
+| a press on a float's border | gives it focus, and selects nothing |
+| a press on a pane | gives it focus. In `Arrange` that is all. Otherwise a process that asked gets the report, and every drag and release that follow until that button's release; or else a drag of the left button selects |
+| a press of the right or middle button | on a pane, as a press of the left there, but it selects nothing; while the mouse is held, goes only to the process holding it, if any; elsewhere, does nothing |
+| a release of a selection | copies its text by `OSC 52`, unless it never left its first cell |
+| the wheel over a pane | as **The wheel reads, and a key comes back** says |
+| `Panel` | shows the panel and moves into it, on the row of the tab shown: up and down move, left folds, right unfolds or else leaves, Enter on a session or `/` calls `open`, shows the tab once a view the watch sends holds it, and leaves; on a process the tab shown hides, or on that tab's own row when its session is hidden, tiles it again in that tab and leaves; on a plain process otherwise it does nothing; Space folds, `e` is `End` of the selected process, Esc leaves |
 | `Fold` | shows or hides the panel, and lays out again |
 | `NewSession` | reads a name at the foot, then a folder filled in with `opened`; a name that is not a segment, or a folder that is not absolute, is shown as such and starts nothing. Starts the session as `godel bridge claude` at the size of the area and holds it as `pending`; once `start` answers, opens its tab and shows it, so a refused start leaves no tab |
 | the tree does not hold a tab's path | hides the tab, but for `/`, a path `pending`, and every tab while the tree is not live |
@@ -394,7 +421,7 @@ longer drawn is detached.
 
 - **`open` on a plain process's path is not refused,** since the core knows no tree;
   the frontend never offers it, and such a tab draws what the frontend gives it.
-- **A tree taller than the panel shows only the rows around the one marked,** and
+- **A tree taller than the panel shows a window of rows that keeps the one marked in view,** and
   a long name is cut. The panel takes 24 columns of a terminal that may already
   be narrow; `Fold` gives them back.
 - **The panel's selection is a row number,** so a process starting above it moves
@@ -411,9 +438,9 @@ longer drawn is detached.
 - **A session's processes need width:** on a terminal under 84 columns with the
   panel shown, a session's area has no room for its right third, so its processes
   are left out and counted; `Fold` gives the columns back.
-- **The foot bar has one row:** a message at the left, the keys at the right; the
-  keys alone fit on a terminal of 22 columns or more, and the words beside them
-  take the room left, for as many leading keys as fit.
+- **The foot bar has one row:** the keys alone fit on a terminal of 22 columns or
+  more, and the words beside them take the room left, for as many leading keys as
+  fit.
 - **A terminal under 22 columns cuts the foot:** the last keys of the widest
   mode's foot are lost; narrower modes lose theirs at their own widths.
 - **A folder `godel` cannot read stops it at the start,** since a new session's
@@ -431,8 +458,9 @@ longer drawn is detached.
 - **Keys typed while workspaces is down are lost,** by the same rule: each `send`
   fails once, at the foot, and none is kept to send later.
 - **A `send`'s failure stays at the foot after its daemon is back,** until the
-  next key: a watch coming back clears only what the watch said at the foot.
-- **`Esc` in `Work` goes to the process,** like every key but the prefix, so a
+  next key, or press of the left button or of another on a pane: a watch coming back clears only what the watch said at the foot.
+- **`Esc` in `Work` goes to the process,** like every key but the prefix and Alt
+  with an arrow, so a
   readline shell takes it and the next key as one Meta key, which inserts nothing:
   the first key after a stray `Esc` looks lost, however long after, and a `send`
   that failed in between does not count as that key. Bash in a bare terminal does
@@ -466,8 +494,6 @@ longer drawn is detached.
 - **The frontend gives alternate scroll back on, whatever it was before.**
 - **A frontend's shown tab and focus are not kept;** a frontend started again
   shows the first tab, with focus on the first process in tree order.
-- **The frontend keeps no scrollback,** so the history an agent CLI writes to
-  its main screen cannot be scrolled back to in it. Deferred, first of all.
 - **Zooming a pane, and layout rules processes ask for, are deferred.**
 - **A tab with many processes leaves some out;** `h` sets a pane aside.
 - **Sizes are not user-set:** weights change only as a move changes them, and a
@@ -481,15 +507,25 @@ longer drawn is detached.
   since the last call was made or after the answers, since it may be the last
   there is. The view that holds the newest follows, and a move in that gap builds
   on the older one.
-- **No mouse.** The frontend takes no mouse reports, so the user's terminal
-  selects text itself, and a process that asks for mouse reports gets none.
-  Deferred.
+- **Copying needs a terminal that takes `OSC 52`.** On one that does not, a drag
+  selects and nothing reaches the clipboard. Shift with a drag is the terminal's
+  own selection, which every terminal keeps.
+- **A selection is of cells, not text.** Output that arrives during a drag moves
+  the text under it.
+- **A pane's history starts at its attach,** since workspaces sends a screen, not
+  its history, and a new `Screen` or tab shown starts it again, so what a process
+  wrote before the frontend attached cannot be scrolled back to.
+- **A pane keeps a bounded history;** the oldest rows past it are dropped.
+- **A process that asks for every motion gets only drags,** since the frontend
+  asks its own terminal for no bare motion.
+- **Dragging a line or a float's border does nothing.** Resizing by mouse is
+  deferred, as is the process's cursor shape, and searching the history.
 - **Keypad keys arrive as their main keys,** and modified keys in their older
   form: Shift-Enter reaches a process as Enter, since
   [workspaces](../../workspaces/docs/design.md) does not answer the newer
   keyboard protocol's question.
 - **Processes get no focus reports,** and the frontend does not follow its own
-  terminal's focus.
-- **Nothing passes through but keys and screens.** Clipboard writes, links,
+  terminal's focus. Deferred.
+- **Nothing passes through but keys, mouse reports and screens.** Clipboard writes, links,
   titles, bells, notifications and a process's own synchronized updates are
   dropped, and a tab not shown shows no sign of activity. Deferred.

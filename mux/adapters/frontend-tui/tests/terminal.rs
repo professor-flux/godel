@@ -1,15 +1,17 @@
 //! The terminal is given back on every exit: the guard's drop, and the panic
-//! hook before the panic prints, while the frontend runs.
+//! hook before the panic prints, while the frontend runs; and a copy reaches
+//! its clipboard.
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use mux_frontend_tui::terminal::{Restore, install_panic_hook_writing};
+use mux_frontend_tui::terminal::{Restore, copy, install_panic_hook_writing};
 
 /// What gives the terminal back, by xterm's control sequences: a synchronized
-/// update ended, alternate scroll on, bracketed paste off, the main screen,
+/// update ended, mouse reports off, alternate scroll on, bracketed paste off, the main screen,
 /// the cursor shown. Raw mode writes no bytes.
-const GIVEN_BACK: &[u8] = b"\x1b[?2026l\x1b[?1007h\x1b[?2004l\x1b[?1049l\x1b[?25h";
+const GIVEN_BACK: &[u8] =
+    b"\x1b[?2026l\x1b[?1006l\x1b[?1002l\x1b[?1007h\x1b[?2004l\x1b[?1049l\x1b[?25h";
 
 /// A writer the test reads after the guard and the hook wrote to it.
 #[derive(Clone, Default)]
@@ -40,7 +42,13 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn terminal_is_restored_on_every_exit() {
     let mut out = Vec::new();
     drop(Restore::enter(&mut out).expect("enters"));
-    for set in [&b"\x1b[?1049h"[..], b"\x1b[?2004h", b"\x1b[?1007l"] {
+    for set in [
+        &b"\x1b[?1049h"[..],
+        b"\x1b[?2004h",
+        b"\x1b[?1007l",
+        b"\x1b[?1002h",
+        b"\x1b[?1006h",
+    ] {
         assert!(find(&out, set).is_some(), "{out:?} sets {set:?}");
     }
     assert!(out.ends_with(GIVEN_BACK), "{out:?}");
@@ -72,4 +80,13 @@ fn terminal_is_restored_on_every_exit() {
     assert!(std::panic::catch_unwind(|| panic!("after the frontend")).is_err());
     drop(std::panic::take_hook());
     assert_eq!(&shared.bytes()[before..], b"PANIC");
+}
+
+/// `OSC 52 ; c ; <base64> BEL`, by xterm's control sequences: the clipboard,
+/// and the text in base64.
+#[test]
+fn a_copy_reaches_the_clipboard_by_osc_52() {
+    let mut out = Vec::new();
+    copy(&mut out, "hi").expect("writes");
+    assert_eq!(out, b"\x1b]52;c;aGk=\x07");
 }

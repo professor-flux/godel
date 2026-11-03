@@ -1,5 +1,5 @@
 //! The frontend's logic is pure: no file under `src/logic/` names a module that
-//! makes effects or reads facts, and of crossterm it names only the key types.
+//! makes effects or reads facts, and of crossterm it names only the key and mouse types.
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,15 @@ const EFFECTS: [&str; 25] = [
 
 /// All the logic may take from crossterm: `crossterm::event::{…}` naming only
 /// these, so a read or poll of the terminal cannot slip into the list.
-const CROSSTERM: [&str; 4] = ["KeyCode", "KeyEvent", "KeyEventKind", "KeyModifiers"];
+const CROSSTERM: [&str; 7] = [
+    "KeyCode",
+    "KeyEvent",
+    "KeyEventKind",
+    "KeyModifiers",
+    "MouseButton",
+    "MouseEvent",
+    "MouseEventKind",
+];
 
 /// Each use of crossterm in `text`, outside a line comment, that names more
 /// than [`CROSSTERM`].
@@ -45,10 +53,14 @@ fn crossterm_beyond_keys(text: &str) -> Vec<String> {
     for line in text.lines() {
         let code = line.split("//").next().unwrap_or_default();
         for (at, _) in code.match_indices("crossterm") {
-            let named = code[at..]
-                .strip_prefix("crossterm::event::{")
+            let path = code[at..].strip_prefix("crossterm::event::");
+            let named = path
+                .and_then(|rest| rest.strip_prefix('{'))
                 .and_then(|rest| rest.split_once('}'))
-                .map(|(list, _)| list);
+                .map(|(list, _)| list)
+                .or(path
+                    .and_then(|rest| rest.split_once(';'))
+                    .map(|(one, _)| one));
             let only_keys = named.is_some_and(|list| {
                 list.split(',')
                     .map(str::trim)
