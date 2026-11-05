@@ -3,6 +3,7 @@
 //! It records a session's state as the harness reports moments, and tells the
 //! agent what to publish. The contract is `bridge/docs/design.md`.
 
+mod conversation;
 mod moment;
 mod settings;
 mod told;
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wire::{Path, Segment, schema_of};
 
+pub use conversation::{Conversation, is_message, resumes};
 pub use moment::{EVENTS, Moment};
 pub use settings::{AUTO_MEMORY_OFF, settings};
 pub use told::{LIMIT, rules};
@@ -44,6 +46,11 @@ impl Session {
     /// The path every memory of the session sits under.
     pub fn memories(&self) -> Path {
         self.topic("memory")
+    }
+
+    /// The topic that keeps the conversation the session runs.
+    pub fn conversation(&self) -> Path {
+        self.topic("conversation")
     }
 }
 
@@ -268,7 +275,23 @@ pub fn declares(session: &Session) -> Vec<(Path, Value)> {
             session.topic("report"),
             json!({"kind": "Series", "shape": schema_of::<Report>()}),
         ),
+        (session.conversation(), state(schema_of::<Conversation>())),
     ]
+}
+
+/// What keeps the session's `conversation`: a start, which a resume, clear or
+/// fork also is, and a prompt, so a session whose start was not kept is kept
+/// at its next message. Keeping it ends a resume that was begun.
+pub fn kept(
+    session: &Session,
+    moment: &Moment,
+    conversation: Option<&Conversation>,
+) -> Option<(Path, Value)> {
+    if !matches!(moment, Moment::Started | Moment::Prompted) {
+        return None;
+    }
+    let value = serde_json::to_value(conversation?).ok()?;
+    Some((session.conversation(), value))
 }
 
 /// What `moment` does, given what the hub holds.
@@ -372,19 +395,27 @@ async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> 
     held
 }
 
-/// Runs `moment` and gives what the agent is told. A call that fails is left
-/// behind, so the agent is told what it can be whatever the hub does.
-pub async fn run<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> Option<String> {
+/// Runs `moment`, in `conversation`, and gives what the agent is told. A call
+/// that fails is left behind, so the agent is told what it can be whatever the
+/// hub does.
+pub async fn run<T: Topics>(
+    topics: &mut T,
+    session: &Session,
+    moment: &Moment,
+    conversation: Option<&Conversation>,
+) -> Option<String> {
     if matches!(moment, Moment::Started | Moment::Prompted) {
+        // A refused declare leaves the others; the deadline bounds a hub
+        // that does not answer.
         for (topic, schema) in declares(session) {
-            if topics.declare(&topic, schema).await.is_err() {
-                break;
-            }
+            let _ = topics.declare(&topic, schema).await;
         }
     }
     let held = held(topics, session, moment).await;
     let step = step(session, moment, &held);
-    for (topic, value) in step.publish {
+    let kept = kept(session, moment, conversation);
+    // The status goes first, so a conversation the hub refuses never holds it up.
+    for (topic, value) in step.publish.into_iter().chain(kept) {
         if topics.publish(&topic, value).await.is_err() {
             break;
         }

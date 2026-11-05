@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bridge::{Moment, Session, run};
+use bridge::{Conversation, Moment, Session, run};
 use bridge_topics_hub::{DEADLINE, HubTopics};
 use serde_json::{Map, Value, json};
 use tokio::net::UnixListener;
@@ -57,6 +57,11 @@ impl Handler for Calls {
             .to_owned();
         Ok(Answer::Value(match method {
             "declare" => {
+                let kind = &params["schema"]["kind"];
+                let earlier = memory.declared.get(&topic).and_then(|d| d.last());
+                if earlier.is_some_and(|schema| &schema["kind"] != kind) {
+                    return Err(Fault::refused("KindFixed", "a topic keeps its kind"));
+                }
                 memory
                     .declared
                     .entry(topic)
@@ -122,7 +127,13 @@ fn session() -> Session {
 async fn every_call_is_made_as_godel_path() {
     let stand = Stand::start().await;
     let session = session();
-    run(&mut stand.topics(&session), &session, &Moment::Started).await;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        &Moment::Started,
+        None,
+    )
+    .await;
     let memory = stand.memory.lock().unwrap();
     assert!(!memory.callers.is_empty());
     assert!(
@@ -136,7 +147,13 @@ async fn every_call_is_made_as_godel_path() {
 async fn a_prompt_declares_the_topics() {
     let stand = Stand::start().await;
     let session = session();
-    run(&mut stand.topics(&session), &session, &Moment::Prompted).await;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        &Moment::Prompted,
+        None,
+    )
+    .await;
     let memory = stand.memory.lock().unwrap();
     assert_eq!(
         memory.entries["/notes/status"]["value"],
@@ -149,9 +166,15 @@ async fn a_prompt_declares_the_topics() {
 async fn a_moment_after_the_first_declares_nothing_more() {
     let stand = Stand::start().await;
     let session = session();
-    run(&mut stand.topics(&session), &session, &Moment::Started).await;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        &Moment::Started,
+        None,
+    )
+    .await;
     stand.memory.lock().unwrap().calls.clear();
-    run(&mut stand.topics(&session), &session, &Moment::Ran).await;
+    run(&mut stand.topics(&session), &session, &Moment::Ran, None).await;
     assert_eq!(stand.memory.lock().unwrap().calls, ["publish"]);
 }
 
@@ -159,8 +182,14 @@ async fn a_moment_after_the_first_declares_nothing_more() {
 async fn a_report_stands_against_the_turn_across_processes() {
     let stand = Stand::start().await;
     let session = session();
-    run(&mut stand.topics(&session), &session, &Moment::Prompted).await;
-    run(&mut stand.topics(&session), &session, &Moment::Ran).await;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        &Moment::Prompted,
+        None,
+    )
+    .await;
+    run(&mut stand.topics(&session), &session, &Moment::Ran, None).await;
     {
         let mut memory = stand.memory.lock().unwrap();
         memory.seq += 1;
@@ -172,8 +201,14 @@ async fn a_report_stands_against_the_turn_across_processes() {
             }),
         );
     }
-    run(&mut stand.topics(&session), &session, &Moment::Ran).await;
-    run(&mut stand.topics(&session), &session, &Moment::Stopped).await;
+    run(&mut stand.topics(&session), &session, &Moment::Ran, None).await;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        &Moment::Stopped,
+        None,
+    )
+    .await;
     let memory = stand.memory.lock().unwrap();
     assert_eq!(
         memory.entries["/notes/status"]["value"],
@@ -187,7 +222,13 @@ async fn a_hung_hub_ends_the_moment() {
     stand.silent.store(true, Ordering::SeqCst);
     let session = session();
     let began = Instant::now();
-    let told = run(&mut stand.topics(&session), &session, &Moment::Started).await;
+    let told = run(
+        &mut stand.topics(&session),
+        &session,
+        &Moment::Started,
+        None,
+    )
+    .await;
     assert!(
         began.elapsed() < DEADLINE + Duration::from_secs(1),
         "{:?}",
@@ -201,6 +242,57 @@ async fn no_hub_still_tells_the_rules() {
     let dir = tempfile::tempdir().unwrap();
     let session = session();
     let mut topics = HubTopics::new(dir.path().join("none.sock"), Build(BUILD.into()), &session);
-    let told = run(&mut topics, &session, &Moment::Started).await;
+    let told = run(&mut topics, &session, &Moment::Started, None).await;
     assert!(told.is_some_and(|text| text.contains("/notes/report")));
+}
+
+#[tokio::test]
+async fn a_conversation_is_kept_after_the_status() {
+    let stand = Stand::start().await;
+    let session = session();
+    let conversation = Conversation {
+        id: "0c72da8c-b336-4d38-9d45-ecde1d4decd9".into(),
+        transcript: "/t/c1.jsonl".into(),
+        resuming: false,
+    };
+    let moment = &Moment::Prompted;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        moment,
+        Some(&conversation),
+    )
+    .await;
+    let memory = stand.memory.lock().unwrap();
+    let kept = &memory.entries["/notes/conversation"];
+    assert_eq!(kept["value"], serde_json::to_value(&conversation).unwrap());
+    assert!(kept["seq"].as_u64() > memory.entries["/notes/status"]["seq"].as_u64());
+}
+
+#[tokio::test]
+async fn a_refused_declare_leaves_the_others() {
+    let stand = Stand::start().await;
+    let session = session();
+    stand
+        .memory
+        .lock()
+        .unwrap()
+        .declared
+        .insert("/notes/tasks".into(), vec![json!({"kind": "Series"})]);
+    let conversation = Conversation {
+        id: "0c72da8c-b336-4d38-9d45-ecde1d4decd9".into(),
+        transcript: "/t/c1.jsonl".into(),
+        resuming: false,
+    };
+    let moment = &Moment::Prompted;
+    run(
+        &mut stand.topics(&session),
+        &session,
+        moment,
+        Some(&conversation),
+    )
+    .await;
+    let memory = stand.memory.lock().unwrap();
+    assert!(memory.entries.contains_key("/notes/conversation"));
+    assert!(memory.declared.contains_key("/notes/report"));
 }

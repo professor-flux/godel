@@ -13,6 +13,10 @@ use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(20);
 const SESSION: &str = "/notes";
+const C1: &str = "0c72da8c-b336-4d38-9d45-ecde1d4decd9";
+const C2: &str = "327b94c6-121f-4f79-bf09-7122a237c2e2";
+/// What a transcript's first records look like, its first message last.
+const MESSAGE: &str = "{\"type\":\"permission-mode\"}\n{\"type\":\"user\",\"message\":{}}\n";
 
 struct Home {
     dir: tempfile::TempDir,
@@ -45,6 +49,8 @@ impl Home {
             .env_remove("XDG_STATE_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("GODEL_PATH")
+            // A test run from inside a godel session inherits it.
+            .env_remove("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
             .stdin(Stdio::null());
         command
     }
@@ -89,6 +95,39 @@ impl Home {
         let output = self.verb(Some(SESSION), "hook", &input);
         assert!(output.status.success(), "{output:?}");
         output
+    }
+
+    /// Sends `event` as the session, in the conversation `id` kept in
+    /// `transcript`.
+    fn in_conversation(&self, event: &str, id: &str, transcript: &Path) {
+        let input = json!({
+            "hook_event_name": event,
+            "source": "startup",
+            "session_id": id,
+            "transcript_path": transcript,
+        });
+        let output = self.verb(Some(SESSION), "hook", &input);
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// A transcript the agent keeps, at `name`, holding a message.
+    fn transcript(&self, name: &str) -> PathBuf {
+        self.transcript_of(name, MESSAGE)
+    }
+
+    /// A transcript the agent keeps, at `name`, holding `records`.
+    fn transcript_of(&self, name: &str, records: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, records).unwrap();
+        path
+    }
+
+    /// The arguments the stand-in agent was given after the settings.
+    fn given(&self) -> Vec<String> {
+        let args = self.read("args");
+        let args: Vec<String> = args.lines().map(str::to_owned).collect();
+        assert_eq!(args[0], "--settings");
+        args[2..].to_vec()
     }
 
     /// The value of the session's topic `name`, as the user reads it.
@@ -295,4 +334,108 @@ fn a_missing_claude_exits_127() {
     std::fs::create_dir(&empty).unwrap();
     let output = home.claude(&empty, Some(SESSION));
     assert_eq!(output.status.code(), Some(127), "{output:?}");
+}
+
+#[test]
+fn a_reopened_session_resumes_its_conversation() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let first = home.transcript("first.jsonl");
+    home.in_conversation("SessionStart", C1, &first);
+    assert_eq!(
+        home.latest("conversation"),
+        json!({"id": C1, "transcript": first, "resuming": false})
+    );
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--resume", C1, "--model", "x"]);
+
+    // A clear, or a session whose start was not kept, is kept at its next
+    // message.
+    let second = home.transcript("second.jsonl");
+    home.in_conversation("UserPromptSubmit", C2, &second);
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--resume", C2, "--model", "x"]);
+}
+
+#[test]
+fn a_resume_that_never_started_is_not_tried_again() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let transcript = home.transcript("c1.jsonl");
+    home.in_conversation("SessionStart", C1, &transcript);
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--resume", C1, "--model", "x"]);
+    assert_eq!(home.latest("conversation")["resuming"], json!(true));
+
+    // The stand-in fired no moment, as an agent that refused the id would not.
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--model", "x"]);
+
+    // A resume that starts keeps the conversation again.
+    home.in_conversation("SessionStart", C1, &transcript);
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--resume", C1, "--model", "x"]);
+}
+
+#[test]
+fn a_transcript_with_no_message_starts_fresh() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let records = "{\"type\":\"permission-mode\"}\n{\"type\":\"file-history-snapshot\"}\n";
+    let empty = home.transcript_of("empty.jsonl", records);
+    home.in_conversation("SessionStart", C1, &empty);
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--model", "x"]);
+}
+
+#[test]
+fn a_lost_transcript_starts_fresh() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let gone = home.dir.path().join("gone.jsonl");
+    home.in_conversation("SessionStart", C1, &gone);
+    assert_eq!(home.latest("conversation")["id"], json!(C1));
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--model", "x"]);
+}
+
+#[test]
+fn a_new_session_starts_fresh() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.given(), ["--model", "x"]);
+}
+
+#[test]
+fn a_transcript_that_is_no_file_starts_fresh_at_once() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let pipe = home.dir.path().join("pipe.jsonl");
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    home.in_conversation("SessionStart", C1, &pipe);
+    assert_eq!(home.latest("conversation")["transcript"], json!(pipe));
+    let mut command = home.command();
+    command
+        .args(["bridge", "claude", "--model", "x"])
+        .env("PATH", &bin)
+        .env("GODEL_PATH", SESSION);
+    let mut child = command.spawn().unwrap();
+    let deadline = Instant::now() + WAIT;
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("a pipe as the transcript held up the start");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(home.given(), ["--model", "x"]);
 }

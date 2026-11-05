@@ -273,7 +273,9 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 5. **Coming back.** What runs is what the holders hold; the tree kept in the hub
    adds only the processes no holder holds. So after the machine restarts,
    workspaces shows every process it kept as kept but not running, and none runs
-   until the user, or a caller within reach, asks it to.
+   until the user, or a caller within reach, asks it to. A session run again
+   resumes, where it can, the conversation its
+   [bridge](../bridge/docs/design.md) kept.
 
 ## Governing invariants
 

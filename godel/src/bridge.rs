@@ -1,10 +1,13 @@
 //! `godel bridge <verb>`: a session's start and its moments.
 
-use std::io::{Read as _, Write as _};
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
-use bridge::{AUTO_MEMORY_OFF, Moment, Session, Usage, line, run, settings};
+use bridge::{
+    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, is_message, line, resumes,
+    run, settings,
+};
 use bridge_topics_hub::HubTopics;
 use serde_json::Value;
 use wire::{Build, Path};
@@ -12,6 +15,10 @@ use wire_rpc_socket::socket_path;
 
 /// The agent CLI a session runs.
 const AGENT: &str = "claude";
+/// How many of a transcript's records, and bytes, are read for a message; its
+/// first message comes within its first few records.
+const RECORDS_READ: usize = 1000;
+const BYTES_READ: u64 = 16 << 20;
 /// The exit code of a command that cannot be run.
 const NOT_RUN: u8 = 127;
 
@@ -39,10 +46,10 @@ fn given() -> Option<Value> {
 }
 
 /// Becomes the agent, with the bridge's settings inside a session and
-/// unchanged outside one.
-pub fn claude(args: &[String]) -> ExitCode {
+/// unchanged outside one. Inside one it resumes the session's conversation.
+pub async fn claude(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(AGENT);
-    if session().is_some()
+    if let Some(session) = session()
         && let Ok(program) = std::env::current_exe()
     {
         let program = program.to_string_lossy();
@@ -50,10 +57,46 @@ pub fn claude(args: &[String]) -> ExitCode {
             .arg("--settings")
             .arg(settings(&program).to_string())
             .env(AUTO_MEMORY_OFF.0, AUTO_MEMORY_OFF.1);
+        let kept = conversation(&session, build).await;
+        agent.args(resumes(args, kept.as_ref()));
     }
     let error = agent.args(args).exec();
     eprintln!("{AGENT} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
+}
+
+/// The conversation the session last ran, while its transcript holds a
+/// message; it is marked begun first, so one the agent refuses is not tried
+/// again.
+async fn conversation(session: &Session, build: Build) -> Option<Conversation> {
+    let mut topics = topics(session, build)?;
+    let entry = topics.latest(&session.conversation()).await.ok()??;
+    let kept = Conversation::held(&entry.value)?;
+    if !holds_a_message(std::path::Path::new(&kept.transcript)) {
+        return None;
+    }
+    if let Ok(begun) = serde_json::to_value(kept.begun()) {
+        // Unmarked, it is resumed all the same: a refusal then costs a start
+        // more, where a fresh start would lose the conversation.
+        let _ = topics.publish(&session.conversation(), begun).await;
+    }
+    Some(kept)
+}
+
+/// Whether the transcript at `path` is a plain file with a message among its
+/// first records; a pipe or a device is never opened, so it cannot hang a start.
+fn holds_a_message(path: &std::path::Path) -> bool {
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    std::io::BufReader::new(file.take(BYTES_READ))
+        .lines()
+        .take(RECORDS_READ)
+        .map_while(Result::ok)
+        .any(|line| is_message(&line))
 }
 
 /// Runs the moment on stdin; whatever fails, the agent is left to go on.
@@ -62,7 +105,13 @@ pub async fn hook(build: Build) -> ExitCode {
         && let Some(event) = given()
         && let Some(moment) = Moment::read(&event)
         && let Some(mut topics) = topics(&session, build)
-        && let Some(told) = run(&mut topics, &session, &moment).await
+        && let Some(told) = run(
+            &mut topics,
+            &session,
+            &moment,
+            Conversation::read(&event).as_ref(),
+        )
+        .await
     {
         // A harness that left has no use for it.
         let _ = write!(std::io::stdout(), "{told}");

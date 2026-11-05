@@ -13,10 +13,11 @@ wire. Its core is a pure `step`; `bridge-topics-hub` fills its `Topics` port, an
 drives it.
 
 ```
-frontend ── start ──▶ workspaces ──▶ godel bridge claude
-                                        └─ exec ─▶ claude, with hooks and status line
+frontend ── start ──▶ workspaces ──▶ godel bridge claude ◀── conversation ──▶ hub
+                                        └─ exec ─▶ claude, with hooks and status line,
+                                                   resuming the session's conversation
 
-claude ── a moment ──▶ godel bridge hook ── status, turn ──▶ hub
+claude ── a moment ──▶ godel bridge hook ── status, turn, conversation ──▶ hub
        ── a message ─▶ godel bridge line ── usage ─────────▶ hub
        ── its calls ─▶ godel hub <call> ── report, tasks, facts, memory ─▶ hub
 ```
@@ -26,13 +27,26 @@ claude ── a moment ──▶ godel bridge hook ── status, turn ──▶
 ### Commands
 
 ```
-godel bridge claude [arg…]   exec claude with the session's settings, passing arg… on
+godel bridge claude [arg…]   exec claude with the session's settings, resuming its
+                             conversation, passing arg… on
 godel bridge hook            read one moment from stdin; print what the agent is told
 godel bridge line            read the status line's input from stdin; print the line
 ```
 
 `claude` is the command a new session runs, so a kept session starts the same
-way again, with the settings of the build that starts it. `hook` and `line` are
+way again, with the settings of the build that starts it. Inside a session it
+resumes the conversation `<session>/conversation` keeps, with `--resume <id>`
+([CLI reference](https://code.claude.com/docs/en/cli-reference.md)), while that
+conversation's transcript is a plain file holding a message among its first
+1,000 records and 16 MiB. It first marks the conversation `resuming`, and the resumed
+session's start keeps it again, so a resume the agent refuses before its start
+is not tried a second time; where the hub does not take the mark, the next
+start tries it again. It adds no `--resume` where none is
+kept, where the kept one reads as none or is still marked `resuming`, where the
+transcript is gone, is no plain file or holds no message, or where the hub does not answer, so the
+agent starts a new conversation; nor where arg… name one themselves with
+`--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--from-pr`, `--teleport`
+or `--cloud`, so the agent runs that one. `hook` and `line` are
 what those settings name. Where `GODEL_PATH` is not set, `hook` and `line` do
 nothing, and `claude` execs the agent unchanged. A `claude` that cannot be run
 exits 127, as any command workspaces cannot run does.
@@ -48,6 +62,7 @@ holds a log.
 | `<session>/status` | state | bridge | `Status` |
 | `<session>/turn` | state | bridge | nothing; its entry's time is when the current turn began |
 | `<session>/usage` | state | bridge | `Usage` |
+| `<session>/conversation` | state | bridge | `Conversation`, the one the session last ran |
 | `<session>/report` | series | agent | `Report` |
 | `<session>/tasks` | state | agent | `Tasks`, the whole current list |
 | `<session>/facts/<name>` | state | agent | any shape the agent declares |
@@ -63,11 +78,16 @@ Report { summary : Text, produced : Text, checks : Text, needs_you : Text }
 Tasks  { tasks : [Task] }
 Task   { title : Text, state : Todo | Doing | Blocked | Done }
 Memory = Kept { title : Text, text : Text } | Deleted
+Conversation { id : Text, transcript : Text, resuming : Bool }
 ```
 
 | term | definition |
 |---|---|
 | `worked` | whether a tool ran in this turn |
+| `id` | the harness's `session_id`, a UUID: anything else reads as none |
+| `transcript` | the harness's `transcript_path`, the file the conversation is kept in |
+| `resuming` | whether `claude` began a resume of it that has not started; absent reads as `false` |
+| a message | a transcript record whose `type` is `user` or `assistant` |
 | `Mark` | `Missing` when a tool ran in the turn and no report's `Seq` follows `turn`'s |
 | `needs_you` | what is the user's to do, or empty |
 | `Usage` | what the harness's [status line](https://code.claude.com/docs/en/statusline.md) gives; a limit is absent until the first reply, and on plans that do not report it |
@@ -76,8 +96,8 @@ Memory = Kept { title : Text, text : Text } | Deleted
 
 | harness event ([hooks](https://code.claude.com/docs/en/hooks.md)) | the bridge |
 |---|---|
-| `SessionStart` | declares its topics, publishes `Idle`, and tells the agent its rules, tasks, last report and memories; after compaction, which can fall mid-turn, it only tells |
-| `UserPromptSubmit` | publishes `turn`, then `Working` |
+| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, and tells the agent its rules, tasks, last report and memories; after compaction, which can fall mid-turn, it only tells |
+| `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working` |
 | `PermissionRequest` | publishes `Waiting` |
 | `PostToolUse`, `PostToolUseFailure` | publishes `Working { worked : true }` |
 | `Stop` | publishes `Done`, with the `Mark` |
@@ -116,10 +136,18 @@ filled in, so the agent declares each topic it names.
 | **A report is judged against the turn** | a report looking old because a later tool moved `status`'s time | `a_report_after_a_tool_is_ok` |
 | **A turn with no tool owes no report** | a chat reply marked `Missing` | `a_turn_without_a_tool_owes_nothing` |
 | **Compaction leaves the turn alone** | a mid-turn compaction reading as `Idle`, and losing `worked` | `compaction_only_tells` |
-| **A subagent moves nothing** | background work turning `Done` back into `Working` | `a_subagents_moment_is_ignored` |
+| **A subagent moves nothing** | background work turning `Done` back into `Working`, or replacing the session's conversation | `a_subagents_moment_is_ignored`, `a_subagents_conversation_is_not_the_sessions` |
 | **A hung hub ends the moment** | a stuck call holding up the agent | `a_hung_hub_ends_the_moment`; each hook has a short `timeout`, and each moment one deadline for all its calls |
 | **A prompt declares the topics** | a lost `SessionStart` leaving every publish refused | `a_prompt_declares_the_topics` |
-| **A status or memory of unknown shape reads as none** | an upgrade's old value breaking a moment | `an_unknown_value_reads_as_none` |
+| **A status, memory or conversation of unknown shape reads as none** | an upgrade's old value breaking a moment or a start | `an_unknown_value_reads_as_none`, `a_held_conversation_reads_back` |
+| **A reopened session resumes its conversation** | a session coming back with only its report, and none of its history | `a_reopened_session_resumes_its_conversation`, `a_start_and_a_prompt_keep_the_conversation`, `only_a_start_and_a_prompt_keep_it`, `a_kept_conversation_is_resumed` |
+| **A conversation that cannot be resumed starts fresh** | a session that never starts again because its transcript is gone, holds no message, or is refused by the agent | `a_lost_transcript_starts_fresh`, `a_transcript_with_no_message_starts_fresh`, `a_resume_that_never_started_is_not_tried_again`, `a_begun_resume_is_not_tried_again`, `a_new_session_starts_fresh`, and `claude_execs_the_agent` with no hub |
+| **A resume that starts is kept again** | one refusal-proofing mark leaving every later reopen fresh | `a_resume_that_never_started_is_not_tried_again`, `keeping_a_conversation_ends_its_resume` |
+| **A pipe or device named as the transcript cannot hold up a start** | a value in the session's reach hanging every reopen | `a_transcript_that_is_no_file_starts_fresh_at_once` |
+| **A refused declare leaves the others** | a topic the session fixed to another kind leaving the conversation, or another topic, undeclared | `a_refused_declare_leaves_the_others` |
+| **A kept id is only an id** | a value in a session's reach read as a flag, a name or a search | `an_id_that_is_no_id_is_refused` |
+| **A conversation the arguments name wins** | a `--continue` or `--session-id` overridden by the kept one | `a_conversation_the_args_name_wins` |
+| **The conversation never holds up the status** | a refused conversation publish leaving `status` unmoved | `a_conversation_is_kept_after_the_status` |
 | **`claude` runs the agent** | a session that does not start, or starts changed outside godel | `claude_execs_the_agent`, `a_missing_claude_exits_127` |
 | **Settings name every moment** | a moment the table lists never reaching the bridge | `settings_name_every_moment` |
 | **Built-in memory is off** | two sources of memory | `claude_runs_without_auto_memory` |
@@ -156,7 +184,7 @@ its next start.** A hook runs the new `godel`, so
 until the daemon restarts its calls find no daemon of that build and do nothing.
 After it, the session's topics keep their declared shapes until `UserPromptSubmit`
 declares the new ones, and an agent told the old rules gets `Mismatch` until it
-is told again. The bridge treats a status or memory it does not know as none,
+is told again. The bridge treats a status, memory or conversation it does not know as none,
 and tells the agent its tasks and last report as they stand.
 
 ## 4. Open assumptions
@@ -198,10 +226,43 @@ and tells the agent its tasks and last report as they stand.
   in a session's reach could.
 - **A session that crashes publishes nothing,** so `status` goes stale, and only
   the tree shows it stopped.
-- **A reopened session is a new conversation.** Its kept command does not resume
-  the old one, so the agent has only what the hub tells it.
+- **The kept conversation is the last one started or prompted in the session,**
+  so after a `/clear`, a fork or a `/resume` inside it, the session resumes the
+  new one.
+- **A session that starts fresh keeps the new conversation at its first start or
+  message,** so after a transcript that moved, or a hub that did not answer, the
+  old conversation is reached only by `/resume` inside the session.
+- **Between replacing `godel` and restarting the daemon, a session starts fresh
+  and its new conversation is not kept,** since its hooks reach no daemon of
+  their build; once the builds match, the conversation kept before is resumed,
+  and the one run between is reached only by `/resume`.
+- **The agent refuses a resume before its start,** so a refusal costs one start:
+  the session exits, and its next start is fresh. Claude Code exits with "No
+  conversation found" for an unknown id, before any moment. A
+  resume that fails for another reason before the agent's start, such as a
+  sign-in that ended, also makes the next start fresh. An agent that fails after
+  its start, on a transcript it cannot load, would fail at every start, until the
+  transcript is moved away.
+- **A message in the transcript is taken as resumable;** the harness's own rule
+  is not published, so a record of another shape could make the agent refuse.
+- **A session's conversation is kept at its start or its next message,** so one
+  closed before either starts fresh.
 - **A reused session name inherits the old topics,** since a topic is never
-  removed.
+  removed, so a new session under it continues the old session's conversation,
+  in whatever folder it starts, as `--resume <id>` looks in every project from
+  Claude Code 2.1.223 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md));
+  a new name starts a new one.
+- **A transcript swapped for a pipe between its check and its open** could still
+  hold up that start.
+- **A hung hub delays a session's start by up to the bridge's deadline;** no
+  test hangs the hub at `claude`.
+- **Arguments that name a conversation in a cluster of short flags,** such as
+  `-pc`, are not recognised, so the agent receives both, and its own parsing
+  decides; nor are subcommands such as `attach`, which then receive `--resume`
+  and spend the mark. godel starts sessions without arguments.
+- **A process the agent starts that inherits the session's settings and
+  `GODEL_PATH`, and fires moments without `agent_id`,** would move the session's
+  status and conversation as its own; none has been seen.
 - **Nothing draws a session's topics yet,** so they read through `godel hub latest`.
 - **A folder the harness does not trust, or `disableAllHooks`, silences the bridge.**
 - **A status line the user set is replaced** inside a session.
@@ -211,7 +272,10 @@ and tells the agent its tasks and last report as they stand.
 - **`StopFailure` has not been seen firing;** the rest of the moments, the
   session's path reaching hooks and the agent's commands, `--settings` keeping a
   project's hooks, usage with both limits, and memories told and deleted across a
-  restart were seen with real Claude Code, started by the frontend's keys.
+  restart were seen with real Claude Code, started by the frontend's keys. A
+  conversation kept and resumed, keeping its id, was seen with real Claude Code
+  run by `godel bridge claude -p`; a resume of an interactive session reopened
+  from the frontend has not been seen.
 - **The hub's store is not encrypted,** so a secret an agent publishes would sit
   in it; the rule against that is only text.
 

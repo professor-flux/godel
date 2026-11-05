@@ -79,8 +79,8 @@ Kept    = [{ path : Path, command : Command, kind : Kind, folder : Folder }]
   place of the old.
 - **A run starts a process's kept command again,** as a start of that command
   would, at a path whose process is saved or has exited. A kept agent comes
-  back as a fresh session: bringing back its conversation is for the command
-  it was started with.
+  back as a new process: bringing back its conversation is for the command it
+  was started with.
 - **Every start is kept, and only an end removes what is kept.** Neither a
   process's exit nor its holder's death removes it; after the machine
   restarts, every kept process is saved.
