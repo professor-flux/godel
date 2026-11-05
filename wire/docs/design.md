@@ -84,7 +84,9 @@ says so.
 **Imports.** No part.
 
 **On the socket.** One object per line, at most 16 MiB. A part's socket is
-`$XDG_RUNTIME_DIR/godel/<part>.sock`.
+`<runtime>/godel/<part>.sock`, where `<runtime>` is `$XDG_RUNTIME_DIR`,
+empty counting as unset; on macOS without it, `~/Library/Caches`, since macOS
+has no runtime directory of the user's.
 
 ```
 request   {"jsonrpc":"2.0","id":7,"method":"publish",

@@ -17,9 +17,11 @@ fn refused<T: std::fmt::Debug>(result: Result<T, Error>) -> Refused {
 
 /// Whether the process `pid` has stopped on a signal.
 fn is_stopped(pid: u32) -> bool {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("a process's stat");
-    stat.rsplit_once(") ")
-        .is_some_and(|(_, rest)| rest.starts_with('T'))
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps runs");
+    String::from_utf8_lossy(&out.stdout).trim().starts_with('T')
 }
 
 #[tokio::test]
@@ -113,7 +115,9 @@ async fn end_kills_descendants() {
     let fx = Fixture::new();
     let ws = fx.open().await;
     let path = p("/k");
-    let script = "setsid sleep 1000 & echo \"pid=$!.\"; exec sleep 1000";
+    // A child in a session of its own; perl, as macOS has no `setsid`.
+    let script = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sleep 1000 & \
+                  echo \"pid=$!.\"; exec sleep 1000";
     ws.start(&user(), &path, sh(script), None).await.unwrap();
     let view = View::attach(&ws, &user(), &path).await;
     view.until_text(".").await;
@@ -139,7 +143,12 @@ async fn holder_death_saves_its_process() {
         "{:?}",
         watch.events
     );
+    // On macOS a process that ignores the hang-up, as `HELD` does, outlives
+    // its holder's death: the workspaces design's Open assumptions.
+    #[cfg(target_os = "linux")]
     assert!(gone(process).await, "the process outlived its holder");
+    #[cfg(target_os = "macos")]
+    let _ = process;
     assert_eq!(fx.scopes(), 0);
     let mut now = Watch::open(&ws, &user(), &path).await;
     now.until_live().await;

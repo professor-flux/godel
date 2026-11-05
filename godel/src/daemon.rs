@@ -16,13 +16,25 @@ use mux_views_hub::HubViews;
 use tokio::net::{UnixListener, UnixStream};
 use wire::Build;
 use wire_rpc_socket::socket_path;
-use workspaces::{Daemon, DaemonConfig, Folder, GRACE};
+use workspaces::{Daemon, DaemonConfig, Folder, GRACE, Slot};
 use workspaces_holders_socket::HolderSockets;
+#[cfg(target_os = "macos")]
+use workspaces_scope_macos::{MacScopeConfig, MacScopes};
+#[cfg(target_os = "linux")]
 use workspaces_scope_systemd::{ScopeConfig, SystemdScopes};
 use workspaces_tree_hub::HubTree;
 
 /// The slice every process runs in.
+#[cfg(target_os = "linux")]
 const SLICE: &str = "godel";
+
+/// The longest path a Unix socket takes, its closing NUL left out: 108
+/// bytes on Linux ([unix(7)](https://man7.org/linux/man-pages/man7/unix.7.html)),
+/// 104 on macOS ([unix(4)](https://keith.github.io/xcode-man-pages/unix.4.html)).
+#[cfg(target_os = "linux")]
+const SOCKET_MAX: usize = 107;
+#[cfg(target_os = "macos")]
+const SOCKET_MAX: usize = 103;
 
 /// Runs every part until one stops; the service starts them all again.
 pub async fn run(build: Build) -> anyhow::Result<()> {
@@ -31,7 +43,11 @@ pub async fn run(build: Build) -> anyhow::Result<()> {
         .parent()
         .context("a socket has a directory")?
         .to_owned();
+    fits(&runtime_dir)?;
     std::fs::create_dir_all(&runtime_dir).context("the runtime directory")?;
+    // Every socket in it takes calls as the user.
+    std::fs::set_permissions(&runtime_dir, Permissions::from_mode(0o700))
+        .context("the runtime directory")?;
 
     let store = Sqlite::default_file().map_err(|e| anyhow!("the hub's store: {e:?}"))?;
     if let Some(dir) = store.parent() {
@@ -50,13 +66,7 @@ pub async fn run(build: Build) -> anyhow::Result<()> {
         .home_dir()
         .join("godel");
     std::fs::create_dir_all(&root).context("the root folder")?;
-    let scope = SystemdScopes::new(ScopeConfig {
-        slice: SLICE.to_owned(),
-        holder_program: std::env::current_exe().context("this binary's path")?,
-        holder_args: Vec::new(),
-        runtime_dir: runtime_dir.clone(),
-        grace: GRACE,
-    });
+    let scope = scope(&runtime_dir)?;
     let holders = HolderSockets::new(runtime_dir.clone());
     let root = root.to_str().context("the root folder is not text")?;
     let root = Folder::parse(root).context("the root folder")?;
@@ -89,6 +99,44 @@ pub async fn run(build: Build) -> anyhow::Result<()> {
     }
 }
 
+/// Holders in systemd user scopes, in the slice `godel`.
+#[cfg(target_os = "linux")]
+fn scope(runtime_dir: &Path) -> anyhow::Result<SystemdScopes> {
+    Ok(SystemdScopes::new(ScopeConfig {
+        slice: SLICE.to_owned(),
+        holder_program: std::env::current_exe().context("this binary's path")?,
+        holder_args: Vec::new(),
+        runtime_dir: runtime_dir.to_owned(),
+        grace: GRACE,
+    }))
+}
+
+/// Holders in process groups of their own.
+#[cfg(target_os = "macos")]
+fn scope(runtime_dir: &Path) -> anyhow::Result<MacScopes> {
+    Ok(MacScopes::new(MacScopeConfig {
+        holder_program: std::env::current_exe().context("this binary's path")?,
+        holder_args: Vec::new(),
+        runtime_dir: runtime_dir.to_owned(),
+        grace: GRACE,
+    }))
+}
+
+/// Refuses a runtime directory in which a holder's socket, its longest,
+/// would be past what a socket's path takes.
+fn fits(runtime_dir: &Path) -> anyhow::Result<()> {
+    let slot = Slot::parse(&"0".repeat(32)).context("a slot is 32 hex digits")?;
+    let socket = slot.files(runtime_dir).with_extension("sock");
+    let n = socket.as_os_str().len();
+    if n > SOCKET_MAX {
+        bail!(
+            "the runtime directory {} is too long: a holder's socket would be {n} bytes, over {SOCKET_MAX}",
+            runtime_dir.display()
+        );
+    }
+    Ok(())
+}
+
 /// Listens on `socket`, taking it over from a daemon that died, never from
 /// one that answers.
 async fn listen(socket: &Path) -> anyhow::Result<UnixListener> {
@@ -101,4 +149,21 @@ async fn listen(socket: &Path) -> anyhow::Result<UnixListener> {
         Err(e) => return Err(e).context("the old socket"),
     }
     UnixListener::bind(socket).with_context(|| format!("listening on {}", socket.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fits_counts_the_holder_socket() {
+        // A socket's path is at most 103 bytes on macOS, 107 on Linux, and a
+        // holder's is `<dir>/holders/<32 hex>.sock`: 9 + 32 + 5 past the dir.
+        let max = if cfg!(target_os = "macos") { 103 } else { 107 };
+        let at = format!("/{}", "d".repeat(max - 46 - 1));
+        assert!(fits(Path::new(&at)).is_ok());
+        let over = format!("{at}d");
+        let refused = fits(Path::new(&over)).unwrap_err().to_string();
+        assert!(refused.contains("too long"), "{refused}");
+    }
 }

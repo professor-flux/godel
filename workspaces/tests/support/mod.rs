@@ -1,5 +1,5 @@
 //! What every seam test shares: a fixture with its own folders and its own
-//! systemd slice, stopped when the fixture drops, even on a panic; the test
+//! holder scopes, stopped when the fixture drops, even on a panic; the test
 //! binary re-run as a holder or a daemon, which serves its calls on a socket;
 //! and a viewer with its own screen and a watch, which call over that socket.
 
@@ -27,11 +27,14 @@ use workspaces::{
     Caller, Code, Command, Daemon, DaemonConfig, Event, Failed, Holder, Output, Size, Slot, Status,
 };
 use workspaces_holders_socket::{HolderSocket, HolderSockets};
-use workspaces_scope_systemd::{ScopeConfig, SystemdScopes};
 use workspaces_screen_vt100::Vt100;
 use workspaces_terminal_pty::UnixPty;
 
+#[cfg_attr(target_os = "linux", path = "scope_linux.rs")]
+#[cfg_attr(target_os = "macos", path = "scope_macos.rs")]
+mod scope;
 mod tree;
+pub use scope::Scopes;
 #[allow(unused_imports)]
 pub use tree::*;
 
@@ -146,7 +149,7 @@ async fn serve(spec: String) {
     let spec: serde_json::Value = serde_json::from_str(&spec).unwrap();
     let text = |key: &str| spec[key].as_str().unwrap().to_owned();
     let config = config(text("runtime").into(), text("root").into());
-    let scope = scopes(&config.runtime_dir, text("slice"));
+    let scope = scope::scopes(&config.runtime_dir, &text("slice"));
     let holders = HolderSockets::new(config.runtime_dir.clone());
     let ws = open(config, scope, holders).await.unwrap();
     let mut argv = spec["argv"].as_array().unwrap().iter();
@@ -172,7 +175,7 @@ fn config(runtime_dir: std::path::PathBuf, root: std::path::PathBuf) -> DaemonCo
 /// own in the runtime directory.
 pub async fn open(
     config: DaemonConfig,
-    scope: SystemdScopes,
+    scope: Scopes,
     holders: HolderSockets,
 ) -> Result<Ws, Failed> {
     open_with(config, scope, holders, NoTree).await
@@ -181,7 +184,7 @@ pub async fn open(
 /// The daemon role, keeping its tree in `tree`.
 pub async fn open_with<T: Tree>(
     config: DaemonConfig,
-    scope: SystemdScopes,
+    scope: Scopes,
     holders: HolderSockets,
     tree: T,
 ) -> Result<Ws<T>, Failed> {
@@ -207,29 +210,18 @@ fn build() -> Build {
     Build(BUILD.to_owned())
 }
 
-/// The systemd scopes that start this binary as a holder, in `slice`.
-fn scopes(runtime_dir: &std::path::Path, slice: String) -> SystemdScopes {
-    SystemdScopes::new(ScopeConfig {
-        slice,
-        holder_program: std::env::current_exe().unwrap(),
-        holder_args: role_args(),
-        runtime_dir: runtime_dir.to_owned(),
-        grace: workspaces::GRACE,
-    })
-}
-
-/// A daemon on systemd scopes and holder sockets, called directly through
+/// A daemon on holder scopes and holder sockets, called directly through
 /// it, or over the socket it serves its calls on.
 #[derive(Clone)]
 pub struct Ws<T = NoTree> {
-    daemon: Daemon<SystemdScopes, HolderSockets, T>,
+    daemon: Daemon<Scopes, HolderSockets, T>,
     socket: std::path::PathBuf,
     /// Its background and its server.
     tasks: Arc<[tokio::task::AbortHandle; 2]>,
 }
 
 impl<T> std::ops::Deref for Ws<T> {
-    type Target = Daemon<SystemdScopes, HolderSockets, T>;
+    type Target = Daemon<Scopes, HolderSockets, T>;
 
     fn deref(&self) -> &Self::Target {
         &self.daemon
@@ -345,17 +337,24 @@ pub fn size(rows: u16, cols: u16) -> Size {
     Size::new(rows, cols).unwrap()
 }
 
-/// A tree of its own: folders in a temporary directory, holders in a slice
+/// A tree of its own: folders in a temporary directory, holders in scopes
 /// of their own.
 pub struct Fixture {
+    /// In [`tmp`], short enough for a holder's socket on every platform.
     pub dir: tempfile::TempDir,
     pub config: DaemonConfig,
+    /// The slice of its holders on Linux; on macOS it names nothing.
     pub slice: String,
+}
+
+/// `/tmp` as the processes in it see it: on macOS, `/private/tmp`.
+pub fn tmp() -> std::path::PathBuf {
+    std::fs::canonicalize("/tmp").unwrap()
 }
 
 impl Fixture {
     pub fn new() -> Fixture {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().tempdir_in(tmp()).unwrap();
         let slice = format!(
             "godeltest_{}_{}",
             std::process::id(),
@@ -366,8 +365,8 @@ impl Fixture {
     }
 
     /// The scopes holders start in.
-    pub fn scope(&self) -> SystemdScopes {
-        scopes(&self.config.runtime_dir, self.slice.clone())
+    pub fn scope(&self) -> Scopes {
+        scope::scopes(&self.config.runtime_dir, &self.slice)
     }
 
     /// The daemon's end of the holders.
@@ -388,13 +387,17 @@ impl Fixture {
     /// Stops every holder's scope, and empties the runtime directory, as
     /// the machine restarting does.
     pub fn restart_machine(&self) {
-        let status = std::process::Command::new("systemctl")
-            .args(["--user", "stop"])
-            .arg(format!("{}.slice", self.slice))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        self.restart_machine_keeping_files();
         std::fs::remove_dir_all(&self.config.runtime_dir).unwrap();
+    }
+
+    /// Stops every holder's scope, and leaves the runtime directory, as the
+    /// machine restarting does where that directory outlives it.
+    pub fn restart_machine_keeping_files(&self) {
+        assert!(
+            scope::stop_all(&self.config.runtime_dir, &self.slice),
+            "a holder's scope did not stop"
+        );
     }
 
     /// A daemon in a process and scope of its own that has started `argv`
@@ -412,13 +415,7 @@ impl Fixture {
             "path": path,
             "argv": argv,
         });
-        let mut child = std::process::Command::new("systemd-run")
-            .args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--slice={}.slice", self.slice))
-            .arg(format!("--unit={unit}"))
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args(role_args())
+        let mut child = scope::command(&self.slice, &unit)
             .env(SERVE, spec.to_string())
             .envs(env.iter().copied())
             .stdin(Stdio::null())
@@ -426,6 +423,7 @@ impl Fixture {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        let pid = child.id();
         let stdout = child.stdout.take().unwrap();
         let (said, ready) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -441,7 +439,7 @@ impl Fixture {
             Ok(true),
             "the daemon never said ready"
         );
-        Served { unit }
+        Served { unit, pid }
     }
 
     /// A holder id no other fixture, in this run or another, uses.
@@ -471,19 +469,14 @@ impl Fixture {
     pub fn launch_holder(&self, id: &str, env: (&str, &std::path::Path)) {
         let files = self.holder_files(id);
         std::fs::create_dir_all(files.parent().unwrap()).unwrap();
-        let child = std::process::Command::new("systemd-run")
-            .args(["--user", "--scope", "--quiet", "--collect"])
-            .arg(format!("--slice={}.slice", self.slice))
-            .arg(format!("--unit=godel-{id}.scope"))
-            .arg("--")
-            .arg(std::env::current_exe().unwrap())
-            .args(role_args())
+        let child = scope::command(&self.slice, &format!("godel-{id}.scope"))
             .env(env.0, env.1)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        scope::holder_started(&self.config.runtime_dir, id, child.id());
         drop(child);
         let socket = files.with_extension("sock");
         let deadline = std::time::Instant::now() + WAIT;
@@ -547,26 +540,9 @@ impl Fixture {
         assert_eq!(ended, Ok(serde_json::Value::Null));
     }
 
-    /// How many holder scopes run in this fixture's slice.
+    /// How many of this fixture's holder scopes run.
     pub fn scopes(&self) -> usize {
-        let out = std::process::Command::new("systemctl")
-            .args([
-                "--user",
-                "list-units",
-                "--plain",
-                "--no-legend",
-                "--state=active",
-                "--type=scope",
-            ])
-            .output()
-            .unwrap();
-        let slice = format!("{}.slice", self.slice);
-        String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-            .filter(|unit| unit.starts_with("godel-") && in_slice(unit, &slice))
-            .count()
+        scope::count(&self.config.runtime_dir, &self.slice)
     }
 
     /// A file in the root folder, once it holds `marker`.
@@ -589,37 +565,31 @@ impl Fixture {
     }
 }
 
-fn in_slice(unit: &str, slice: &str) -> bool {
-    std::process::Command::new("systemctl")
-        .args(["--user", "show", "-p", "Slice", "--value", unit])
-        .output()
-        .map(|out| String::from_utf8_lossy(&out.stdout).trim() == slice)
-        .unwrap_or(false)
-}
-
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "stop"])
-            .arg(format!("{}.slice", self.slice))
-            .status();
+        scope::stop_all(&self.config.runtime_dir, &self.slice);
     }
 }
 
 /// A daemon running in its own scope.
 pub struct Served {
     unit: String,
+    pid: u32,
 }
 
 impl Served {
     /// Stops it the way it is run: its whole scope.
     pub fn stop(&self) {
-        let status = std::process::Command::new("systemctl")
-            .args(["--user", "stop"])
-            .arg(format!("{}.scope", self.unit))
-            .status()
-            .unwrap();
-        assert!(status.success());
+        scope::stop_daemon(&self.unit, self.pid);
+    }
+}
+
+/// On Linux, the fixture's slice holds the daemon too; on macOS it is
+/// stopped by itself.
+#[cfg(target_os = "macos")]
+impl Drop for Served {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -816,6 +786,18 @@ impl Watch {
 }
 
 /// Whether a process runs; a zombie does not.
+#[cfg(target_os = "macos")]
+pub fn alive(pid: u32) -> bool {
+    std::process::Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
+        })
+}
+
+/// Whether a process runs; a zombie does not.
+#[cfg(target_os = "linux")]
 pub fn alive(pid: u32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => !stat
@@ -850,6 +832,7 @@ pub fn number(contents: &str, key: &str) -> u32 {
 
 /// Kills `pid` at once, as a holder dies.
 pub fn kill(pid: u32) {
+    scope::orphaning(pid);
     let killed = std::process::Command::new("kill")
         .args(["-KILL", &pid.to_string()])
         .status()

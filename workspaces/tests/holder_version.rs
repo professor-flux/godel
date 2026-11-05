@@ -44,7 +44,7 @@ async fn holder_files_match_their_version() {
     // FNV-1a 128 of b"/run/user/1000/godel\0/a/b".
     assert_eq!(slot.as_str(), "82aaab1dcfa6515d244c1ee4fac43b16");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
     let runtime = dir.path();
     let slot = Slot::of(runtime, &path);
     let (name, holders) = (slot.as_str(), runtime.join("holders"));
@@ -55,10 +55,31 @@ async fn holder_files_match_their_version() {
             socket: holders.join(format!("{name}.sock")),
         }
     );
+    #[cfg(target_os = "linux")]
     assert_eq!(
         workspaces_scope_systemd::unit(&slot),
         format!("godel-{name}.scope")
     );
+    #[cfg(target_os = "macos")]
+    {
+        let file = workspaces_scope_macos::scope_file(runtime, &slot);
+        assert_eq!(file, holders.join(format!("{name}.scope")));
+        // The scope file records the holder's pid, then its start as `ps`
+        // prints it in UTC, each on a line.
+        let pid = std::process::id();
+        workspaces_scope_macos::record(runtime, &slot, pid).unwrap();
+        let start = std::process::Command::new("/bin/ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .env("TZ", "UTC0")
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let start = String::from_utf8_lossy(&start.stdout).trim().to_owned();
+        assert_eq!(
+            std::fs::read_to_string(file).unwrap(),
+            format!("{pid}\n{start}\n")
+        );
+    }
 
     HolderSockets::new(runtime.to_owned())
         .lock_daemon()

@@ -21,14 +21,18 @@ struct Home {
 
 impl Home {
     fn new() -> Home {
-        let dir = tempfile::tempdir().unwrap();
+        // In `/tmp`, so a holder's socket path fits.
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let run = dir.path().join("run");
         std::fs::create_dir(&run).unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         // systemd-run and systemctl find the user's manager through these.
-        let real = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-        for name in ["bus", "systemd"] {
-            std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let real = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+            for name in ["bus", "systemd"] {
+                std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
+            }
         }
         Home { dir, daemon: None }
     }
@@ -106,6 +110,16 @@ impl Drop for Home {
 
 fn code(output: &Output) -> Option<i32> {
     output.status.code()
+}
+
+/// Whether the process `pid` runs.
+fn running(pid: &str) -> bool {
+    Command::new("ps")
+        .args(["-p", pid])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
 }
 
 fn exists(path: &Path) -> bool {
@@ -187,7 +201,7 @@ fn a_process_whose_holder_died_comes_back_saved() {
     let killed = Command::new("kill").args(["-9", &holder]).status().unwrap();
     assert!(killed.success());
     let gone = Instant::now() + WAIT;
-    while exists(Path::new(&format!("/proc/{holder}"))) {
+    while running(&holder) {
         assert!(Instant::now() < gone, "the holder never died");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -262,6 +276,15 @@ fn a_caller_of_another_build_makes_no_call() {
     home.start();
     let other = home.dir.path().join("godel");
     std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
+    // A build is its file's size and time, and a copy on macOS keeps the
+    // time.
+    let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
     let answered = home
         .command_of(&other)
         .args(["mux", "view", "main"])
@@ -274,7 +297,12 @@ fn a_caller_of_another_build_makes_no_call() {
 fn only_the_user_reads_the_store() {
     let mut home = Home::new();
     home.start();
-    let dir = home.dir.path().join("home/.local/state/godel");
+    let state = if cfg!(target_os = "macos") {
+        "home/Library/Application Support/godel"
+    } else {
+        "home/.local/state/godel"
+    };
+    let dir = home.dir.path().join(state);
     let mode = std::fs::metadata(dir).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
 }
@@ -286,4 +314,51 @@ fn a_part_is_never_a_view() {
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("not a view"), "{stderr}");
+}
+
+#[test]
+fn only_the_user_reaches_the_sockets() {
+    let mut home = Home::new();
+    home.start();
+    let mode = std::fs::metadata(home.run_dir().join("godel"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+}
+
+#[test]
+fn a_long_runtime_dir_is_refused() {
+    let home = Home::new();
+    let base = home.dir.path().display().to_string();
+    let long = format!("{base}/{}", "r".repeat(99 - base.len()));
+    assert_eq!(long.len(), 100);
+    std::fs::create_dir(&long).unwrap();
+    let mut daemon = home
+        .command()
+        .env("XDG_RUNTIME_DIR", &long)
+        .arg("daemon")
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + WAIT;
+    let status = loop {
+        if let Some(status) = daemon.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            daemon.kill().unwrap();
+            panic!("a daemon with a runtime directory too long kept running");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut said = String::new();
+    std::io::Read::read_to_string(&mut daemon.stderr.take().unwrap(), &mut said).unwrap();
+    assert!(!status.success());
+    let limit = if cfg!(target_os = "macos") {
+        "103"
+    } else {
+        "107"
+    };
+    assert!(said.contains("too long") && said.contains(limit), "{said}");
 }

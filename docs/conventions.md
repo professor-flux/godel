@@ -11,7 +11,7 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | async runtime | tokio | the agent tool protocol's Rust SDK requires it; one runtime for all parts |
 | errors | `thiserror` in libraries, `anyhow` in `godel` only | a library's errors are part of its seam; only the binary may erase them |
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
-| daemon | one systemd user service, `godel/godel.service`, restarted when it stops | the user's service manager already supervises and restarts; godel adds no supervisor |
+| daemon | one user service, restarted when it stops: on Linux the systemd unit `godel/godel.service`, on macOS the launchd agent `godel/godel.plist` | the user's service manager already supervises and restarts; godel adds no supervisor |
 | command line | wire's `Parts::read`, in `godel`, built from the calls' one description; no argument parser crate | the command line and any agent tools read words through one reader, never written twice |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
 | seam wire | JSON-RPC 2.0, one object per line, over a Unix socket, as [wire](../wire/docs/design.md) defines; framed by `tokio-util` `LinesCodec` with a maximum length, in `wire-rpc-socket` only | a standard any tool can speak; a socket reaches only this machine; the framing's runtime stays out of every core |
@@ -49,7 +49,7 @@ godel/                        binary: wires cores to adapters; every OS process 
   `terminal`, `screen`, `scope`, `holders`, `tree`, `views`, `topics`, `frontend`,
   `rpc`);
   the adapter is what fills it (`sqlite`, `tokio`, `system`, `pty`, `vt100`,
-  `systemd`, `tui`, `socket`), or the part it reaches, as `hub` in
+  `systemd`, `macos`, `tui`, `socket`), or the part it reaches, as `hub` in
   `workspaces-tree-hub`. Every core is served by its own
   `<component>-rpc-socket`, which implements `wire-rpc-socket`'s `Handler` for
   it. Why: a name says which core it serves and which port it fills, a

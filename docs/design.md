@@ -19,7 +19,10 @@ godel is:
 - a shared store of the data those processes publish;
 - a multiplexer: views of the tree that the user works in, drawn by a frontend;
 - one set of calls that the user, agents and tests all make the same way, from a
-  command line.
+  command line;
+- a program for Linux, under systemd, and macOS, under launchd: where the two
+  differ, a port takes an adapter for each, as workspaces' scope does, or an
+  adapter branches.
 
 godel is not:
 
@@ -320,19 +323,55 @@ The rules that span parts, each guarded in the part that keeps it:
   drops every frontend's streams, which are made again; only an upgrade makes a
   frontend exit. A part that hangs is not restarted, one that starves the shared
   runtime stalls the others, and a panic while serving one connection ends only
-  that connection. Nothing tests the part-stops path or `godel.service` itself;
-  restarting the service leaves holders running by systemd's rules, since their
-  scopes are outside its cgroup, but only a killed daemon is tested.
-- **Installing is by hand:** `cargo install --path godel`, copy `godel.service` to
-  `~/.config/systemd/user/`, `systemctl --user enable --now godel`, and `loginctl
-  enable-linger`, without which logging out stops every process.
+  that connection. Nothing tests the part-stops path, `godel.service` or
+  `godel.plist` itself; restarting the service leaves holders running by
+  systemd's rules, since their scopes are outside its cgroup, and on macOS since
+  launchd kills only the job's process group, which holds no holder
+  ([launchd.plist(5)](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)
+  `AbandonProcessGroup`; checked by hand on 2026-11-04 with `launchctl
+  kickstart -k` and `bootout`), but only a killed daemon is tested.
+- **Installing is by hand:** `cargo install --path godel`, then on Linux copy
+  `godel.service` to `~/.config/systemd/user/`, `systemctl --user enable --now
+  godel`, and `loginctl enable-linger`, without which logging out stops every
+  process; on macOS `sed "s|@HOME@|$HOME|g" godel/godel.plist >
+  ~/Library/LaunchAgents/godel.plist` and `launchctl bootstrap gui/$(id -u)
+  ~/Library/LaunchAgents/godel.plist`, after which the daemon runs while the
+  user is logged in, its errors in `~/Library/Logs/godel.log`. The plist
+  makes it an interactive job, since launchd throttles the CPU and I/O of a
+  job that does not say what it is
+  ([launchd.plist(5)](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)
+  `ProcessType`); whether the processes godel runs escape that throttling
+  too is unverified. Default: accepted.
 - **A process's environment is the service's, not the shell's it was started
-  from:** `godel.service` sets `PATH`, and anything else a shell exports, such as
-  an API key, is missing unless given to the start.
+  from:** `godel.service` and `godel.plist` set `PATH`, and the plist `LANG`,
+  since launchd gives an agent almost none; anything else a shell exports, such
+  as an API key, is missing unless given to the start.
+- **On macOS the build is read from the binary's path,** so a binary replaced
+  between a process's start and that read reports the new file's build; Linux
+  reads the running file.
+- **On macOS a process godel starts may be asked for folder permissions** as
+  the `godel` binary, for folders such as `~/Documents` and `~/Desktop`, and
+  again after each `cargo install`, since a local build is signed afresh.
+  Unverified. Default: work in folders outside them, as `~/Repos`.
 - **Between replacing `godel` and restarting the daemon, a start runs the new file
   as a holder of the old daemon,** which works while their holder versions match.
 - **A runtime directory's path has a limit** the operating system sets on socket
-  paths; the usual `/run/user/<id>` is well within it.
+  paths, 108 bytes on Linux and 104 on macOS: the daemon refuses at start a
+  runtime directory in which a holder's socket would not fit
+  (godel test `a_long_runtime_dir_is_refused`). The usual `/run/user/<id>`
+  and macOS's `~/Library/Caches` are well within it. On macOS the runtime
+  directory outlives a restart, which the holders' lock files make safe, and
+  the scope files' start times keep a stop from signalling a stranger that
+  reused a holder's pid (workspaces test
+  `a_restart_that_keeps_the_runtime_dir_runs_nothing`,
+  `workspaces-scope-macos` test `stop_spares_a_reused_pid`). Emptying it, as
+  a cleaner may empty `~/Library/Caches`, while holders run leaves them
+  running out of reach. Default: accepted.
+- **Every process of the user must find the same runtime directory.** On
+  macOS a shell that exports `XDG_RUNTIME_DIR` sends the command line there,
+  while the launchd daemon, which has none, listens in `~/Library/Caches`,
+  and the two never meet. Default: leave it unset on macOS, or set the same
+  value in `godel.plist`.
 - **One daemon at a time rests on the service starting one:** two started at once
   can race for the sockets.
 - **Sessions read each other's topics,** since all sit directly under `/`. They can
@@ -351,6 +390,11 @@ The rules that span parts, each guarded in the part that keeps it:
 - **A kept start holds the command's environment,** and so whatever secrets it was
   given, in the hub's store, whose folder only the user can read (guard:
   `only_the_user_reads_the_store`). The store is not encrypted.
+- **Only the user reaches the sockets,** whose folder in the runtime directory
+  the daemon opens to the user alone, as mode 0700 (guard:
+  `only_the_user_reaches_the_sockets`), whatever the directory above it
+  allows, as when `XDG_RUNTIME_DIR` names a shared one. Any process of the
+  user can call every part.
 - **While a call to the hub fails, workspaces keeps every process running but
   cannot keep the tree,** so a start then is kept only once a call succeeds, and a
   machine restart meanwhile loses it.

@@ -21,14 +21,18 @@ struct Home {
 
 impl Home {
     fn new() -> Home {
-        let dir = tempfile::tempdir().unwrap();
+        // In `/tmp`, so a holder's socket path fits.
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let run = dir.path().join("run");
         std::fs::create_dir(&run).unwrap();
         std::fs::create_dir(dir.path().join("home")).unwrap();
         // systemd-run and systemctl find the user's manager through these.
-        let real = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
-        for name in ["bus", "systemd"] {
-            std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            let real = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap());
+            for name in ["bus", "systemd"] {
+                std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
+            }
         }
         Home { dir, daemon: None }
     }

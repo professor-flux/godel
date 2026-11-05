@@ -157,3 +157,38 @@ async fn a_holder_of_another_version_with_nothing_kept_that_dies_is_ended() {
     assert!(gone(pid).await, "the process outlived its holder");
     assert_eq!(fx.scopes(), 0);
 }
+
+/// On macOS the runtime directory outlives a restart: every holder's files
+/// are still there, and none is held.
+#[tokio::test]
+async fn a_restart_that_keeps_the_runtime_dir_runs_nothing() {
+    let fx = Fixture::new();
+    let tree = FakeTree::new();
+    let ws = fx.open_with(tree.clone()).await;
+    let (_, a) = session_held(&ws, &p("/a")).await;
+    let (_, b) = start_held(&ws, &p("/a/b")).await;
+    ws.stop().await;
+    fx.restart_machine_keeping_files();
+    assert!(
+        gone(a).await && gone(b).await,
+        "a process outlived the restart"
+    );
+
+    let ws = fx.open_with(tree.clone()).await;
+    let mut watch = Watch::open(&ws, &user(), &p("/")).await;
+    watch.until_live().await;
+    for path in [p("/a"), p("/a/b")] {
+        assert!(
+            watch.events.iter().any(changed_to(&path, Status::Saved)),
+            "{:?}",
+            watch.events
+        );
+        let attach = ws.attach(&user(), &path).await;
+        assert!(
+            matches!(attach, Err(Error::Refused(Refused::NotRunning))),
+            "{attach:?}"
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fx.scopes(), 0, "a kept process ran again unasked");
+}

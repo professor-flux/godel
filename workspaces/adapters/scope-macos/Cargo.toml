@@ -1,0 +1,18 @@
+[package]
+name = "workspaces-scope-macos"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "rt", "time"] }
+workspaces.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+wire.workspace = true
+
+[lints]
+workspace = true

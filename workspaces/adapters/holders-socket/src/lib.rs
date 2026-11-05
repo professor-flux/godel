@@ -427,7 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn find_tells_holders_apart() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let holders = HolderSockets::new(dir.path().to_owned());
         holders.lock_daemon().await.unwrap();
         let files = Files::of(&slot(), dir.path());
@@ -456,7 +456,7 @@ mod tests {
     /// cannot stop its scope tries again at that pace, not at once.
     #[tokio::test]
     async fn follow_other_waits_its_after() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let holders = HolderSockets::new(dir.path().to_owned());
         let after = Duration::from_millis(300);
         let begun = tokio::time::Instant::now();
@@ -502,7 +502,7 @@ mod tests {
     /// fails it.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_lost_stream_fails_unless_its_holder_is_gone() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         let files = Files::of(&slot(), dir.path());
         std::fs::create_dir_all(files.lock.parent().unwrap()).unwrap();
         let conn = SocketConn {

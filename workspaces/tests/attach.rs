@@ -139,9 +139,24 @@ async fn slow_viewer_never_stalls_a_process() {
 
 /// The holder's open descriptors.
 #[allow(clippy::unwrap_used)] // test code: a failed read is a failed test
+#[cfg(target_os = "linux")]
 fn descriptors(pid: u32) -> usize {
     std::fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
+        .count()
+}
+
+/// The holder's open descriptors.
+#[allow(clippy::unwrap_used)] // test code: a failed read is a failed test
+#[cfg(target_os = "macos")]
+fn descriptors(pid: u32) -> usize {
+    let out = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-a", "-p", &pid.to_string(), "-d", "0-9999", "-F", "f"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|line| line.starts_with('f'))
         .count()
 }
 

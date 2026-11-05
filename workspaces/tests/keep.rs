@@ -430,7 +430,12 @@ async fn an_unread_holder_dies(stalled: bool) {
         "{:?}",
         watch.events
     );
+    // On macOS a process its holder leaves behind outlives the holder's
+    // death: the workspaces design's Open assumptions.
+    #[cfg(target_os = "linux")]
     assert!(gone(pid).await, "the process outlived its holder");
+    #[cfg(target_os = "macos")]
+    let _ = pid;
     assert_eq!(fx.scopes(), 0);
     assert_eq!(tree.value(), Some(kept(&fx, &[("/old", &old)])));
 }

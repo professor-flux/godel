@@ -90,6 +90,7 @@ impl Scope for SystemdScopes {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "linux")]
 mod tests {
     use std::time::Duration;
 

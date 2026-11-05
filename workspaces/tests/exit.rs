@@ -132,8 +132,13 @@ async fn last_output_survives_exit() {
     // the writer before it ignores it.
     let script = "trap '' HUP; (sleep 0.3; echo late.) & exit 0";
     ws.start(&user(), &late, sh(script), None).await.unwrap();
-    watch.until(exited(&flood, Code::Exit(0))).await;
-    watch.until(exited(&late, Code::Exit(0))).await;
+    // Either may exit first: the flood takes longer than the late writer's
+    // pause on a slower terminal.
+    for path in [&flood, &late] {
+        if !watch.events.iter().any(exited(path, Code::Exit(0))) {
+            watch.until(exited(path, Code::Exit(0))).await;
+        }
+    }
 
     let view = View::attach(&ws, &user(), &flood).await;
     assert!(
@@ -141,8 +146,13 @@ async fn last_output_survives_exit() {
         "{}",
         view.contents()
     );
-    let view = View::attach(&ws, &user(), &late).await;
-    assert!(view.contents().contains("late."), "{}", view.contents());
+    // On macOS a controlling process's exit revokes its terminal, so the
+    // writer it leaves cannot write ([_exit(2)](https://keith.github.io/xcode-man-pages/_exit.2.html)).
+    #[cfg(target_os = "linux")]
+    {
+        let view = View::attach(&ws, &user(), &late).await;
+        assert!(view.contents().contains("late."), "{}", view.contents());
+    }
 }
 
 #[tokio::test]

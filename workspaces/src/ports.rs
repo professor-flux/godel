@@ -114,11 +114,13 @@ pub trait Terminal: Send + Sync + 'static {
 /// an extension; a scope adapter sets it for the holder it starts.
 pub const HOLDER_ENV: &str = crate::env::HOLDER;
 
-/// Holders' cgroups.
+/// Holders' scopes: the OS processes each holder starts, held together so
+/// they stop together, as a cgroup on Linux or a process group and the
+/// processes found from it on macOS.
 pub trait Scope: Send + Sync + 'static {
-    /// Starts the holder of `slot` in a scope of its own, in a slice and a
-    /// process group of its own, so stopping the server signals neither it
-    /// nor its processes. Returns once it is started, not once it listens.
+    /// Starts the holder of `slot` in a scope of its own and a process group
+    /// of its own, so stopping the server signals neither it nor its
+    /// processes. Returns once it is started, not once it listens.
     fn launch(&self, slot: &Slot) -> impl Future<Output = Result<(), Failed>> + Send;
 
     /// Stops `slot`'s scope: hangs up and terminates every process in it,

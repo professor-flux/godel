@@ -637,6 +637,7 @@ dependencies = [
  "workspaces",
  "workspaces-holders-socket",
  "workspaces-rpc-socket",
+ "workspaces-scope-macos",
  "workspaces-scope-systemd",
  "workspaces-screen-vt100",
  "workspaces-terminal-pty",
@@ -2218,6 +2219,7 @@ dependencies = [
  "wire-rpc-socket",
  "workspaces-holders-socket",
  "workspaces-rpc-socket",
+ "workspaces-scope-macos",
  "workspaces-scope-systemd",
  "workspaces-screen-vt100",
  "workspaces-terminal-pty",
@@ -2245,6 +2247,16 @@ dependencies = [
  "tokio",
  "wire",
  "wire-rpc-socket",
+ "workspaces",
+]
+
+[[package]]
+name = "workspaces-scope-macos"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "wire",
  "workspaces",
 ]
 

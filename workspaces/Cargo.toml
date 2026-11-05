@@ -21,9 +21,14 @@ vt100.workspace = true
 wire-rpc-socket.workspace = true
 workspaces-holders-socket.workspace = true
 workspaces-rpc-socket.workspace = true
-workspaces-scope-systemd.workspace = true
 workspaces-screen-vt100.workspace = true
 workspaces-terminal-pty.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+workspaces-scope-systemd.workspace = true
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+workspaces-scope-macos.workspace = true
 
 [lints]
 workspace = true
