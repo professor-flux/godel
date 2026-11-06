@@ -286,6 +286,15 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
 
 ## 4. Open assumptions
 
+- **On macOS a holder can be started holding a socket of the daemon's,**
+  since sockets there, like pipes, are made and marked close-on-exec in two
+  steps, and a holder started between them keeps one; the daemon's `ps` reads
+  avoid this by using files (guard:
+  `a_capture_never_waits_on_a_process_started_beside_it`), but a client's or a
+  holder's connection made in that moment stays open in the new holder, so its
+  peer may not see it close until that holder ends. Closing what a holder
+  inherits would take `unsafe`, which godel forbids. Unseen so far. Default:
+  accepted.
 - **A session's kind and folder are kept only in the hub,** not by its holder, so
   while the tree cannot be read nothing can start in a session.
 - **A process below a plain one or deeper than the levels, kept by an older build,

@@ -1,10 +1,12 @@
+# The godel daemon as a systemd user service: the template `godel install`
+# fills, writing in the binary's path and its folder where the values name them.
 [Unit]
 Description=godel
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=%h/.cargo/bin/godel daemon
-Environment=PATH=%h/.cargo/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart="@GODEL@" daemon
+Environment="PATH=@BIN@:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
 Restart=always
 RestartSec=1
 

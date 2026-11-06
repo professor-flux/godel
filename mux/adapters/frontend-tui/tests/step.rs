@@ -164,7 +164,16 @@ const RUNNING: Status = Status::Running;
 
 #[test]
 fn a_view_named_as_a_part_is_refused() {
-    for part in ["hub", "workspaces", "mux", "bridge", "daemon", "board"] {
+    for part in [
+        "hub",
+        "workspaces",
+        "mux",
+        "bridge",
+        "daemon",
+        "board",
+        "install",
+        "view",
+    ] {
         assert!(start(part, false, TERM, opened()).is_err(), "{part}");
     }
     assert!(start("a/b", false, TERM, opened()).is_err());

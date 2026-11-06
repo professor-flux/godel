@@ -11,7 +11,8 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | async runtime | tokio | the agent tool protocol's Rust SDK requires it; one runtime for all parts |
 | errors | `thiserror` in libraries, `anyhow` in `godel` only | a library's errors are part of its seam; only the binary may erase them |
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
-| daemon | one user service, restarted when it stops: on Linux the systemd unit `godel/godel.service`, on macOS the launchd agent `godel/godel.plist` | the user's service manager already supervises and restarts; godel adds no supervisor |
+| daemon | one user service, restarted when it stops: on Linux the systemd unit `godel/godel.service`, on macOS the launchd agent `godel/godel.plist`, each a template the binary carries | the user's service manager already supervises and restarts; godel adds no supervisor |
+| install | `godel install`, after building or downloading the binary, for a first install and every upgrade | one command wherever the binary lives, and the service files stay the one source of how the daemon runs |
 | command line | wire's `Parts::read`, in `godel`, built from the calls' one description; no argument parser crate | the command line and any agent tools read words through one reader, never written twice |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
 | seam wire | JSON-RPC 2.0, one object per line, over a Unix socket, as [wire](../wire/docs/design.md) defines; framed by `tokio-util` `LinesCodec` with a maximum length, in `wire-rpc-socket` only | a standard any tool can speak; a socket reaches only this machine; the framing's runtime stays out of every core |
@@ -56,7 +57,7 @@ godel/                        binary: wires cores to adapters; every OS process 
   second adapter for a port sits beside the first, and one session owns a
   component's directory whole.
 - **Every crate is a library; `godel` is the only binary.** Why: parts are reused
-  as code but run as one executable, one per role (`godel daemon`, a holder, `godel [view]`).
+  as code but run as one executable, one per role (`godel daemon`, a holder, `godel [view <name>]`).
 - **A core's normal dependencies name no part's crate but `wire`** (design,
   invariant 2), and no runtime, socket, store or terminal crate (invariant 6);
   pure libraries such as `serde` or `thiserror` it may name. Its dev-dependencies

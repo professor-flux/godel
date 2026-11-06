@@ -32,7 +32,9 @@ impl Terminal for UnixPty {
         tokio::fs::create_dir_all(&folder)
             .await
             .map_err(|e| Failed::because("could not make the folder", e))?;
-        let (pty, pts) = pty_process::open().map_err(|e| Failed::because("no terminal", e))?;
+        let (pty, pts) = open()
+            .await
+            .map_err(|e| Failed::because("no terminal", e))?;
         pty.resize(os_size(size))
             .map_err(|e| Failed::because("could not size the terminal", e))?;
         let (read, write) = pty.into_split();
@@ -66,6 +68,29 @@ impl Terminal for UnixPty {
                 exited: futures::future::ready(Code::Exit(127)).boxed(),
             },
         })
+    }
+}
+
+/// The error macOS's `posix_openpt` gives, now and then, while other
+/// processes or threads open a terminal at the same moment; it is not an
+/// errno of the system's, and opening again succeeds.
+const OPENPT_RACE: i32 = -6;
+/// Tries for a terminal while `OPENPT_RACE` is all that comes back.
+const OPEN_TRIES: u64 = 20;
+
+/// A new terminal, opened again while macOS reports `OPENPT_RACE`.
+async fn open() -> pty_process::Result<(pty_process::Pty, pty_process::Pts)> {
+    let mut tried = 1;
+    loop {
+        match pty_process::open() {
+            Err(pty_process::Error::Rustix(errno))
+                if errno.raw_os_error() == OPENPT_RACE && tried < OPEN_TRIES =>
+            {
+                tokio::time::sleep(Duration::from_millis(tried)).await;
+                tried += 1;
+            }
+            opened => return opened,
+        }
     }
 }
 
@@ -169,5 +194,35 @@ impl PtyInput for Input {
         self.pty
             .resize(os_size(size))
             .map_err(|e| Failed::because("could not size the terminal", e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn many_terminals_opened_at_once_all_open() {
+        for _ in 0..5 {
+            let opening: Vec<_> = (0..50)
+                .map(|_| {
+                    std::thread::spawn(|| {
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .unwrap();
+                        // Held open until every thread has tried.
+                        let opened = runtime.block_on(open()).map_err(|e| e.to_string());
+                        (runtime, opened)
+                    })
+                })
+                .collect();
+            let opened: Vec<_> = opening.into_iter().map(|t| t.join().unwrap()).collect();
+            for (_, terminal) in &opened {
+                assert!(terminal.is_ok(), "{:?}", terminal.as_ref().err());
+            }
+        }
     }
 }

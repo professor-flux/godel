@@ -51,10 +51,14 @@ pub fn scope_file(runtime_dir: &Path, slot: &Slot) -> PathBuf {
 /// Records the running process `pid` as `slot`'s holder, by its pid and
 /// start time, so a later stop never signals a process that reused the pid.
 pub fn record(runtime_dir: &Path, slot: &Slot, pid: u32) -> io::Result<()> {
-    let out = ps(std::process::Command::new(PS).args(["-o", "lstart=", "-p", &pid.to_string()]))
-        .output()?;
-    let start = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if !out.status.success() || start.is_empty() {
+    let ran = capture(ps(std::process::Command::new(PS).args([
+        "-o",
+        "lstart=",
+        "-p",
+        &pid.to_string(),
+    ])))?;
+    let start = ran.out.trim().to_owned();
+    if !ran.status.success() || start.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             format!("process {pid} is not running"),
@@ -72,15 +76,10 @@ pub fn running(runtime_dir: &Path, slot: &Slot) -> bool {
     let Some(holder) = recorded(runtime_dir, slot) else {
         return false;
     };
-    let Ok(out) = ps(&mut std::process::Command::new(PS)).output() else {
+    let Ok(ran) = capture(ps(&mut std::process::Command::new(PS))) else {
         return false;
     };
-    !table::members(
-        &table::parse(&String::from_utf8_lossy(&out.stdout)),
-        &mut BTreeSet::new(),
-        &holder,
-    )
-    .is_empty()
+    !table::members(&table::parse(&ran.out), &mut BTreeSet::new(), &holder).is_empty()
 }
 
 const PS: &str = "/bin/ps";
@@ -98,6 +97,62 @@ fn ps(command: &mut std::process::Command) -> &mut std::process::Command {
         .stdin(std::process::Stdio::null())
 }
 
+/// What a captured command did: its status, and what it printed to its
+/// standard output and its standard error.
+struct Captured {
+    status: std::process::ExitStatus,
+    out: String,
+    err: String,
+}
+
+/// Runs `command` and gives what it did. What it prints goes to files, not
+/// pipes: macOS makes a pipe and marks it close-on-exec in two steps, so a
+/// process started from another thread between them keeps the pipe's write
+/// end, and reading to the end waits until that process exits, as a holder
+/// may not for days. A file is close-on-exec from the moment it is opened,
+/// and each is unlinked at once.
+fn capture(command: &mut std::process::Command) -> io::Result<Captured> {
+    let (mut out, mut err) = (unlinked()?, unlinked()?);
+    let status = command
+        .stdin(std::process::Stdio::null())
+        .stdout(out.try_clone()?)
+        .stderr(err.try_clone()?)
+        .status()?;
+    Ok(Captured {
+        status,
+        out: read_all(&mut out)?,
+        err: read_all(&mut err)?,
+    })
+}
+
+/// A new file no other process can reach, close-on-exec.
+fn unlinked() -> io::Result<std::fs::File> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = format!(
+        "godel-capture-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = std::env::temp_dir().join(name);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+/// All of `file`, from its start.
+fn read_all(file: &mut std::fs::File) -> io::Result<String> {
+    use std::io::{Read as _, Seek as _};
+    file.rewind()?;
+    let mut text = Vec::new();
+    file.read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 /// The holder `slot`'s scope file records, as `(pid, start)`.
 fn recorded(runtime_dir: &Path, slot: &Slot) -> Option<BTreeSet<(u32, String)>> {
     let text = std::fs::read_to_string(scope_file(runtime_dir, slot)).ok()?;
@@ -109,19 +164,14 @@ fn recorded(runtime_dir: &Path, slot: &Slot) -> Option<BTreeSet<(u32, String)>> 
 
 /// The process table now.
 async fn table() -> Result<Vec<table::Proc>, Failed> {
-    let mut command = std::process::Command::new(PS);
-    ps(&mut command);
-    let out = tokio::process::Command::from(command)
-        .output()
+    let ran = tokio::task::spawn_blocking(|| capture(ps(&mut std::process::Command::new(PS))))
         .await
+        .map_err(|e| Failed::because("could not run ps", e))?
         .map_err(|e| Failed::because("could not run ps", e))?;
-    if !out.status.success() {
-        return Err(Failed(format!(
-            "ps failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+    if !ran.status.success() {
+        return Err(Failed(format!("ps failed: {}", ran.err.trim())));
     }
-    Ok(table::parse(&String::from_utf8_lossy(&out.stdout)))
+    Ok(table::parse(&ran.out))
 }
 
 /// Sends `signal` to `members`. One already gone is no failure.
@@ -218,6 +268,63 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn a_capture_never_waits_on_a_process_started_beside_it() {
+        // Long-lived processes started from other threads for as long as
+        // captures run, paced to stay well under the user's process limit:
+        // none of them may keep a capture reading.
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let starters: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut started = Vec::new();
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) && started.len() < 250 {
+                        started.push(
+                            std::process::Command::new("/bin/sleep")
+                                .arg("30")
+                                .stdin(std::process::Stdio::null())
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .spawn()
+                                .unwrap(),
+                        );
+                        std::thread::sleep(Duration::from_millis(3));
+                    }
+                    started
+                })
+            })
+            .collect();
+        let capturers: Vec<_> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let mut slowest = Duration::ZERO;
+                    for _ in 0..250 {
+                        let began = Instant::now();
+                        let mut ps = std::process::Command::new(PS);
+                        let ran = capture(ps.args(["-o", "pid=", "-p", "1"])).unwrap();
+                        assert!(
+                            ran.status.success() && ran.out.trim() == "1",
+                            "{:?}",
+                            ran.out
+                        );
+                        slowest = slowest.max(began.elapsed());
+                    }
+                    slowest
+                })
+            })
+            .collect();
+        let slowest = capturers.into_iter().map(|c| c.join().unwrap()).max();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for starter in starters {
+            for mut child in starter.join().unwrap() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        assert!(slowest.unwrap() < Duration::from_secs(5), "{slowest:?}");
+    }
 
     /// Holders of a runtime directory of their own, each a `/bin/sh` script
     /// that writes the pids it starts to `pids`. Whatever a test leaves

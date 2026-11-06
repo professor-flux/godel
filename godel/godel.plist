@@ -1,14 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- The godel daemon as a launchd user agent. launchd expands nothing, so
-     the install step writes the user's home directory over each @HOME@. -->
+<!-- The godel daemon as a launchd user agent: the template `godel install`
+     fills. launchd expands nothing, so it writes in the binary's path, that
+     path's folder and the user's home where the values name them. -->
 <plist version="1.0">
 <dict>
     <key>Label</key>
     <string>godel</string>
     <key>ProgramArguments</key>
     <array>
-        <string>@HOME@/.cargo/bin/godel</string>
+        <string>@GODEL@</string>
         <string>daemon</string>
     </array>
     <key>RunAtLoad</key>
@@ -23,7 +24,7 @@
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>@HOME@/.cargo/bin:@HOME@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <string>@BIN@:@HOME@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         <key>LANG</key>
         <string>en_US.UTF-8</string>
     </dict>

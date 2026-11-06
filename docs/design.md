@@ -130,11 +130,16 @@ segment, and each part writes its own as the user.
 godel daemon        hub, workspaces and mux in one process, each part with
                     its adapters, its own server and its own socket
   └─ holder         one per process, with its terminal and screen, each in a scope of its own
-godel [view]        the user's frontend: a driving mux adapter that draws
-                    a view, `main` unless named; no view takes a
-                    part's name, `daemon` or `board`, so `godel <part>`
-                    is always the part
-                    (guard: `a_view_named_as_a_part_is_refused`)
+godel               the user's frontend: a driving mux adapter that draws
+godel view <name>   the view `main`, or the one named; no view takes a
+                    part's name, `daemon`, `board`, `install` or `view`,
+                    so a view's name never reads as one of godel's words
+                    (guard: `a_view_named_as_a_part_is_refused`); any
+                    other first word is a usage error, so every word
+                    after `godel` is a command and a new one takes no
+                    view's name (guard: `a_bare_word_is_no_view`)
+godel install       installs this binary's daemon as the user's service
+                    and starts it again; run again to upgrade
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start and its moments, each a process that exits
 ```
@@ -149,8 +154,46 @@ socket that answers and takes over one that does not (guards:
 `a_process_and_its_view_outlive_the_daemon`). The bridge runs once for each moment
 its agent's harness reports, and is not in the daemon.
 
-**Upgrading.** The user restarts the daemon after replacing `godel`, whose build
-is its file's size and time; holders keep
+**Installing.** `godel install` writes the service file from the template the
+binary carries (`godel/godel.plist` on macOS, to
+`~/Library/LaunchAgents/godel.plist`; `godel/godel.service` on Linux, to
+`~/.config/systemd/user/godel.service`), filled with the path the binary was
+run by and its folder first in `PATH`, so the service runs that binary wherever
+it lives, with `.` and `..` taken out and no link followed, or resolved whole
+where taking out a `..` after a link would name another file (guards:
+`templates_run_this_binary_wherever_it_lives`, `templates_keep_odd_paths_whole`,
+`templates_name_no_placeholder_outside_their_values`,
+`a_path_run_with_dots_is_written_without_them`,
+`a_path_through_a_link_and_dots_names_the_same_file`). It then restarts the service: on macOS it
+boots the agent out, waits until launchd has let it go, and boots it in again in
+`gui/<uid>`, failing without booting it in if launchd keeps it
+(`the_old_agent_is_gone_before_the_new_one_is_taken`,
+`an_old_agent_that_never_goes_is_not_booted_in_again`); on Linux it reloads, enables
+and restarts the unit and turns on lingering, or notes that it could not. It
+refuses, changing nothing, while any `godel daemon` of the user's, of any
+build, is not the service's own, since the service's daemon would find the
+sockets taken (guards: `strays_are_daemons_of_any_build_but_the_services`,
+`a_stray_daemon_is_refused_before_anything_changes`); on Linux while no user
+systemd answers (`linux_without_a_user_systemd_is_refused`); and on macOS while
+`XDG_RUNTIME_DIR` is set (`xdg_runtime_dir_on_macos_is_refused`). A plist that
+`plutil` finds invalid stops nothing (`a_bad_plist_stops_nothing`). It is done
+only when the daemon answers the `build` call with its own build, which
+declares nothing, up to 20 tries half a second apart, each ended at 2 seconds
+since a call has no deadline (`a_daemon_of_another_build_is_not_an_answer`,
+`a_daemon_that_comes_up_late_is_waited_for`,
+`a_daemon_that_never_answers_is_given_up_on`); every failure after the old
+daemon is stopped says so
+(`a_bootstrap_that_never_takes_says_the_daemon_is_stopped`,
+`a_failed_restart_on_linux_says_the_daemon_is_stopped`,
+`a_daemon_of_another_build_is_not_an_answer`,
+`an_old_agent_that_never_goes_is_not_booted_in_again`). It holds an interrupt,
+a hangup and a terminate until it is done, saying so, since ending part way
+could leave the old daemon stopped and no new one taken. It exits 0 installed,
+1 refused, 2 failed (`outcomes_have_their_exit_codes`).
+
+**Upgrading.** The user builds or downloads the new `godel` and runs
+`godel install`, which restarts the daemon; the build is the binary file's size
+and time, and holders keep
 every process running across it (invariant 1). Every connection starts by
 comparing builds, and a caller and a daemon of different builds make no call
 rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
@@ -332,15 +375,21 @@ The rules that span parts, each guarded in the part that keeps it:
   ([launchd.plist(5)](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)
   `AbandonProcessGroup`; checked by hand on 2026-11-04 with `launchctl
   kickstart -k` and `bootout`), but only a killed daemon is tested.
-- **Installing is by hand:** `cargo install --path godel`, then on Linux copy
-  `godel.service` to `~/.config/systemd/user/`, `systemctl --user enable --now
-  godel`, and `loginctl enable-linger`, without which logging out stops every
-  process; on macOS `sed "s|@HOME@|$HOME|g" godel/godel.plist >
-  ~/Library/LaunchAgents/godel.plist` and `launchctl bootstrap gui/$(id -u)
-  ~/Library/LaunchAgents/godel.plist`, after which the daemon runs while the
-  user is logged in, its errors in `~/Library/Logs/godel.log`. The plist
-  makes it an interactive job, since launchd throttles the CPU and I/O of a
-  job that does not say what it is
+- **`godel install`'s round trip through launchd and systemd is checked by
+  hand,** not by a test, since a test would replace the user's own service: on
+  macOS on 2026-11-06, with each refusal seen; not yet on Linux. It matches a
+  stray by its command line alone, so a daemon listening in another runtime
+  directory, as a test's does, is refused too; the message says to let it end.
+  On Linux the path written is `/proc/self/exe`'s, with symlinks resolved, so a
+  binary reached through a link is written as its target. Holding the
+  interrupt, hangup and terminate signals is checked by hand, by sending them
+  to a running install; a kill cannot be held, and one while the old daemon is
+  stopped leaves none; default: run `godel install` again. Uninstalling is by
+  hand: `launchctl bootout gui/$(id -u)/godel` and removing
+  `~/Library/LaunchAgents/godel.plist`, or `systemctl --user disable --now
+  godel` and removing the unit.
+- **The plist makes the daemon an interactive job,** since launchd throttles
+  the CPU and I/O of a job that does not say what it is
   ([launchd.plist(5)](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)
   `ProcessType`); whether the processes godel runs escape that throttling
   too is unverified. Default: accepted.
@@ -353,7 +402,7 @@ The rules that span parts, each guarded in the part that keeps it:
   reads the running file.
 - **On macOS a process godel starts may be asked for folder permissions** as
   the `godel` binary, for folders such as `~/Documents` and `~/Desktop`, and
-  again after each `cargo install`, since a local build is signed afresh.
+  again after each new local build, since it is signed afresh.
   Unverified. Default: work in folders outside them, as `~/Repos`.
 - **Between replacing `godel` and restarting the daemon, a start runs the new file
   as a holder of the old daemon,** which works while their holder versions match.
@@ -372,8 +421,8 @@ The rules that span parts, each guarded in the part that keeps it:
 - **Every process of the user must find the same runtime directory.** On
   macOS a shell that exports `XDG_RUNTIME_DIR` sends the command line there,
   while the launchd daemon, which has none, listens in `~/Library/Caches`,
-  and the two never meet. Default: leave it unset on macOS, or set the same
-  value in `godel.plist`.
+  and the two never meet. Default: leave it unset on macOS
+  (`xdg_runtime_dir_on_macos_is_refused`).
 - **One daemon at a time rests on the service starting one:** two started at once
   can race for the sockets.
 - **Sessions read each other's topics,** since all sit directly under `/`. They can

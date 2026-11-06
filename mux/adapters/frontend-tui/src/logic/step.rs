@@ -23,8 +23,17 @@ use super::model::{
     Selection, TermSize, Wait, viewed_arrangement,
 };
 
-/// The parts' names, the daemon's word and the board's, which no view takes.
-const PARTS: [&str; 6] = ["hub", "workspaces", "mux", "bridge", "daemon", "board"];
+/// godel's own words: the parts' names and its commands', which no view takes.
+const PARTS: [&str; 8] = [
+    "hub",
+    "workspaces",
+    "mux",
+    "bridge",
+    "daemon",
+    "board",
+    "install",
+    "view",
+];
 /// The first wait before a lost stream is made again, in milliseconds.
 const FIRST_WAIT: u64 = 100;
 /// The longest wait.

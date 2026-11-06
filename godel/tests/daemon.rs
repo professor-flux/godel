@@ -310,10 +310,31 @@ fn only_the_user_reads_the_store() {
 #[test]
 fn a_part_is_never_a_view() {
     let home = Home::new();
-    let refused = home.godel(&["bridge"]);
+    let refused = home.godel(&["view", "bridge"]);
     assert!(!refused.status.success());
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert!(stderr.contains("not a view"), "{stderr}");
+}
+
+#[test]
+fn a_bare_word_is_no_view() {
+    let home = Home::new();
+    for words in [&["work"][..], &["view"], &["view", "a", "b"]] {
+        let refused = home.godel(words);
+        assert_eq!(code(&refused), Some(64), "{words:?}");
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("godel view <name>"), "{words:?}: {stderr}");
+    }
+}
+
+#[test]
+fn godel_view_opens_the_named_view() {
+    // No terminal here, so the frontend fails; the reader took the name.
+    let home = Home::new();
+    let opened = home.godel(&["view", "work"]);
+    assert_ne!(code(&opened), Some(64));
+    let stderr = String::from_utf8_lossy(&opened.stderr);
+    assert!(!stderr.contains("usage"), "{stderr}");
 }
 
 #[test]
