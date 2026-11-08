@@ -10,11 +10,11 @@ mod support;
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use support::{Fixture, View, WAIT, p, sh, user};
+use support::{Fixture, View, WAIT, label, p, sh, user};
 use wire::{Bytes, Fault, Kind};
 use wire_rpc_socket::{Error, Stream};
 use workspaces::calls::{describe, fault};
-use workspaces::{Command, Event, Kind as ProcessKind, Output, Process, Status};
+use workspaces::{Command, Event, Kind as ProcessKind, Output, Process, Project, Status};
 
 fn params(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
@@ -86,20 +86,23 @@ async fn every_call_is_served_as_described() {
     let names: Vec<&str> = describe.calls().iter().map(|c| c.name.as_str()).collect();
     assert_eq!(
         names,
-        ["start", "run", "end", "send", "resize", "attach", "watch"]
+        [
+            "make", "start", "run", "rename", "end", "send", "resize", "attach", "watch"
+        ]
     );
 
     let fx = Fixture::new();
     let ws = fx.open().await;
     let mut client = ws.client(&user()).await;
-    let a = p("/a");
+    let a = p("/process1");
     let script = "printf ready.; read line; exit 0";
 
-    // start answers the process the daemon records, its status by wire's
-    // sum rule.
+    // start answers the process the daemon records, at the path it drew,
+    // its status by wire's sum rule.
     let mut direct = ws.watch(&user(), &a).await.unwrap();
     assert_eq!(now(&mut direct).await, [Event::Live]);
-    let start = json!({"path": "/a", "command": {"argv": ["sh", "-c", script], "env": []}, "kind": "Plain"});
+    ws.ids.script("process1");
+    let start = json!({"parent": "/", "label": "a", "command": {"argv": ["sh", "-c", script], "env": []}, "kind": "Plain"});
     let started = client.call("start", params(start)).await.unwrap();
     assert_eq!(started["status"], json!("Running"));
     let started: Process = serde_json::from_value(started).unwrap();
@@ -109,6 +112,7 @@ async fn every_call_is_served_as_described() {
         started,
         Process {
             path: a.clone(),
+            label: label("a"),
             command: sh(script),
             status: Status::Running,
             kind: ProcessKind::Plain,
@@ -117,19 +121,73 @@ async fn every_call_is_served_as_described() {
     );
 
     // A refusal is the direct call's, by its name, its definition its text.
-    let again = json!({"path": "/a", "command": {"argv": ["true"], "env": []}, "kind": "Plain"});
+    let again = json!({"parent": "/", "label": "a", "command": {"argv": ["true"], "env": []}, "kind": "Plain"});
     let refused = faulted(client.call("start", params(again)).await);
-    let direct_refused = ws.start(&user(), &a, Command::new("true"), None).await;
+    let direct_refused = ws
+        .start(&user(), &user(), "a", Command::new("true"), None)
+        .await;
     assert_eq!(refused, fault(direct_refused.unwrap_err()));
-    assert_eq!(refusal(&refused), "Exists");
+    assert_eq!(refusal(&refused), "Taken");
     assert_eq!(
         refused.to_string(),
-        "a start or run at a path that is claimed, whose process is running, or whose holder cannot be read"
+        "a make, start or rename to a label a sibling has, or that a start under way claims"
     );
+
+    // make answers the project the daemon records, at the path it drew;
+    // a start in it goes below it.
+    ws.ids.script("project1");
+    let make = json!({"label": "godel", "folder": fx.config.root});
+    let made = client.call("make", params(make)).await.unwrap();
+    let made: Project = serde_json::from_value(made).unwrap();
+    let project = p("/project1");
+    assert_eq!(
+        made,
+        Project {
+            path: project.clone(),
+            label: label("godel"),
+            folder: fx.config.root.clone(),
+        }
+    );
+    let session = json!({"parent": project, "label": "main", "command": {"argv": ["sh", "-c", "exec sleep 1000"], "env": []}, "kind": "Session"});
+    let session = client.call("start", params(session)).await.unwrap();
+    let session: Process = serde_json::from_value(session).unwrap();
+    assert_eq!(session.path.parent(), project);
+    assert_eq!(session.kind, ProcessKind::Session);
+    let taken = json!({"label": "godel", "folder": fx.config.root});
+    let taken = faulted(client.call("make", params(taken)).await);
+    let direct_taken = ws.make(&user(), label("godel"), ws.root.clone()).await;
+    assert_eq!(taken, fault(direct_taken.unwrap_err()));
+    assert_eq!(refusal(&taken), "Taken");
+    // A label's bound is counted once it is trimmed, over the wire as in a
+    // direct call.
+    let padded = json!({"label": format!(" {}", "a".repeat(64)), "folder": fx.config.root});
+    let padded = client.call("make", params(padded)).await.unwrap();
+    let padded: Project = serde_json::from_value(padded).unwrap();
+    assert_eq!(padded.label, label(&"a".repeat(64)));
+
+    // rename answers as the direct call does, and a watch shows it.
+    let mut renames = ws.watch(&user(), &project).await.unwrap();
+    now(&mut renames).await;
+    let rename = json!({"path": project, "label": "godel 2"});
+    assert_eq!(
+        client.call("rename", params(rename)).await.unwrap(),
+        Value::Null
+    );
+    let renamed = tokio::time::timeout(WAIT, renames.next()).await.unwrap();
+    let project_now = Project {
+        label: label("godel 2"),
+        ..made
+    };
+    assert_eq!(renamed, Some(Ok(Event::Project(project_now))));
+    let rename = json!({"path": "/nope", "label": "x"});
+    let unknown = faulted(client.call("rename", params(rename)).await);
+    let direct_unknown = ws.rename(&user(), &p("/nope"), label("x")).await;
+    assert_eq!(unknown, fault(direct_unknown.unwrap_err()));
+    assert_eq!(refusal(&unknown), "Unknown");
 
     // The call is made as the caller the connection gives.
     let mut other = ws.client(&p("/z")).await;
-    let input = json!({"path": "/a", "bytes": Bytes(Vec::new())});
+    let input = json!({"path": a, "bytes": Bytes(Vec::new())});
     let out_of_reach = faulted(other.call("send", params(input)).await);
     let direct_out = ws.send(&p("/z"), &a, b"").await;
     assert_eq!(out_of_reach, fault(direct_out.unwrap_err()));
@@ -141,25 +199,39 @@ async fn every_call_is_served_as_described() {
     let malformed = [
         (
             "start",
-            json!({"path": "a", "command": {"argv": ["true"], "env": []}, "kind": "Plain"}),
+            json!({"parent": "a", "label": "m", "command": {"argv": ["true"], "env": []}, "kind": "Plain"}),
         ),
-        ("send", json!({"path": "/a/", "bytes": Bytes(Vec::new())})),
+        (
+            "send",
+            json!({"path": format!("{a}/"), "bytes": Bytes(Vec::new())}),
+        ),
         (
             "resize",
-            json!({"path": "/a", "size": {"rows": 0, "cols": 80}}),
+            json!({"path": a, "size": {"rows": 0, "cols": 80}}),
         ),
         (
             "start",
-            json!({"path": "/m", "command": {"argv": [], "env": []}, "kind": "Plain"}),
+            json!({"parent": "/", "label": "m", "command": {"argv": [], "env": []}, "kind": "Plain"}),
         ),
         (
             "start",
-            json!({"path": "/m", "command": {"argv": ["true"], "env": []}, "kind": "Session", "folder": "not/absolute"}),
+            json!({"parent": project, "label": "m", "command": {"argv": ["true"], "env": []}, "kind": "Session", "folder": "not/absolute"}),
         ),
         (
             "start",
-            json!({"path": "/m", "command": {"argv": ["true"], "env": []}}),
+            json!({"parent": "/", "label": "m", "command": {"argv": ["true"], "env": []}}),
         ),
+        (
+            "start",
+            json!({"parent": "/", "label": "", "command": {"argv": ["true"], "env": []}, "kind": "Plain"}),
+        ),
+        (
+            "start",
+            json!({"path": "/m", "command": {"argv": ["true"], "env": []}, "kind": "Plain"}),
+        ),
+        ("make", json!({"label": "\u{7}", "folder": fx.config.root})),
+        ("make", json!({"label": "m", "folder": "not/absolute"})),
+        ("rename", json!({"path": a, "label": " "})),
     ];
     for (method, bad) in malformed {
         let answer = faulted(client.call(method, params(bad)).await);
@@ -188,7 +260,7 @@ async fn every_call_is_served_as_described() {
     drop(direct_attach);
 
     // resize answers what the direct call does, and the attach follows it.
-    let resize = json!({"path": "/a", "size": {"rows": 30, "cols": 100}});
+    let resize = json!({"path": a, "size": {"rows": 30, "cols": 100}});
     let resized = client.call("resize", params(resize)).await.unwrap();
     let direct_resized = ws.resize(&user(), &a, support::size(30, 100)).await;
     assert_eq!(direct_resized, Ok(()));
@@ -211,7 +283,7 @@ async fn every_call_is_served_as_described() {
 
     // send queues the input; the process exits, and its attach ends with
     // no fault after `Exited`.
-    let send = json!({"path": "/a", "bytes": Bytes(b"\n".to_vec())});
+    let send = json!({"path": a, "bytes": Bytes(b"\n".to_vec())});
     assert_eq!(
         client.call("send", params(send)).await.unwrap(),
         Value::Null
@@ -228,38 +300,58 @@ async fn every_call_is_served_as_described() {
     let is_exit = |v: &Value| v.get("Changed").is_some_and(|c| c["status"] != "Running");
     let changed = until(&mut watch, is_exit).await;
     assert_eq!(changed["Changed"]["status"], json!({"Exited": {"Exit": 0}}));
-    let input = json!({"path": "/a", "bytes": Bytes(Vec::new())});
+    let input = json!({"path": a, "bytes": Bytes(Vec::new())});
     let not_running = faulted(client.call("send", params(input)).await);
     let direct_not_running = ws.send(&user(), &a, b"").await;
     assert_eq!(not_running, fault(direct_not_running.unwrap_err()));
     assert_eq!(refusal(&not_running), "NotRunning");
 
+    // run with a command runs it in place of the kept one, and keeps it.
+    let command = json!({"argv": ["sh", "-c", "printf again.; exec sleep 1000"], "env": []});
+    let run = json!({"path": a, "command": command});
+    let ran = client.call("run", params(run)).await.unwrap();
+    let ran: Process = serde_json::from_value(ran).unwrap();
+    assert_eq!(ran.status, Status::Running);
+    assert_eq!(ran.command, sh("printf again.; exec sleep 1000"));
+    assert_eq!(ran.label, label("a"));
+    View::attach(&ws, &user(), &a)
+        .await
+        .until_text("again.")
+        .await;
+
     // end answers as the direct call does; an attach of what it ends ends
     // with no fault.
-    let b = p("/b");
-    ws.start(&user(), &b, sh("printf up.; exec sleep 1000"), None)
+    let b = ws
+        .start(
+            &user(),
+            &user(),
+            "b",
+            sh("printf up.; exec sleep 1000"),
+            None,
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .path;
     let mut viewer = ws.stream(&user(), "attach", &b).await.unwrap();
     next(&mut viewer).await.unwrap().unwrap();
-    let ended = client.call("end", params(json!({"path": "/b"}))).await;
+    let ended = client.call("end", params(json!({"path": b}))).await;
     assert_eq!(ended.unwrap(), Value::Null);
     let (_, fault_at_end) = drain(&mut viewer).await;
     assert!(
         fault_at_end.is_none(),
         "an attach of an ended process ended with {fault_at_end:?}"
     );
-    until(&mut watch, |v| *v == json!({"Ended": "/b"})).await;
-    let unknown = faulted(client.call("end", params(json!({"path": "/b"}))).await);
+    until(&mut watch, |v| *v == json!({"Ended": b})).await;
+    let unknown = faulted(client.call("end", params(json!({"path": b}))).await);
     assert_eq!(unknown, fault(ws.end(&user(), &b).await.unwrap_err()));
     assert_eq!(refusal(&unknown), "Unknown");
 
     // A process whose holder dies is saved, its status by wire's sum rule;
     // run answers as the direct call does, and starts it again.
-    let c = p("/c");
-    let (holder, _) = support::start_held(&ws, &c).await;
+    let (c, holder, _) = support::start_held(&ws, &user(), "c").await;
     support::kill(holder);
-    let is_saved = |v: &Value| v.get("Changed").is_some_and(|c| c["path"] == "/c");
+    let c_path = c.clone();
+    let is_saved = |v: &Value| v.get("Changed").is_some_and(|c| c["path"] == json!(c_path));
     let saved = until(&mut watch, |v| {
         is_saved(v) && v["Changed"]["status"] != "Running"
     })
@@ -273,18 +365,24 @@ async fn every_call_is_served_as_described() {
             ..
         })
     ));
-    let run = json!({"path": "/c", "size": {"rows": 30, "cols": 100}});
+    let run = json!({"path": c, "size": {"rows": 30, "cols": 100}});
     let ran = client.call("run", params(run)).await.unwrap();
     assert_eq!(ran["status"], json!("Running"));
     let ran: Process = serde_json::from_value(ran).unwrap();
     assert_eq!(ran.command, sh(support::HELD));
-    let again = faulted(client.call("run", params(json!({"path": "/c"}))).await);
-    assert_eq!(again, fault(ws.run(&user(), &c, None).await.unwrap_err()));
+    let again = faulted(client.call("run", params(json!({"path": c}))).await);
+    assert_eq!(
+        again,
+        fault(ws.run(&user(), &c, None, None).await.unwrap_err())
+    );
     assert_eq!(refusal(&again), "Exists");
-    let unknown = faulted(client.call("run", params(json!({"path": "/b"}))).await);
-    assert_eq!(unknown, fault(ws.run(&user(), &b, None).await.unwrap_err()));
+    let unknown = faulted(client.call("run", params(json!({"path": b}))).await);
+    assert_eq!(
+        unknown,
+        fault(ws.run(&user(), &b, None, None).await.unwrap_err())
+    );
     assert_eq!(refusal(&unknown), "Unknown");
-    let bad = json!({"path": "/c", "size": {"rows": 1, "cols": 0}});
+    let bad = json!({"path": c, "size": {"rows": 1, "cols": 0}});
     let answer = faulted(client.call("run", params(bad)).await);
     assert!(
         matches!(answer, Fault::Malformed(Kind::BadParams, _)),
@@ -292,10 +390,10 @@ async fn every_call_is_served_as_described() {
     );
 
     // A viewer that falls behind sees its stream end with `Failed`.
-    let flood = p("/flood");
     let script =
         "printf start.; head -c 30000000 /dev/zero | tr '\\0' x; echo; echo DONE.; exec sleep 1000";
-    ws.start(&user(), &flood, sh(script), None).await.unwrap();
+    let flood = ws.start(&user(), &user(), "flood", sh(script), None).await;
+    let flood = flood.unwrap().path;
     let mut slow = ws.stream(&user(), "attach", &flood).await.unwrap();
     let deadline = tokio::time::Instant::now() + WAIT;
     while !View::attach(&ws, &user(), &flood)

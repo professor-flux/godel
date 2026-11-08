@@ -10,13 +10,15 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
-/// The one path a test runs a process at.
-const KEPT: &str = "/kept";
+/// The label of the one process a test runs, directly under `/`.
+const KEPT: &str = "kept";
 
 /// A throwaway home; its `daemon` is stopped when it drops.
 struct Home {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
+    /// The path workspaces drew for the process the test started.
+    kept: Option<String>,
 }
 
 impl Home {
@@ -34,7 +36,11 @@ impl Home {
                 std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
             }
         }
-        Home { dir, daemon: None }
+        Home {
+            dir,
+            daemon: None,
+            kept: None,
+        }
     }
 
     fn run_dir(&self) -> PathBuf {
@@ -73,6 +79,26 @@ impl Home {
         }
     }
 
+    /// Starts `command` as a plain process labelled `KEPT` directly under
+    /// `/`, and gives the path workspaces drew for it.
+    fn start_kept(&mut self, command: &str) -> String {
+        let words = [
+            "workspaces",
+            "start",
+            "/",
+            KEPT,
+            command,
+            r#""Plain""#,
+            "--json",
+        ];
+        let started = self.godel(&words);
+        assert_eq!(code(&started), Some(0), "{started:?}");
+        let process: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+        let path = process["path"].as_str().unwrap().to_owned();
+        self.kept = Some(path.clone());
+        path
+    }
+
     fn stop(&mut self) {
         if let Some(mut daemon) = self.daemon.take() {
             daemon.kill().unwrap();
@@ -101,8 +127,8 @@ impl Home {
 impl Drop for Home {
     fn drop(&mut self) {
         // A failed test must leave no holder in the user's real slice.
-        if self.daemon.is_some() {
-            let _ = self.command().args(["workspaces", "end", KEPT]).output();
+        if let (Some(_), Some(kept)) = (&self.daemon, &self.kept) {
+            let _ = self.command().args(["workspaces", "end", kept]).output();
         }
         self.stop();
     }
@@ -149,20 +175,18 @@ fn a_second_daemon_leaves_the_first_alone() {
 fn a_process_and_its_view_outlive_the_daemon() {
     let mut home = Home::new();
     home.start();
-    let command = r#"{"argv":["sleep","300"],"env":[]}"#;
-    let started = home.godel(&["workspaces", "start", KEPT, command, r#""Plain""#]);
-    assert_eq!(code(&started), Some(0), "{started:?}");
-    let opened = home.godel(&["mux", "open", "main", KEPT]);
+    let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
+    let opened = home.godel(&["mux", "open", "main", &kept]);
     assert_eq!(code(&opened), Some(0), "{opened:?}");
     let arrangement = serde_json::json!({
         "tiled": {"Across": [
-            [2, {"Pane": KEPT}],
-            [1, {"Down": [[1, {"Pane": "/kept/a"}], [1, {"Pane": "/kept/b"}]]}],
+            [2, {"Pane": kept}],
+            [1, {"Down": [[1, {"Pane": format!("{kept}/a")}], [1, {"Pane": format!("{kept}/b")}]]}],
         ]},
-        "floating": [{"path": "/kept/f", "row": 1, "col": 2, "rows": 3, "cols": 4}],
-        "hidden": ["/kept/h"],
+        "floating": [{"path": format!("{kept}/f"), "row": 1, "col": 2, "rows": 3, "cols": 4}],
+        "hidden": [format!("{kept}/h")],
     });
-    let words = ["mux", "arrange", "main", KEPT, &arrangement.to_string()];
+    let words = ["mux", "arrange", "main", &kept, &arrangement.to_string()];
     let arranged = home.godel(&words);
     assert_eq!(code(&arranged), Some(0), "{arranged:?}");
 
@@ -170,13 +194,13 @@ fn a_process_and_its_view_outlive_the_daemon() {
     home.start();
 
     let watched = home.first_watched();
-    assert!(watched.contains(KEPT), "{watched}");
+    assert!(watched.contains(&kept), "{watched}");
     assert!(watched.contains("Running"), "{watched}");
     let view = home.godel(&["mux", "view", "main", "--json"]);
     let view: serde_json::Value = serde_json::from_slice(&view.stdout).unwrap();
-    assert_eq!(view["tabs"][0]["path"], KEPT, "{view}");
+    assert_eq!(view["tabs"][0]["path"], kept.as_str(), "{view}");
     assert_eq!(view["tabs"][0]["arrangement"], arrangement, "{view}");
-    assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
+    assert_eq!(code(&home.godel(&["workspaces", "end", &kept])), Some(0));
 }
 
 #[test]
@@ -186,8 +210,7 @@ fn a_process_whose_holder_died_comes_back_saved() {
     let pid_file = home.dir.path().join("holder");
     let script = format!("echo $PPID > {}; exec sleep 300", pid_file.display());
     let command = serde_json::json!({"argv": ["sh", "-c", script], "env": []}).to_string();
-    let started = home.godel(&["workspaces", "start", KEPT, &command, r#""Plain""#]);
-    assert_eq!(code(&started), Some(0), "{started:?}");
+    let kept = home.start_kept(&command);
     let deadline = Instant::now() + WAIT;
     let holder = loop {
         match std::fs::read_to_string(&pid_file) {
@@ -209,10 +232,10 @@ fn a_process_whose_holder_died_comes_back_saved() {
 
     let watched = home.first_watched();
     assert!(watched.contains("Saved"), "{watched}");
-    assert_eq!(code(&home.godel(&["workspaces", "run", KEPT])), Some(0));
+    assert_eq!(code(&home.godel(&["workspaces", "run", &kept])), Some(0));
     let watched = home.first_watched();
     assert!(watched.contains("Running"), "{watched}");
-    assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
+    assert_eq!(code(&home.godel(&["workspaces", "end", &kept])), Some(0));
 }
 
 #[test]
@@ -225,7 +248,8 @@ fn exit_codes_are_as_wire_says() {
     let bad = home.godel(&[
         "workspaces",
         "start",
-        "/bad",
+        "/",
+        "bad",
         r#"{"argv":[]}"#,
         r#""Plain""#,
     ]);
@@ -257,17 +281,15 @@ fn a_reader_that_leaves_ends_a_call_cleanly() {
 fn a_command_calls_as_godel_path() {
     let mut home = Home::new();
     home.start();
-    let command = r#"{"argv":["sleep","300"],"env":[]}"#;
-    let started = home.godel(&["workspaces", "start", KEPT, command, r#""Plain""#]);
-    assert_eq!(code(&started), Some(0), "{started:?}");
+    let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
     let outsider = home
         .command()
         .env("GODEL_PATH", "/other")
-        .args(["workspaces", "end", KEPT])
+        .args(["workspaces", "end", &kept])
         .output()
         .unwrap();
     assert_eq!(code(&outsider), Some(1), "{outsider:?}");
-    assert_eq!(code(&home.godel(&["workspaces", "end", KEPT])), Some(0));
+    assert_eq!(code(&home.godel(&["workspaces", "end", &kept])), Some(0));
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! The frontend's edges against stand-in mux and workspaces daemons on
 //! `wire-rpc-socket`, each serving its part's own `describe()`, so every call
 //! the frontend makes is checked against that part's contract: keys reach
-//! `send`, also while a slow `end` runs, a start and a run reach workspaces, a
+//! `send`, also while a slow `end` runs, a start and a run reach workspaces,
+//! as do a project's make, a session's start in its project and a rename, a
 //! lost attach or one that sends a wrong item is made again, one ended by a
 //! refusal is that refusal, what a dropped stream sent is dropped, a call
 //! after workspaces restarts reaches the new daemon, an arrange reaches the
@@ -64,7 +65,7 @@ impl Handler for Mux {
     ) -> Result<Answer, Fault> {
         let mut record = self.record.lock().expect("not poisoned");
         record.calls.push((method.into(), params));
-        let view = json!({"tabs": [{"path": "/"}]});
+        let view = json!({"tabs": [{"path": "/"}, {"path": "/g"}]});
         if method == "watch" {
             let (tx, answer) = stream(vec![view]);
             record.watches.push(tx);
@@ -101,17 +102,19 @@ impl Handler for Workspaces {
             return Ok(Answer::Value(Value::Null));
         }
         let mut record = self.record.lock().expect("not poisoned");
-        record.calls.push((method.into(), params));
+        record.calls.push((method.into(), params.clone()));
         match method {
             "watch" => {
+                let g = json!({"Project": {"path": "/g", "label": "godel", "folder": "/repo"}});
                 let a = json!({"Changed": {
                     "path": "/a",
+                    "label": "a",
                     "command": {"argv": ["sh"], "env": []},
                     "status": "Running",
                     "kind": "Plain",
                     "folder": "/work",
                 }});
-                let (tx, answer) = stream(vec![a, json!("Live")]);
+                let (tx, answer) = stream(vec![g, a, json!("Live")]);
                 record.watches.push(tx);
                 Ok(answer)
             }
@@ -122,6 +125,25 @@ impl Handler for Workspaces {
                 record.attaches.push(tx);
                 Ok(answer)
             }
+            // As workspaces does, at a path drawn below the parent.
+            "start" => {
+                let parent = params["parent"].as_str().unwrap_or("/");
+                let path = format!("{}/d1", parent.trim_end_matches('/'));
+                let folder = params.get("folder").cloned().unwrap_or(json!("/work"));
+                Ok(Answer::Value(json!({
+                    "path": path,
+                    "label": params["label"],
+                    "command": params["command"],
+                    "status": "Running",
+                    "kind": params["kind"],
+                    "folder": folder,
+                })))
+            }
+            "make" => Ok(Answer::Value(json!({
+                "path": "/p1",
+                "label": params["label"],
+                "folder": params["folder"],
+            }))),
             _ => Ok(Answer::Value(Value::Null)),
         }
     }
@@ -528,7 +550,8 @@ async fn a_run_and_a_start_reach_workspaces() {
     assert_eq!(run["path"], "/a");
     assert_eq!(run["size"], json!({"rows": 22, "cols": 56}));
     let start = first(ws, "start").await.expect("a start");
-    assert_eq!(start["path"], "/b");
+    assert_eq!(start["parent"], "/");
+    assert_eq!(start["label"], "b");
     assert_eq!(start["command"], json!({"argv": ["sh", "-i"], "env": []}));
     assert!(start.contains_key("size"), "{start:?}");
     assert_eq!(start["kind"], "Plain");
@@ -542,8 +565,12 @@ async fn a_session_reaches_workspaces() {
     let ws = &stand.workspaces;
     assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
     let none = KeyModifiers::NONE;
+    let ctrl_space = || press(KeyCode::Char(' '), KeyModifiers::CONTROL);
+    // To the project's tab, then a session in it.
     let typed = [
-        press(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        ctrl_space(),
+        press(KeyCode::Char('t'), none),
+        ctrl_space(),
         press(KeyCode::Char('a'), none),
         press(KeyCode::Char('s'), none),
         press(KeyCode::Enter, none),
@@ -553,14 +580,68 @@ async fn a_session_reaches_workspaces() {
         keys.send(key).await.expect("the frontend reads keys");
     }
     let start = first(ws, "start").await.expect("a start");
-    assert_eq!(start["path"], "/s");
+    assert_eq!(start["parent"], "/g");
+    assert_eq!(start["label"], "s");
     assert_eq!(
         start["command"],
         json!({"argv": ["godel", "bridge", "claude"], "env": []})
     );
     assert_eq!(start["kind"], "Session");
-    assert_eq!(start["folder"], "/work");
-    assert!(until(Duration::from_secs(5), || count(&stand.mux, "open") >= 1).await);
+    assert_eq!(start["folder"], "/repo", "the project's folder");
+    let mux = &stand.mux;
+    assert!(until(Duration::from_secs(5), || count(mux, "open") >= 1).await);
+    let open = first(mux, "open").await.expect("an open");
+    assert_eq!(open["tab"], "/g/d1", "the path the start drew");
+}
+
+/// A project made by its keys reaches workspaces' `make`, past its
+/// contract's checks, and its tab opens at the path the make drew.
+#[tokio::test]
+async fn a_project_reaches_workspaces() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let none = KeyModifiers::NONE;
+    let mut typed = vec![
+        press(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        press(KeyCode::Char('w'), none),
+    ];
+    typed.extend("my work".chars().map(|c| press(KeyCode::Char(c), none)));
+    typed.extend([press(KeyCode::Enter, none), press(KeyCode::Enter, none)]);
+    for key in typed {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+    let make = first(ws, "make").await.expect("a make");
+    assert_eq!(make["label"], "my work");
+    assert_eq!(make["folder"], "/work", "the folder godel was opened from");
+    let mux = &stand.mux;
+    assert!(until(Duration::from_secs(5), || count(mux, "open") >= 1).await);
+    let open = first(mux, "open").await.expect("an open");
+    assert_eq!(open["tab"], "/p1");
+}
+
+/// A rename of the process in focus reaches workspaces' `rename`, past its
+/// contract's checks, with the label typed after the one it had.
+#[tokio::test]
+async fn a_rename_reaches_workspaces() {
+    let stand = stand_in(BUILD);
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let none = KeyModifiers::NONE;
+    let typed = [
+        press(KeyCode::Char(' '), KeyModifiers::CONTROL),
+        press(KeyCode::Char('l'), none),
+        press(KeyCode::Char('x'), none),
+        press(KeyCode::Enter, none),
+    ];
+    for key in typed {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+    let rename = first(ws, "rename").await.expect("a rename");
+    assert_eq!(rename["path"], "/a");
+    assert_eq!(rename["label"], "ax");
 }
 
 /// An arrangement and the default each reach the mux, in the order made, past

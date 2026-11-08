@@ -203,6 +203,18 @@ impl Holders for HolderSockets {
         }
     }
 
+    async fn forget(&self, slot: &Slot) -> Result<(), Failed> {
+        let files = Files::of(slot, &self.runtime_dir);
+        for file in [&files.socket, &files.lock] {
+            match std::fs::remove_file(file) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Failed::because("could not remove a holder's file", e)),
+            }
+        }
+        Ok(())
+    }
+
     fn follow_other(
         &self,
         slot: &Slot,
@@ -450,6 +462,21 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(holders.find(&slot(), within).await, Found::Dead));
+    }
+
+    #[tokio::test]
+    async fn forget_removes_the_lock_and_socket() {
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let holders = HolderSockets::new(dir.path().to_owned());
+        holders.lock_daemon().await.unwrap();
+        let files = Files::of(&slot(), dir.path());
+        std::fs::write(&files.lock, "/a").unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&files.socket).unwrap();
+        holders.forget(&slot()).await.unwrap();
+        assert!(!files.lock.exists() && !files.socket.exists());
+        assert!(holders.slots().await.unwrap().is_empty());
+        // Files already gone are forgotten all the same.
+        holders.forget(&slot()).await.unwrap();
     }
 
     /// A dead holder is followed no sooner than asked, so a daemon that

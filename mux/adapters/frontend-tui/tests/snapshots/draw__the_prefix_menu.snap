@@ -25,6 +25,6 @@ expression: "shown(&model, 24, 80)"
 "                       │                                                        "
 "                       │                                                        "
 "                       │                                                        "
-" a  session  s  process  p  panel  f  fold  c  close  t  tab  n  pane  m r e q  "
+" w  project  a  session  s  process  l  rename  p  panel  f  fold  c t n m r e q"
 
 cursor: 0,0

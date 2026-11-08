@@ -222,8 +222,9 @@ and tells the agent its tasks and last report as they stand.
 - **A session runs the `godel` on its `PATH`,** so a daemon run from elsewhere can
   be another build, and its moments then publish nothing.
 - **Any tool counts as work,** so a turn that only runs `ls` owes a report.
-- **A plain process at `<session>/memory` could write under that path,** as anything
-  in a session's reach could.
+- **A plain process an older build kept at `<session>/memory` could write under
+  that path,** as anything in a session's reach could. A drawn id never sits
+  there, since no topic the bridge names is 8 characters long.
 - **A session that crashes publishes nothing,** so `status` goes stale, and only
   the tree shows it stopped.
 - **The kept conversation is the last one started or prompted in the session,**
@@ -247,11 +248,12 @@ and tells the agent its tasks and last report as they stand.
   is not published, so a record of another shape could make the agent refuse.
 - **A session's conversation is kept at its start or its next message,** so one
   closed before either starts fresh.
-- **A reused session name inherits the old topics,** since a topic is never
-  removed, so a new session under it continues the old session's conversation,
-  in whatever folder it starts, as `--resume <id>` looks in every project from
-  Claude Code 2.1.223 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md));
-  a new name starts a new one.
+- **A session whose path an ended one had inherits its topics,** since a topic
+  is never removed, and so continues that session's conversation, in whatever
+  folder it starts, as `--resume <id>` looks in every project from Claude Code
+  2.1.223 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md)).
+  Workspaces draws each path, so this needs a drawn id that matches an ended
+  one's ([design](../../docs/design.md), *Open assumptions*).
 - **A transcript swapped for a pipe between its check and its open** could still
   hold up that start.
 - **A hung hub delays a session's start by up to the bridge's deadline;** no
@@ -259,7 +261,8 @@ and tells the agent its tasks and last report as they stand.
 - **Arguments that name a conversation in a cluster of short flags,** such as
   `-pc`, are not recognised, so the agent receives both, and its own parsing
   decides; nor are subcommands such as `attach`, which then receive `--resume`
-  and spend the mark. godel starts sessions without arguments.
+  and spend the mark. The frontend starts sessions without arguments; a
+  command the user gives may hold any.
 - **A process the agent starts that inherits the session's settings and
   `GODEL_PATH`, and fires moments without `agent_id`,** would move the session's
   status and conversation as its own; none has been seen.
@@ -283,7 +286,8 @@ and tells the agent its tasks and last report as they stand.
 
 - Sending the agent back once when it skips a report, if `Missing` shows too many
   gaps.
-- Memories at project level, once workspaces has projects.
+- Memories at project level, written by a project's sessions; only the user
+  writes a project's own topics.
 - The agent's calls as tools, through wire's `Describe`. Agents use
   `godel <part> <call>` until then.
 - The board, and a key on it that deletes a memory.

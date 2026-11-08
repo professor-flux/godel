@@ -636,6 +636,7 @@ dependencies = [
  "wire-rpc-socket",
  "workspaces",
  "workspaces-holders-socket",
+ "workspaces-ids-urandom",
  "workspaces-rpc-socket",
  "workspaces-scope-macos",
  "workspaces-scope-systemd",
@@ -2218,6 +2219,7 @@ dependencies = [
  "wire",
  "wire-rpc-socket",
  "workspaces-holders-socket",
+ "workspaces-ids-urandom",
  "workspaces-rpc-socket",
  "workspaces-scope-macos",
  "workspaces-scope-systemd",
@@ -2235,6 +2237,14 @@ dependencies = [
  "tokio",
  "wire",
  "wire-rpc-socket",
+ "workspaces",
+]
+
+[[package]]
+name = "workspaces-ids-urandom"
+version = "0.0.0"
+dependencies = [
+ "tokio",
  "workspaces",
 ]
 

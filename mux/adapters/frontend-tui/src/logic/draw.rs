@@ -11,12 +11,13 @@ use wire::Path;
 use workspaces::{Code, Kind};
 
 use super::chrome::{
-    Placed, float_frame, fold_mark, foot, foot_error, marked_row, not_shown, panel_rows, ribbons,
-    screen_top, tab_label, tabs, view_label, width,
+    OLDER, PanelLine, Placed, float_frame, fold_mark, foot, foot_error, marked_row, not_shown,
+    panel_rows, ribbons, screen_top, tab_label, tabs, view_label, width,
 };
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
-/// What a tab that draws nothing says.
+/// What a tab that draws nothing says: `/`, and a project or session.
+const EMPTY_ROOT: &str = "Ctrl+Space, then w: new project";
 const EMPTY: &str = "Ctrl+Space, then a: new session";
 /// A session's mark in the panel.
 const SESSION: &str = "\u{25c6} ";
@@ -56,6 +57,10 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let area = model.area();
         let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
         let text = match model.hidden().len() {
+            // A session goes in a project, so away from one: make one.
+            0 if model.shown().and_then(|t| model.project_of(t)).is_none() => {
+                EMPTY_ROOT.to_string()
+            }
             0 => EMPTY.to_string(),
             n if model.panel_width() > 0 => format!("{n} hidden: click one in the panel"),
             n => format!("{n} hidden: press Ctrl+Space, then p, to find them"),
@@ -219,7 +224,7 @@ fn tab_line(model: &Model, buf: &mut Buffer, screen: Rect) {
         } else {
             RIBBON
         };
-        put(buf, screen, x, 0, &tab_label(&tab), style);
+        put(buf, screen, x, 0, &tab_label(model, &tab), style);
     }
 }
 
@@ -239,7 +244,14 @@ fn panel(model: &Model, buf: &mut Buffer) {
     let bounds = Rect::new(0, area.row, width.saturating_sub(1), rows);
     let marked = marked_row(model);
     let moving = *model.mode() == Mode::InPanel;
-    for ((path, depth), y) in panel_rows(model).into_iter().zip(0..) {
+    for (line, y) in panel_rows(model).into_iter().zip(0..) {
+        let (path, depth) = match line {
+            PanelLine::Row(path, depth) => (path, depth),
+            PanelLine::Older => {
+                put(buf, bounds, 0, y, OLDER, Style::new().fg(QUIET));
+                continue;
+            }
+        };
         let is_marked = marked.as_ref() == Some(&path);
         let style = match (is_marked, moving) {
             (true, true) => Style::new().fg(ACCENT).add_modifier(Modifier::REVERSED),
@@ -261,7 +273,7 @@ fn panel(model: &Model, buf: &mut Buffer) {
             .tree()
             .get(&path)
             .is_some_and(|p| p.kind == Kind::Session);
-        let name = path.segments().last().map_or("/", |s| s.as_str());
+        let name = model.label_of(&path);
         let sigil = if session { SESSION } else { "" };
         let indent = " ".repeat(usize::from(fold_mark(depth).start));
         let text = format!("{indent}{mark}{sigil}{name}");
@@ -396,17 +408,26 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange => (String::new(), None),
         Mode::Line(field, text) => {
             let label = match field {
-                Field::Process(tab) => format!("start in {tab}: "),
-                Field::SessionName => "session name: ".to_string(),
-                Field::SessionFolder(name) => format!("folder of {name}: "),
+                Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),
+                Field::ProjectLabel => "project name: ".to_string(),
+                Field::SessionLabel(project) => {
+                    format!("session in {}: ", model.label_of(project))
+                }
+                Field::ProjectFolder(label) | Field::SessionFolder(_, label) => {
+                    format!("folder of {label}: ")
+                }
+                Field::Rename(path) => format!("rename {}: ", model.label_of(path)),
             };
             (label, Some(text.as_str()))
         }
         Mode::Confirm(list) => {
             let text = match list.as_slice() {
                 [] => "end nothing? ".to_string(),
-                [one] => format!("end {one}? "),
-                [first, rest @ ..] => format!("end {first} and {} below it? ", rest.len()),
+                [one] => format!("end {}? ", model.label_of(one)),
+                [first, rest @ ..] => {
+                    let first = model.label_of(first);
+                    format!("end {first} and {} below it? ", rest.len())
+                }
             };
             (text, None)
         }

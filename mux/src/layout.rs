@@ -5,6 +5,7 @@ use std::num::NonZeroU16;
 use wire::Path;
 
 use crate::arrange::{Arrangement, Float, Split, Weight, panes, settle};
+use crate::order::Ordered;
 
 /// The fewest rows an area has, unless the tab's area has fewer: then each
 /// area takes every row.
@@ -58,12 +59,13 @@ fn parts(total: u16, n: u16) -> impl Iterator<Item = (u16, u16)> {
     })
 }
 
-/// The `processes` at or below `tab`, each once, in tree order.
-pub(crate) fn members<'a>(tab: &Path, processes: &'a [Path]) -> Vec<&'a Path> {
-    let mut members: Vec<&Path> = processes.iter().filter(|p| p.is_at_or_below(tab)).collect();
-    members.sort();
-    members.dedup();
-    members
+/// The `processes` at or below `tab`, in label order.
+pub(crate) fn members<'a>(tab: &Path, processes: &'a Ordered) -> Vec<&'a Path> {
+    processes
+        .paths()
+        .iter()
+        .filter(|p| p.is_at_or_below(tab))
+        .collect()
 }
 
 /// Each top process among `members`, with the processes below it.
@@ -88,7 +90,7 @@ pub(crate) fn groups<'a>(members: &[&'a Path]) -> Vec<(&'a Path, Vec<&'a Path>)>
 pub fn layout(
     tab: &Path,
     arrangement: Option<&Arrangement>,
-    processes: &[Path],
+    processes: &Ordered,
     area: Area,
 ) -> Layout {
     let Some(arrangement) = arrangement else {
@@ -214,7 +216,7 @@ fn shares(total: u16, children: &[(Weight, Split)], min: u16) -> Vec<(u16, u16)>
 
 /// The default rule: the top processes side by side, each with those below it
 /// stacked at its right.
-fn by_default(tab: &Path, processes: &[Path], area: Area) -> Layout {
+fn by_default(tab: &Path, processes: &Ordered, area: Area) -> Layout {
     let tab = members(tab, processes);
     let groups = groups(&tab);
 

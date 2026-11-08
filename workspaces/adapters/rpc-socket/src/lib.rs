@@ -13,14 +13,14 @@ use wire::{Build, Describe, Fault, Path};
 use wire_rpc_socket::Handler;
 use workspaces::Daemon;
 use workspaces::calls::describe;
-use workspaces::ports::{Answer, Holders, Scope, Tree};
+use workspaces::ports::{Answer, Holders, Ids, Scope, Tree};
 
 /// Serves `daemon`'s calls on every connection `listener` accepts, as
 /// `build`, for as long as it runs.
-pub async fn serve<S: Scope, H: Holders, T: Tree>(
+pub async fn serve<S: Scope, H: Holders, T: Tree, I: Ids>(
     listener: UnixListener,
     build: Build,
-    daemon: Arc<Daemon<S, H, T>>,
+    daemon: Arc<Daemon<S, H, T, I>>,
 ) {
     let handler = Arc::new(Bridge {
         daemon,
@@ -30,12 +30,12 @@ pub async fn serve<S: Scope, H: Holders, T: Tree>(
 }
 
 /// The daemon's calls as `wire-rpc-socket` serves them.
-struct Bridge<S, H, T> {
-    daemon: Arc<Daemon<S, H, T>>,
+struct Bridge<S, H, T, I> {
+    daemon: Arc<Daemon<S, H, T, I>>,
     describe: Describe,
 }
 
-impl<S: Scope, H: Holders, T: Tree> Handler for Bridge<S, H, T> {
+impl<S: Scope, H: Holders, T: Tree, I: Ids> Handler for Bridge<S, H, T, I> {
     fn describe(&self) -> &Describe {
         &self.describe
     }

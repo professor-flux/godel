@@ -14,16 +14,16 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use wire::{Bytes, Path};
 
-use crate::access::{Reach, check};
+use crate::access::{Reach, check, check_made};
 use crate::calls::{self, Info, Out, ResizeParams, RunParams, SendParams, WireProcess};
-use crate::kept::{self, Keeping, Record, Step};
+use crate::kept::{self, Keeping, Node, Record, Shelf, Step};
 use crate::ports::{
-    Entry as KeptEntry, Found, HolderConn, Holders, Published, Reached, Scope, Tree,
+    Entry as KeptEntry, Found, HolderConn, Holders, Ids, Published, Reached, Scope, Tree,
 };
 use crate::tasks::{Tasks, tasks, yield_now};
 use crate::{
-    Caller, Command, DaemonConfig, Error, Event, Failed, Folder, Kind, Output, Process, Refused,
-    Size, Slot, Status, Stream,
+    Caller, Command, DaemonConfig, Error, Event, Failed, Folder, Kind, Label, Output, Process,
+    Project, Refused, Size, Slot, Status, Stream,
 };
 
 /// Outputs passed on to an attach's caller ahead of its reading; the
@@ -46,14 +46,18 @@ const TREE_CALL: Duration = Duration::from_secs(3);
 /// holder has died by then.
 const STOP_AGAIN: Duration = Duration::from_secs(5);
 
-/// The tree of sessions and processes, served by the one daemon that runs, its holders'
-/// cgroups in `S`, its holders reached through `H`, the tree kept in `T`.
-/// Cloning it shares it.
-pub struct Daemon<S, H, T> {
-    inner: Arc<Inner<S, H, T>>,
+/// How many draws a make or start takes at most to find an id no node has:
+/// past it, the `ids` port gives what is not random.
+const DRAWS: usize = 16;
+
+/// The tree of projects, sessions and processes, served by the one daemon
+/// that runs, its holders' cgroups in `S`, its holders reached through `H`,
+/// the tree kept in `T`, ids drawn from `I`. Cloning it shares it.
+pub struct Daemon<S, H, T, I> {
+    inner: Arc<Inner<S, H, T, I>>,
 }
 
-impl<S, H, T> Clone for Daemon<S, H, T> {
+impl<S, H, T, I> Clone for Daemon<S, H, T, I> {
     fn clone(&self) -> Self {
         Daemon {
             inner: self.inner.clone(),
@@ -61,7 +65,7 @@ impl<S, H, T> Clone for Daemon<S, H, T> {
     }
 }
 
-impl<S, H, T> fmt::Debug for Daemon<S, H, T> {
+impl<S, H, T, I> fmt::Debug for Daemon<S, H, T, I> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Daemon")
             .field("root", &self.inner.config.root)
@@ -69,8 +73,9 @@ impl<S, H, T> fmt::Debug for Daemon<S, H, T> {
     }
 }
 
-struct Inner<S, H, T> {
+struct Inner<S, H, T, I> {
     scope: S,
+    ids: I,
     /// Holds the one-daemon lock for as long as this daemon runs.
     holders: H,
     /// Shared with the writer, which outlives the daemon only while it
@@ -98,18 +103,22 @@ struct State {
 
 enum Entry {
     /// A start or run, or the cleanup of a dead holder, is under way; until
-    /// it settles, the path shows the process it held before, if one.
-    Claimed(Option<Process>),
+    /// it settles, the path shows the process it held before, if one, and
+    /// its label is claimed.
+    Claimed(Option<Process>, Label),
     Held(Held),
-    /// A process no holder holds, kept with its command until a start or
-    /// run gives it a holder, or an end removes it.
+    /// A process no holder holds, kept with its command until a run gives
+    /// it a holder, or an end removes it.
     Saved(Record),
+    /// A project: it holds no process of its own.
+    Project(Shelf),
 }
 
 /// The record of the saved process at `path`.
 fn saved(path: &Path, record: &Record) -> Process {
     Process {
         path: path.clone(),
+        label: record.label.clone(),
         command: record.command.clone(),
         status: Status::Saved,
         kind: record.kind,
@@ -117,15 +126,37 @@ fn saved(path: &Path, record: &Record) -> Process {
     }
 }
 
-/// What a start or run asks for: a command of a kind, or what is kept at
-/// its path.
-enum Asked {
-    Start {
-        command: Command,
-        kind: Kind,
-        folder: Option<Folder>,
-    },
-    Run,
+/// What a start asks for: a command of a kind, labelled, below a parent.
+struct Asked {
+    parent: Path,
+    label: Label,
+    command: Command,
+    kind: Kind,
+    folder: Option<Folder>,
+}
+
+/// Draws ids until one below `parent` is a path no node has, is kept at, or
+/// an end is removing, or failed, at or below, then gives `claim` the state
+/// and that path, under one lock, so that what `claim` checks still holds
+/// when it claims.
+async fn loop_drawn<S, H, T, I: Ids, R>(
+    inner: &Inner<S, H, T, I>,
+    parent: &Path,
+    mut claim: impl FnMut(&mut State, &Path) -> Result<R, Error>,
+) -> Result<R, Error> {
+    for _ in 0..DRAWS {
+        let bytes = inner.ids.draw().await?;
+        let Some(id) = crate::id::of(&bytes) else {
+            continue;
+        };
+        let path = parent.child(id);
+        let mut state = inner.state();
+        if state.is_made(&path) {
+            continue;
+        }
+        return claim(&mut state, &path);
+    }
+    Err(Failed(format!("{DRAWS} draws gave no id that no node has")).into())
 }
 
 /// What a path held when a start or run claimed it.
@@ -272,9 +303,44 @@ impl State {
         match self.entries.get(path) {
             Some(Entry::Held(held)) => held.reading.as_ref().ok_or_else(unreadable),
             Some(Entry::Saved(_)) => Err(Refused::NotRunning.into()),
-            Some(Entry::Claimed(Some(_))) => Err(Refused::Unknown.into()),
-            Some(Entry::Claimed(None)) | None => Err(self.unknown()),
+            Some(Entry::Project(_)) => Err(Refused::NotHere.into()),
+            // A start's claim is of a new path, whatever the tree keeps.
+            Some(Entry::Claimed(..)) => Err(Refused::Unknown.into()),
+            None => Err(self.unknown()),
         }
+    }
+
+    /// The label of what is at `path`, if this daemon knows it.
+    fn label(&self, path: &Path) -> Option<&Label> {
+        match self.entries.get(path)? {
+            Entry::Project(shelf) => Some(&shelf.label),
+            Entry::Saved(record) => Some(&record.label),
+            Entry::Claimed(_, label) => Some(label),
+            Entry::Held(held) => match held.process() {
+                Some(process) => Some(&process.label),
+                None => self.keeping.kept(path).map(|record| &record.label),
+            },
+        }
+    }
+
+    /// Whether a child of `parent` other than `except` has `label`, or a
+    /// start under way claims it.
+    fn taken(&self, parent: &Path, label: &Label, except: Option<&Path>) -> bool {
+        self.entries.keys().any(|path| {
+            Some(path) != except
+                && !path.is_root()
+                && path.parent() == *parent
+                && self.label(path) == Some(label)
+        })
+    }
+
+    /// Whether a node is, or is kept, at `path`, or an end is removing, or
+    /// failed, at or below it: what a failed end left there stays ending
+    /// until a repeat end finishes it.
+    fn is_made(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+            || self.keeping.holds(path)
+            || self.ends.iter().any(|end| end.path.is_at_or_below(path))
     }
 
     fn is_current(&self, path: &Path, generation: u64) -> bool {
@@ -287,6 +353,7 @@ impl State {
     fn broadcast(&mut self, event: Event) {
         let path = match &event {
             Event::Changed(process) => process.path.clone(),
+            Event::Project(project) => project.path.clone(),
             Event::Ended(path) => path.clone(),
             Event::Live => return,
         };
@@ -335,31 +402,37 @@ fn unreadable() -> Error {
     ))
 }
 
-/// The folder a start at `path` runs in, once the tree's levels allow it:
-/// `/` holds sessions and processes, and a session processes. A session's
-/// folder is the one asked for, or `root`; a process's is its session's,
-/// or `root` directly under `/`.
+/// The folder a start below `parent` runs in, once the tree's levels allow
+/// it: `/` holds projects and plain processes, a project sessions and plain
+/// processes, and a session in a project plain processes. A session's folder
+/// is the one asked for, or its project's; a plain process's is its
+/// parent's, or `root` directly under `/`.
 fn place(
     state: &State,
     root: &Folder,
-    path: &Path,
+    parent: &Path,
     kind: Kind,
     folder: Option<&Folder>,
 ) -> Result<Folder, Error> {
-    let parent = path.parent();
-    let top = parent == Path::root();
-    match kind {
-        Kind::Session if !top => Err(Refused::NotHere.into()),
-        Kind::Session => Ok(folder.unwrap_or(root).clone()),
-        Kind::Plain if folder.is_some() => Err(Refused::NotHere.into()),
-        Kind::Plain if top => Ok(root.clone()),
+    if kind == Kind::Plain && folder.is_some() {
+        return Err(Refused::NotHere.into());
+    }
+    if parent.is_root() {
+        return match kind {
+            Kind::Plain => Ok(root.clone()),
+            Kind::Session => Err(Refused::NotHere.into()),
+        };
+    }
+    match state.entries.get(parent) {
+        Some(Entry::Project(shelf)) => Ok(folder.unwrap_or(&shelf.folder).clone()),
         // Its parent's kind and folder are in the tree alone.
-        Kind::Plain if !state.keeping.is_read() => Err(state.unknown()),
-        // A session being started or replaced may not be one once it settles.
-        Kind::Plain if matches!(state.entries.get(&parent), Some(Entry::Claimed(_))) => {
-            Err(Refused::NotHere.into())
-        }
-        Kind::Plain => match state.keeping.kept(&parent) {
+        _ if !state.keeping.is_read() => Err(state.unknown()),
+        _ if kind == Kind::Session => Err(Refused::NotHere.into()),
+        // A session being started or run may not be one once it settles.
+        Some(Entry::Claimed(..)) => Err(Refused::NotHere.into()),
+        // A session an older build kept directly under `/` holds nothing new.
+        _ if parent.parent().is_root() => Err(Refused::NotHere.into()),
+        _ => match state.keeping.kept(parent) {
             Some(record) if record.kind == Kind::Session => Ok(record.folder.clone()),
             _ => Err(Refused::NotHere.into()),
         },
@@ -386,7 +459,7 @@ async fn subscribe(conn: &dyn HolderConn) -> Result<Changes, Error> {
         .map_err(calls::error)
 }
 
-impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
+impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
     /// Opens the tree as its only daemon: waits until no other daemon runs,
     /// rebuilds the tree from the holders it finds, then reads the kept
     /// tree. Gives the daemon and its background, the work beside its
@@ -396,11 +469,19 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
         scope: S,
         holders: H,
         tree: T,
-    ) -> Result<(Daemon<S, H, T>, impl Future<Output = ()> + Send + 'static), Failed> {
+        ids: I,
+    ) -> Result<
+        (
+            Daemon<S, H, T, I>,
+            impl Future<Output = ()> + Send + 'static,
+        ),
+        Failed,
+    > {
         holders.lock_daemon().await?;
         let (tasks, background) = tasks();
         let inner = Arc::new(Inner {
             scope,
+            ids,
             holders,
             tree: Arc::new(tree),
             config,
@@ -417,46 +498,132 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
         Ok((Daemon { inner }, background))
     }
 
-    /// Starts `command` at `path`, on a terminal of `size` or 24 by 80.
+    /// Makes a project directly under `/`, labelled `label`, its folder
+    /// `folder`, at a path drawn here.
+    pub async fn make(
+        &self,
+        caller: &Caller,
+        label: Label,
+        folder: Folder,
+    ) -> Result<Project, Error> {
+        check_made(caller, &Path::root())?;
+        let shelf = Shelf { label, folder };
+        let (project, written) = loop_drawn(&self.inner, &Path::root(), |state, path| {
+            if state.taken(&Path::root(), &shelf.label, None) {
+                return Err(Refused::Taken.into());
+            }
+            let project = shelf.project(path);
+            state
+                .entries
+                .insert(path.clone(), Entry::Project(shelf.clone()));
+            state.keeping.keep_shelf(path, &shelf);
+            state.broadcast(Event::Project(project.clone()));
+            Ok((project, state.keeping.written()))
+        })
+        .await?;
+        // It answers once the hub has taken what it kept.
+        if let Some(written) = written {
+            let _ = written.await;
+        }
+        Ok(project)
+    }
+
+    /// Starts `command` below `parent`, labelled `label`, at a path drawn
+    /// here, on a terminal of `size` or 24 by 80.
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         &self,
         caller: &Caller,
-        path: &Path,
+        parent: &Path,
+        label: Label,
         command: Command,
         kind: Kind,
         folder: Option<Folder>,
         size: Option<Size>,
     ) -> Result<Process, Error> {
-        check(Reach::Control, caller, path)?;
-        let (inner, path) = (self.inner.clone(), path.clone());
-        let asked = Asked::Start {
+        check_made(caller, parent)?;
+        let inner = self.inner.clone();
+        let asked = Asked {
+            parent: parent.clone(),
+            label,
             command,
             kind,
             folder,
         };
-        let start = inner.start(path, asked, size.unwrap_or_default());
+        let start = inner.start(asked, size.unwrap_or_default());
         // In the background, so a caller that goes leaves no claim behind.
         let started = self.inner.tasks.run(start);
         started.await.unwrap_or_else(|| Err(stopped()))
     }
 
-    /// Starts the kept command of the process at `path` again, which is
-    /// saved or has exited, on a terminal of `size` or 24 by 80.
+    /// Starts the process at `path` again, which is saved or has exited:
+    /// `command`, kept in place of its own, or else its kept command, on a
+    /// terminal of `size` or 24 by 80.
     pub async fn run(
         &self,
         caller: &Caller,
         path: &Path,
+        command: Option<Command>,
         size: Option<Size>,
     ) -> Result<Process, Error> {
         check(Reach::Control, caller, path)?;
         let (inner, path) = (self.inner.clone(), path.clone());
-        let run = inner.start(path, Asked::Run, size.unwrap_or_default());
+        let run = inner.run_again(path, command, size.unwrap_or_default());
         // In the background, so a caller that goes leaves no claim behind.
         let ran = self.inner.tasks.run(run);
         ran.await.unwrap_or_else(|| Err(stopped()))
     }
 
-    /// Ends every process at or below `path`.
+    /// Labels what is at `path` `label`, a project or a process, changing
+    /// nothing else.
+    pub async fn rename(&self, caller: &Caller, path: &Path, label: Label) -> Result<(), Error> {
+        check(Reach::Control, caller, path)?;
+        let written = {
+            let mut state = self.inner.state();
+            let state = &mut *state;
+            let parent = path.parent();
+            match state.entries.get(path) {
+                None => return Err(state.unknown()),
+                Some(Entry::Claimed(..)) => return Err(Refused::Unknown.into()),
+                // A sibling's label, or its own, may be in the tree alone,
+                // which is not yet read.
+                Some(_) if !state.keeping.is_read() => return Err(state.unknown()),
+                Some(Entry::Held(held)) if held.reading.is_none() => return Err(unreadable()),
+                Some(_) => {}
+            }
+            if state.taken(&parent, &label, Some(path)) {
+                return Err(Refused::Taken.into());
+            }
+            let event = match state.entries.get_mut(path) {
+                None | Some(Entry::Claimed(..)) => return Err(state.unknown()),
+                Some(Entry::Held(held)) => {
+                    let reading = held.reading.as_mut().ok_or_else(unreadable)?;
+                    reading.process.label = label;
+                    state.keeping.keep(path, &Record::of(&reading.process));
+                    Event::Changed(reading.process.clone())
+                }
+                Some(Entry::Saved(record)) => {
+                    record.label = label;
+                    state.keeping.keep(path, record);
+                    Event::Changed(saved(path, record))
+                }
+                Some(Entry::Project(shelf)) => {
+                    shelf.label = label;
+                    state.keeping.keep_shelf(path, shelf);
+                    Event::Project(shelf.project(path))
+                }
+            };
+            state.broadcast(event);
+            state.keeping.written()
+        };
+        // It answers once the hub has taken what it kept.
+        if let Some(written) = written {
+            let _ = written.await;
+        }
+        Ok(())
+    }
+
+    /// Ends every node at or below `path`, processes and projects alike.
     pub async fn end(&self, caller: &Caller, path: &Path) -> Result<(), Error> {
         check(Reach::Control, caller, path)?;
         let ended = self.inner.tasks.run(self.inner.clone().end(path.clone()));
@@ -530,28 +697,29 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
         Ok(stream)
     }
 
-    /// Every process at or below `path` as it is now, `Live`, then each
-    /// change as it happens.
+    /// Every project and process at or below `path` as it is now, `Live`,
+    /// then each change as it happens.
     pub async fn watch(&self, caller: &Caller, path: &Path) -> Result<Stream<Event>, Error> {
         check(Reach::View, caller, path)?;
         // What exists and the registration are taken under one lock, so no
         // change falls between them.
         let mut state = self.inner.state();
-        let now: Vec<Process> = state
+        let now: Vec<Event> = state
             .entries
             .iter()
             .filter(|(p, _)| p.is_at_or_below(path))
             .filter_map(|(p, e)| match e {
-                Entry::Held(held) => held.process().cloned(),
-                Entry::Claimed(shown) => shown.clone(),
-                Entry::Saved(record) => Some(saved(p, record)),
+                Entry::Held(held) => held.process().cloned().map(Event::Changed),
+                Entry::Claimed(shown, _) => shown.clone().map(Event::Changed),
+                Entry::Saved(record) => Some(Event::Changed(saved(p, record))),
+                Entry::Project(shelf) => Some(Event::Project(shelf.project(p))),
             })
             .collect();
         // A channel holds one item more than its buffer for its one sender:
         // room for what exists, `Live`, and `WATCH_QUEUE` changes.
         let (mut events, stream) = mpsc::channel(now.len() + WATCH_QUEUE);
-        for process in now {
-            let _ = events.try_send(Event::Changed(process));
+        for event in now {
+            let _ = events.try_send(event);
         }
         let _ = events.try_send(Event::Live);
         let (stream, filling) = Stream::of(stream);
@@ -565,11 +733,13 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
     }
 }
 
-impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
+impl<S, H, T, I> Inner<S, H, T, I> {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
 
+impl<S: Scope, H: Holders, T: Tree, I: Ids> Inner<S, H, T, I> {
     /// Wakes each end waiting for a claim to settle, to look again.
     fn settle(&self) {
         let settling = std::mem::take(&mut self.state().settling);
@@ -587,26 +757,38 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         Ok(reading.conn.clone())
     }
 
-    /// Joins the kept tree read, `entry`, to the tree: saves each kept
-    /// process no holder holds, and gives each found holder its kind and
-    /// folder, sending `Changed` for each.
+    /// Joins the kept tree read, `entry`, to the tree: adds each kept
+    /// project, saves each kept process no holder holds, and gives each
+    /// found holder its label, kind and folder, sending `Project` or
+    /// `Changed` for each.
     fn read(&self, entry: Option<&KeptEntry>) {
         let mut state = self.state();
         let joined = state.keeping.read(entry, &self.config.root);
         if !state.keeping.is_read() {
             tracing::warn!("the kept tree is in a shape this build does not know");
         }
-        for (path, record) in joined.saved {
+        for (path, node) in joined.saved {
             // A holder this daemon cannot read holds it: it stays kept.
             if let btree_map::Entry::Vacant(vacant) = state.entries.entry(path) {
-                let process = self::saved(vacant.key(), &record);
-                vacant.insert(Entry::Saved(record));
-                state.broadcast(Event::Changed(process));
+                let event = match node {
+                    Node::Project(shelf) => {
+                        let project = shelf.project(vacant.key());
+                        vacant.insert(Entry::Project(shelf));
+                        Event::Project(project)
+                    }
+                    Node::Process(record) => {
+                        let process = self::saved(vacant.key(), &record);
+                        vacant.insert(Entry::Saved(record));
+                        Event::Changed(process)
+                    }
+                };
+                state.broadcast(event);
             }
         }
         for (path, record) in joined.placed {
             let process = match state.entries.get_mut(&path) {
                 Some(Entry::Held(held)) => held.reading.as_mut().map(|reading| {
+                    reading.process.label = record.label;
                     reading.process.kind = record.kind;
                     reading.process.folder = record.folder;
                     reading.process.clone()
@@ -617,7 +799,9 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                     Some(self::saved(&path, saved))
                 }
                 // A start or run of it is under way, and shows it meanwhile.
-                Some(Entry::Claimed(Some(shown))) => {
+                Some(Entry::Claimed(Some(shown), label)) => {
+                    label.clone_from(&record.label);
+                    shown.label = record.label;
                     shown.kind = record.kind;
                     shown.folder = record.folder;
                     Some(shown.clone())
@@ -633,9 +817,23 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
     /// Records the holder `id` as holding what `reading` says, keeping its
     /// record, and follows its `changes`, subscribed before it was read,
     /// so none is missed.
-    fn adopt(self: &Arc<Self>, state: &mut State, id: Slot, reading: Reading, changes: Changes) {
+    fn adopt(
+        self: &Arc<Self>,
+        state: &mut State,
+        id: Slot,
+        mut reading: Reading,
+        changes: Changes,
+    ) -> Process {
         let path = reading.process.path.clone();
+        // What is kept there is current, where what the holder was read
+        // with may be from before a rename or the read.
+        if let Some(record) = state.keeping.kept(&path) {
+            reading.process.label = record.label.clone();
+            reading.process.kind = record.kind;
+            reading.process.folder = record.folder.clone();
+        }
         state.keeping.keep(&path, &Record::of(&reading.process));
+        let process = reading.process.clone();
         let died = reading.conn.died();
         let generation = state.hold(&path, id, Some(reading));
         self.tasks.spawn(follow(
@@ -645,17 +843,20 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
             changes,
             died,
         ));
+        process
     }
 
-    /// The kind and folder kept at `path`; what a holder not yet joined to
-    /// the tree shows is a plain process in the root.
-    fn placed(&self, path: &Path) -> (Kind, Folder) {
-        self.state()
-            .keeping
-            .kept(path)
-            .map_or((Kind::Plain, self.config.root.clone()), |r| {
-                (r.kind, r.folder.clone())
-            })
+    /// The label, kind and folder kept at `path`; what a holder not yet
+    /// joined to the tree shows is a plain process in the root, labelled by
+    /// its last segment.
+    fn placed(&self, path: &Path) -> (Label, Kind, Folder) {
+        match self.state().keeping.kept(path) {
+            Some(r) => (r.label.clone(), r.kind, r.folder.clone()),
+            None => {
+                let last = path.segments().last().map_or("?", |s| s.as_str());
+                (Label::shown(last), Kind::Plain, self.config.root.clone())
+            }
+        }
     }
 
     /// What `id`'s holder holds: it is found, subscribed to, then asked.
@@ -680,8 +881,8 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 process: Some(process),
                 ending: false,
             }) => {
-                let (kind, folder) = self.placed(&process.path);
-                match process.process(kind, folder) {
+                let (label, kind, folder) = self.placed(&process.path);
+                match process.process(label, kind, folder) {
                     Ok(process) => Look::Holding(Reading { process, conn }, changes),
                     Err(_) => silent(&*conn),
                 }
@@ -714,91 +915,111 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 Look::Ending(path) => {
                     if let Err(error) = self.scope.stop(&id).await {
                         tracing::warn!(%id, %error, "a told end's scope did not stop");
-                    } else if let Some(path) = path {
-                        // The end is finished: nothing kept for it is read back.
-                        let mut state = self.state();
-                        state.keeping.ended(&path);
-                        state.keeping.unkeep(&path);
+                    } else {
+                        self.forget(&id).await;
+                        if let Some(path) = path {
+                            // The end is finished: nothing kept for it is read back.
+                            let mut state = self.state();
+                            state.keeping.ended(&path);
+                            state.keeping.unkeep(&path);
+                        }
                     }
                 }
-                Look::Dead | Look::Unheld => {
-                    if let Err(error) = self.scope.stop(&id).await {
-                        tracing::warn!(%id, %error, "a holder's scope did not stop");
-                    }
-                }
+                // Nothing is served yet, so no start races for its files.
+                Look::Dead | Look::Unheld => match self.scope.stop(&id).await {
+                    Ok(()) => self.forget(&id).await,
+                    Err(error) => tracing::warn!(%id, %error, "a holder's scope did not stop"),
+                },
             }
         }
         Ok(())
     }
 
-    /// A start, or a run of the command kept at `path`: through the holder
-    /// of a process that has exited, or a holder started now.
-    async fn start(
+    /// A start of what `asked` asks for, at a path drawn below its parent,
+    /// in a holder started now.
+    async fn start(self: Arc<Self>, asked: Asked, size: Size) -> Result<Process, Error> {
+        let Asked {
+            parent,
+            label,
+            command,
+            kind,
+            folder,
+        } = asked;
+        let (path, record) = loop_drawn(&self, &parent, |state, path| {
+            let folder = place(state, &self.config.root, &parent, kind, folder.as_ref())?;
+            if state.ending(path) {
+                return Err(Refused::Ending.into());
+            }
+            if state.taken(&parent, &label, None) {
+                return Err(Refused::Taken.into());
+            }
+            state
+                .entries
+                .insert(path.clone(), Entry::Claimed(None, label.clone()));
+            let record = Record {
+                label: label.clone(),
+                command: command.clone(),
+                kind,
+                folder,
+            };
+            Ok((path.clone(), record))
+        })
+        .await?;
+        self.settle_start(path, record, Before::Nothing, size).await
+    }
+
+    /// A run of the process at `path`, `command` in place of its kept one if
+    /// given: through the holder of a process that has exited, or a holder
+    /// started now.
+    async fn run_again(
         self: Arc<Self>,
         path: Path,
-        asked: Asked,
+        command: Option<Command>,
         size: Size,
     ) -> Result<Process, Error> {
-        let started = matches!(asked, Asked::Start { .. });
         let (record, before) = {
             let mut state = self.state();
-            let new = match asked {
-                Asked::Start {
-                    command,
-                    kind,
-                    folder,
-                } => {
-                    let folder = place(&state, &self.config.root, &path, kind, folder.as_ref())?;
-                    Some(Record {
-                        command,
-                        kind,
-                        folder,
-                    })
-                }
-                Asked::Run => None,
-            };
             if state.ending(&path) {
                 return Err(Refused::Ending.into());
             }
             let before = match state.entries.get(&path) {
-                None => Before::Nothing,
+                None => return Err(state.unknown()),
+                Some(Entry::Project(_)) => return Err(Refused::NotHere.into()),
                 Some(Entry::Saved(record)) => Before::Saved(record.clone()),
                 Some(Entry::Held(held))
                     if held.process().is_some_and(|p| p.status != Status::Running) =>
                 {
                     Before::Exited(held.clone())
                 }
-                // A start's claim of a new path has no process yet.
-                Some(Entry::Claimed(None)) if new.is_none() => {
-                    return Err(state.unknown());
-                }
                 Some(_) => return Err(Refused::Exists.into()),
             };
-            let record = match new {
-                // A process holds nothing, so one cannot replace what holds
-                // others.
-                Some(new)
-                    if new.kind == Kind::Plain
-                        && state
-                            .entries
-                            .keys()
-                            .any(|p| *p != path && p.is_at_or_below(&path)) =>
-                {
-                    return Err(Refused::NotHere.into());
-                }
-                Some(new) => new,
-                // Its kind and folder are not yet known.
-                None if state.keeping.unplaced(&path) => return Err(state.unknown()),
-                None => match before.kept() {
-                    Some(record) => record,
-                    None => return Err(state.unknown()),
-                },
+            // Its label, kind and folder are not yet known.
+            if state.keeping.unplaced(&path) {
+                return Err(state.unknown());
+            }
+            let Some(mut record) = before.kept() else {
+                return Err(state.unknown());
             };
-            state
-                .entries
-                .insert(path.clone(), Entry::Claimed(before.shown(&path)));
+            if let Some(command) = command {
+                record.command = command;
+            }
+            let claimed = Entry::Claimed(before.shown(&path), record.label.clone());
+            state.entries.insert(path.clone(), claimed);
             (record, before)
         };
+        self.settle_start(path, record, before, size).await
+    }
+
+    /// Runs `record` at `path`, which a start or run has claimed: through
+    /// the holder of a process that has exited, or a holder started now.
+    async fn settle_start(
+        self: Arc<Self>,
+        path: Path,
+        record: Record,
+        before: Before,
+        size: Size,
+    ) -> Result<Process, Error> {
+        let started = matches!(before, Before::Nothing);
         let (id, conn) = match &before {
             Before::Exited(held) => (
                 held.id.clone(),
@@ -810,13 +1031,12 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         let outcome = match result {
             // An end that began meanwhile removes it once this settles.
             Ok((reading, changes)) => {
-                let process = reading.process.clone();
                 let mut state = self.state();
                 let changes_before = state.keeping.changes();
                 if started {
                     state.keeping.started(&path);
                 }
-                self.adopt(&mut state, id, reading, changes);
+                let process = self.adopt(&mut state, id, reading, changes);
                 state.broadcast(Event::Changed(process.clone()));
                 let kept = state.keeping.changes() != changes_before;
                 Ok((process, kept.then(|| state.keeping.written()).flatten()))
@@ -861,7 +1081,7 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         });
         let process = ask::<WireProcess>(&*conn, calls::RUN, params)
             .await?
-            .process(record.kind, record.folder)?;
+            .process(record.label, record.kind, record.folder)?;
         Ok((Reading { process, conn }, changes))
     }
 
@@ -892,8 +1112,10 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
     async fn unclaim(self: &Arc<Self>, path: &Path, id: Slot) {
         match self.scope.stop(&id).await {
             Ok(()) => {
+                // Its path is claimed, so no run races for its files.
+                self.forget(&id).await;
                 let mut state = self.state();
-                let shown = matches!(state.entries.get(path), Some(Entry::Claimed(Some(_))));
+                let shown = matches!(state.entries.get(path), Some(Entry::Claimed(Some(_), _)));
                 match state.keeping.kept(path).cloned() {
                     Some(record) => {
                         let process = saved(path, &record);
@@ -922,11 +1144,10 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
     async fn restore(self: &Arc<Self>, path: &Path, held: Held) {
         match self.look(&held.id).await {
             Look::Holding(reading, changes) if reading.process.path == *path => {
-                let process = reading.process.clone();
                 let mut state = self.state();
-                let changed = held.process() != Some(&process);
-                self.adopt(&mut state, held.id, reading, changes);
-                if changed {
+                let process = self.adopt(&mut state, held.id.clone(), reading, changes);
+                // What adopting it left is sent, not what it was read as.
+                if held.process() != Some(&process) {
                     state.broadcast(Event::Changed(process));
                 }
             }
@@ -946,8 +1167,11 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
     async fn lose_holder(self: &Arc<Self>, path: &Path, id: Slot) {
         match self.scope.stop(&id).await {
             Ok(()) => {
+                // Its path is claimed while it is lost, so no run races for
+                // its files.
+                self.forget(&id).await;
                 let mut state = self.state();
-                if matches!(state.entries.get(path), Some(Entry::Claimed(_))) {
+                if matches!(state.entries.get(path), Some(Entry::Claimed(..))) {
                     match state.keeping.kept(path).cloned() {
                         Some(record) => {
                             let process = saved(path, &record);
@@ -967,6 +1191,14 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 // Its holder may be dead already: it waits, not to spin.
                 self.follow_other(path.clone(), id, generation, STOP_AGAIN);
             }
+        }
+    }
+
+    /// Removes the files of `id`'s holder, whose scope is stopped; one left
+    /// behind costs only a scope stop when a daemon starts.
+    async fn forget(&self, id: &Slot) {
+        if let Err(error) = self.holders.forget(id).await {
+            tracing::warn!(%id, %error, "a holder's files were not removed");
         }
     }
 
@@ -1031,7 +1263,7 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 let claimed = state
                     .entries
                     .iter()
-                    .any(|(p, e)| matches!(e, Entry::Claimed(_)) && p.is_at_or_below(&path));
+                    .any(|(p, e)| matches!(e, Entry::Claimed(..)) && p.is_at_or_below(&path));
                 if !claimed {
                     break;
                 }
@@ -1049,7 +1281,7 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
             .filter(|(p, _)| p.is_at_or_below(&path))
             .filter_map(|(p, e)| match e {
                 Entry::Held(held) => Some((p.clone(), held.clone())),
-                Entry::Claimed(_) | Entry::Saved(_) => None,
+                Entry::Claimed(..) | Entry::Saved(_) | Entry::Project(_) => None,
             })
             .collect();
         let stops = held.into_iter().map(|(p, held)| {
@@ -1064,6 +1296,9 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                         .await;
                 }
                 let stopped = inner.scope.stop(&held.id).await;
+                if stopped.is_ok() {
+                    inner.forget(&held.id).await;
+                }
                 (p, held.id, stopped)
             }
         });
@@ -1075,24 +1310,61 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 (_, _, Err(e)) => failure = Some(e),
             }
         }
+        // A saved process's scope was stopped when its holder died, unless a
+        // stop when a daemon started failed: stopped again here, its files
+        // with it.
+        let saved: Vec<Path> = self
+            .state()
+            .entries
+            .iter()
+            .filter(|(p, e)| matches!(e, Entry::Saved(_)) && p.is_at_or_below(&path))
+            .map(|(p, _)| p.clone())
+            .collect();
+        let stops = saved.into_iter().map(|p| {
+            let inner = self.clone();
+            async move {
+                let slot = Slot::of(&inner.config.runtime_dir, &p);
+                let stopped = inner.scope.stop(&slot).await;
+                if stopped.is_ok() {
+                    inner.forget(&slot).await;
+                }
+                (p, stopped)
+            }
+        });
+        let mut stopped = Vec::new();
+        for stop in futures::future::join_all(stops).await {
+            match stop {
+                (p, Ok(())) => stopped.push(p),
+                (_, Err(e)) => failure = Some(e),
+            }
+        }
         let (waiting, written) = {
             let mut state = self.state();
-            // A saved process has no holder to stop.
-            let saved: Vec<Path> = state
-                .entries
-                .iter()
-                .filter(|(p, e)| matches!(e, Entry::Saved(_)) && p.is_at_or_below(&path))
-                .map(|(p, _)| p.clone())
-                .collect();
-            for p in saved {
-                state.entries.remove(&p);
-                state.keeping.unkeep(&p);
-                state.broadcast(Event::Ended(p));
+            for p in stopped {
+                if matches!(state.entries.get(&p), Some(Entry::Saved(_))) {
+                    state.entries.remove(&p);
+                    state.keeping.unkeep(&p);
+                    state.broadcast(Event::Ended(p));
+                }
             }
             // By holder, not by following: the scope is stopped, whichever
             // following of it is current.
             for (p, id) in removed {
                 if state.held(&p).is_some_and(|h| h.id == id) {
+                    state.entries.remove(&p);
+                    state.keeping.unkeep(&p);
+                    state.broadcast(Event::Ended(p));
+                }
+            }
+            // A project goes once nothing is left below it.
+            let projects: Vec<Path> = state
+                .entries
+                .iter()
+                .filter(|(p, e)| matches!(e, Entry::Project(_)) && p.is_at_or_below(&path))
+                .map(|(p, _)| p.clone())
+                .collect();
+            for p in projects {
+                if !state.entries.keys().any(|below| below.is_below(&p)) {
                     state.entries.remove(&p);
                     state.keeping.unkeep(&p);
                     state.broadcast(Event::Ended(p));
@@ -1136,12 +1408,12 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
         };
         match self.look(&id).await {
             Look::Holding(reading, changes) if reading.process.path == *path => {
-                let process = reading.process.clone();
                 let mut state = self.state();
                 if let Some(held) = state.held(path).filter(|h| h.generation == generation) {
-                    let changed = held.process() != Some(&process);
-                    self.adopt(&mut state, id, reading, changes);
-                    if changed {
+                    let before = held.process().cloned();
+                    // What adopting it left is sent, not what it was read as.
+                    let process = self.adopt(&mut state, id, reading, changes);
+                    if before.as_ref() != Some(&process) {
                         state.broadcast(Event::Changed(process));
                     }
                 }
@@ -1178,7 +1450,13 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
                 return;
             };
             let (id, shown) = (held.id.clone(), held.process().cloned());
-            state.entries.insert(path.clone(), Entry::Claimed(shown));
+            let label = match state.label(path) {
+                Some(label) => label.clone(),
+                None => Label::shown(path.segments().last().map_or("?", |s| s.as_str())),
+            };
+            state
+                .entries
+                .insert(path.clone(), Entry::Claimed(shown, label));
             id
         };
         self.lose_holder(path, id).await;
@@ -1192,7 +1470,10 @@ impl<S: Scope, H: Holders, T: Tree> Inner<S, H, T> {
 /// such topic. A call the hub does not take leaves it unreachable until it
 /// answers again. It holds the daemon only between
 /// its waits.
-async fn write<S: Scope, H: Holders, T: Tree>(inner: Weak<Inner<S, H, T>>, tree: Arc<T>) {
+async fn write<S: Scope, H: Holders, T: Tree, I: Ids>(
+    inner: Weak<Inner<S, H, T, I>>,
+    tree: Arc<T>,
+) {
     let mut declared = false;
     loop {
         let step = match inner.upgrade() {
@@ -1273,8 +1554,8 @@ async fn write<S: Scope, H: Holders, T: Tree>(inner: Weak<Inner<S, H, T>>, tree:
 
 /// Applies a holder's changes while this following is current, until its
 /// changes end or it dies.
-async fn follow<S: Scope, H: Holders, T: Tree>(
-    inner: Weak<Inner<S, H, T>>,
+async fn follow<S: Scope, H: Holders, T: Tree, I: Ids>(
+    inner: Weak<Inner<S, H, T, I>>,
     path: Path,
     generation: u64,
     mut changes: Changes,
@@ -1288,9 +1569,9 @@ async fn follow<S: Scope, H: Holders, T: Tree>(
         let Some(inner) = inner.upgrade() else {
             return;
         };
-        let (kind, folder) = inner.placed(&path);
-        let process =
-            change.map(|c| c.map(|v| calls::decode::<WireProcess>(v)?.process(kind, folder)));
+        let (label, kind, folder) = inner.placed(&path);
+        let process = change
+            .map(|c| c.map(|v| calls::decode::<WireProcess>(v)?.process(label, kind, folder)));
         let Some(Ok(Ok(process))) = process else {
             inner.lost(&path, generation).await;
             return;
@@ -1305,9 +1586,43 @@ async fn follow<S: Scope, H: Holders, T: Tree>(
         let Some(reading) = held.reading.as_mut() else {
             return;
         };
+        // A holder knows only the command and status: the label, kind and
+        // folder are the daemon's as they are now, which a rename or the
+        // read may have changed since `placed` was asked.
+        let mut process = process;
+        process.label = reading.process.label.clone();
+        process.kind = reading.process.kind;
+        process.folder = reading.process.folder.clone();
         if reading.process != process {
             reading.process = process.clone();
             state.broadcast(Event::Changed(process));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(text: &str) -> Path {
+        Path::parse(text).unwrap()
+    }
+
+    /// A path a failed end left ending, or one with such a path below it,
+    /// is made, so a draw that gives it draws again; a path below one is
+    /// not, so a start there is refused `Ending`.
+    #[test]
+    fn what_an_end_left_is_made() {
+        let mut state = State::default();
+        state.ends.push(End {
+            path: p("/a/b"),
+            id: 0,
+            removal: Removal::Failed,
+        });
+        assert!(state.is_made(&p("/a/b")));
+        assert!(state.is_made(&p("/a")));
+        assert!(!state.is_made(&p("/a/c")));
+        assert!(!state.is_made(&p("/a/b/c")));
+        assert!(state.ending(&p("/a/b/c")));
     }
 }

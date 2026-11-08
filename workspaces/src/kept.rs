@@ -1,5 +1,6 @@
-//! The kept tree: every process's path, command, kind and folder, as the `tree` port
-//! keeps it, and how what is read back joins what the holders hold.
+//! The kept tree: every project's path, label and folder, and every
+//! process's path, label, command, kind and folder, as the `tree` port keeps
+//! it, and how what is read back joins what the holders hold.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,11 +11,13 @@ use serde_json::Value;
 use wire::Path;
 
 use crate::ports::Entry;
-use crate::{Command, Folder, Kind, Process};
+use crate::{Command, Folder, Kind, Label, Process, Project};
 
 /// What is kept of one process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
+    /// What the user sees.
+    pub label: Label,
     /// What it runs.
     pub command: Command,
     /// What it is in the tree.
@@ -27,6 +30,7 @@ impl Record {
     /// What is kept of `process`.
     pub(crate) fn of(process: &Process) -> Record {
         Record {
+            label: process.label.clone(),
             command: process.command.clone(),
             kind: process.kind,
             folder: process.folder.clone(),
@@ -34,45 +38,111 @@ impl Record {
     }
 }
 
-/// Every kept process, in the order of their paths. It is kept as
-/// `[KeptProcess]`, whose shape is pinned.
+/// What is kept of one project.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shelf {
+    /// What the user sees.
+    pub label: Label,
+    /// Where what starts in it starts.
+    pub folder: Folder,
+}
+
+impl Shelf {
+    /// The project at `path` this keeps.
+    pub(crate) fn project(&self, path: &Path) -> Project {
+        Project {
+            path: path.clone(),
+            label: self.label.clone(),
+            folder: self.folder.clone(),
+        }
+    }
+}
+
+/// What is kept at one path: a project or a process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+    /// A project.
+    Project(Shelf),
+    /// A process.
+    Process(Record),
+}
+
+/// Every kept node, in the order of their paths. It is kept as
+/// `[KeptNode]`, whose shape is pinned.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<KeptProcess>", into = "Vec<KeptProcess>")]
-pub struct Kept(Vec<(Path, Record)>);
+#[serde(try_from = "Vec<KeptNode>", into = "Vec<KeptNode>")]
+pub struct Kept(Vec<(Path, Node)>);
 
 // The kept tree as the hub keeps it has types of its own, so the core's
 // public types can change without changing its shape. Their schemas take
 // their descriptions from doc comments, so these carry plain comments
 // only: the shape is pinned by `kept_shape_is_pinned`.
 
-// One kept process: its place in the tree, what it runs, what it is and
-// where it starts. A path's own schema is wire's, so it is kept as a
-// string, read back as a path.
+// One kept node, a project or a process.
+#[derive(Serialize, Deserialize, JsonSchema)]
+enum KeptNode {
+    Project(KeptProject),
+    Process(KeptProcess),
+}
+
+// One kept project: its place in the tree, what the user sees, and where
+// what starts in it starts. A path's own schema is wire's, so it is kept as
+// a string, read back as a path.
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct KeptProject {
+    #[schemars(with = "String")]
+    path: Path,
+    label: String,
+    folder: String,
+}
+
+// One kept process: its place in the tree, what the user sees, what it
+// runs, what it is and where it starts.
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct KeptProcess {
     #[schemars(with = "String")]
     path: Path,
+    label: String,
     command: KeptCommand,
     kind: KeptKind,
     folder: String,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
 enum KeptKind {
     Plain,
     Session,
 }
 
-// The shape a build kept a tree in before processes had kinds and folders.
+// The shapes older builds kept a tree in: before nodes had labels and
+// projects existed, and before that, before processes had kinds and
+// folders. Each keeps its type's name, which its schema's title is.
 mod older {
-    use super::{JsonSchema, KeptCommand, Path};
+    use super::{JsonSchema, KeptCommand, KeptKind, Path};
     use serde::{Deserialize, Serialize};
 
-    #[derive(Serialize, Deserialize, JsonSchema)]
-    pub(super) struct KeptProcess {
-        #[schemars(with = "String")]
-        pub(super) path: Path,
-        pub(super) command: KeptCommand,
+    pub(super) mod placed {
+        use super::{Deserialize, JsonSchema, KeptCommand, KeptKind, Path, Serialize};
+
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        pub(crate) struct KeptProcess {
+            #[schemars(with = "String")]
+            pub(crate) path: Path,
+            pub(crate) command: KeptCommand,
+            pub(crate) kind: KeptKind,
+            pub(crate) folder: String,
+        }
+    }
+
+    pub(super) mod oldest {
+        use super::{Deserialize, JsonSchema, KeptCommand, Path, Serialize};
+
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        pub(crate) struct KeptProcess {
+            #[schemars(with = "String")]
+            pub(crate) path: Path,
+            pub(crate) command: KeptCommand,
+        }
     }
 }
 
@@ -85,110 +155,176 @@ struct KeptCommand {
     env: Vec<(String, String)>,
 }
 
-impl TryFrom<Vec<KeptProcess>> for Kept {
+impl TryFrom<KeptCommand> for Command {
     type Error = &'static str;
 
-    fn try_from(processes: Vec<KeptProcess>) -> Result<Kept, Self::Error> {
-        let processes = processes.into_iter().map(|p| {
-            let mut argv = p.command.argv.into_iter();
-            let program = argv
-                .next()
-                .ok_or("a kept command has at least one argument")?;
-            let command = Command {
-                program,
-                args: argv.collect(),
-                env: p.command.env,
-            };
-            let kind = match p.kind {
-                KeptKind::Plain => Kind::Plain,
-                KeptKind::Session => Kind::Session,
-            };
-            let folder = Folder::parse(p.folder).map_err(|_| "a folder is absolute")?;
-            let record = Record {
-                command,
-                kind,
-                folder,
-            };
-            Ok((p.path, record))
-        });
-        Ok(Kept::of(
-            processes.collect::<Result<Vec<_>, Self::Error>>()?,
-        ))
+    fn try_from(kept: KeptCommand) -> Result<Command, Self::Error> {
+        let mut argv = kept.argv.into_iter();
+        let program = argv
+            .next()
+            .ok_or("a kept command has at least one argument")?;
+        Ok(Command {
+            program,
+            args: argv.collect(),
+            env: kept.env,
+        })
     }
 }
 
-impl From<Kept> for Vec<KeptProcess> {
-    fn from(kept: Kept) -> Vec<KeptProcess> {
+impl From<Command> for KeptCommand {
+    fn from(command: Command) -> KeptCommand {
+        KeptCommand {
+            argv: std::iter::once(command.program)
+                .chain(command.args)
+                .collect(),
+            env: command.env,
+        }
+    }
+}
+
+fn folder(text: String) -> Result<Folder, &'static str> {
+    Folder::parse(text).map_err(|_| "a folder is absolute")
+}
+
+/// A kept label, read as it shows, so a tree kept under looser rules than
+/// these stays readable.
+fn label(text: &str) -> Label {
+    Label::shown(text)
+}
+
+impl TryFrom<Vec<KeptNode>> for Kept {
+    type Error = &'static str;
+
+    fn try_from(nodes: Vec<KeptNode>) -> Result<Kept, Self::Error> {
+        let nodes = nodes.into_iter().map(|node| match node {
+            KeptNode::Project(p) => {
+                let shelf = Shelf {
+                    label: label(&p.label),
+                    folder: folder(p.folder)?,
+                };
+                Ok((p.path, Node::Project(shelf)))
+            }
+            KeptNode::Process(p) => {
+                let record = Record {
+                    label: label(&p.label),
+                    command: p.command.try_into()?,
+                    kind: match p.kind {
+                        KeptKind::Plain => Kind::Plain,
+                        KeptKind::Session => Kind::Session,
+                    },
+                    folder: folder(p.folder)?,
+                };
+                Ok((p.path, Node::Process(record)))
+            }
+        });
+        Ok(Kept::of(nodes.collect::<Result<Vec<_>, Self::Error>>()?))
+    }
+}
+
+impl From<Kept> for Vec<KeptNode> {
+    fn from(kept: Kept) -> Vec<KeptNode> {
         kept.0
             .into_iter()
-            .map(|(path, record)| KeptProcess {
-                path,
-                command: KeptCommand {
-                    argv: std::iter::once(record.command.program)
-                        .chain(record.command.args)
-                        .collect(),
-                    env: record.command.env,
-                },
-                kind: match record.kind {
-                    Kind::Plain => KeptKind::Plain,
-                    Kind::Session => KeptKind::Session,
-                },
-                folder: record.folder.into(),
+            .map(|(path, node)| match node {
+                Node::Project(shelf) => KeptNode::Project(KeptProject {
+                    path,
+                    label: shelf.label.into(),
+                    folder: shelf.folder.into(),
+                }),
+                Node::Process(record) => KeptNode::Process(KeptProcess {
+                    path,
+                    label: record.label.into(),
+                    command: record.command.into(),
+                    kind: match record.kind {
+                        Kind::Plain => KeptKind::Plain,
+                        Kind::Session => KeptKind::Session,
+                    },
+                    folder: record.folder.into(),
+                }),
             })
             .collect()
     }
 }
 
 impl Kept {
-    /// The tree of `processes`, one per path, a later one winning.
-    pub fn of(processes: impl IntoIterator<Item = (Path, Record)>) -> Kept {
-        let by_path: BTreeMap<Path, Record> = processes.into_iter().collect();
+    /// The tree of `nodes`, one per path, a later one winning.
+    pub fn of(nodes: impl IntoIterator<Item = (Path, Node)>) -> Kept {
+        let by_path: BTreeMap<Path, Node> = nodes.into_iter().collect();
         Kept(by_path.into_iter().collect())
     }
 
     /// What is kept at `path`.
-    fn get(&self, path: &Path) -> Option<&Record> {
-        self.0.iter().find(|(p, _)| p == path).map(|(_, r)| r)
+    fn get(&self, path: &Path) -> Option<&Node> {
+        self.0.iter().find(|(p, _)| p == path).map(|(_, n)| n)
     }
 }
 
 /// The JSON Schema of [`Kept`], the shape its topic is declared with.
 pub fn shape() -> Value {
-    wire::schema_of::<Vec<KeptProcess>>()
+    wire::schema_of::<Vec<KeptNode>>()
 }
 
-/// The JSON Schema of the shape an older build kept a tree in.
-pub fn older_shape() -> Value {
-    wire::schema_of::<Vec<older::KeptProcess>>()
+/// The JSON Schemas of the shapes older builds kept a tree in, the oldest
+/// first.
+pub fn older_shapes() -> [Value; 2] {
+    [
+        wire::schema_of::<Vec<older::oldest::KeptProcess>>(),
+        wire::schema_of::<Vec<older::placed::KeptProcess>>(),
+    ]
+}
+
+/// The label of a node an older build kept, which had none: its path's
+/// last segment.
+fn named(path: &Path) -> String {
+    let last = path.segments().last().map_or("?", |s| s.as_str());
+    Label::shown(last).into()
 }
 
 /// The tree an entry keeps, if its shape is `shape()` or an older build's,
-/// compared as JSON, and its value is of it. An older build's process is
-/// plain, and in `root`.
+/// compared as JSON, and its value is of it. An older build's node is a
+/// process labelled by its last segment; the oldest's is plain, and in
+/// `root`.
 fn read(entry: &Entry, root: &Folder) -> Option<Kept> {
     if entry.shape == shape() {
         return serde_json::from_value(entry.value.clone()).ok();
     }
-    if entry.shape != older_shape() {
+    let [oldest, placed] = older_shapes();
+    let processes: Vec<older::placed::KeptProcess> = if entry.shape == placed {
+        serde_json::from_value(entry.value.clone()).ok()?
+    } else if entry.shape == oldest {
+        let oldest: Vec<older::oldest::KeptProcess> =
+            serde_json::from_value(entry.value.clone()).ok()?;
+        oldest
+            .into_iter()
+            .map(|p| older::placed::KeptProcess {
+                path: p.path,
+                command: p.command,
+                kind: KeptKind::Plain,
+                folder: root.clone().into(),
+            })
+            .collect()
+    } else {
         return None;
-    }
-    let older: Vec<older::KeptProcess> = serde_json::from_value(entry.value.clone()).ok()?;
-    let processes = older.into_iter().map(|p| KeptProcess {
-        path: p.path,
-        command: p.command,
-        kind: KeptKind::Plain,
-        folder: root.clone().into(),
+    };
+    let nodes = processes.into_iter().map(|p| {
+        KeptNode::Process(KeptProcess {
+            label: named(&p.path),
+            path: p.path,
+            command: p.command,
+            kind: p.kind,
+            folder: p.folder,
+        })
     });
-    Kept::try_from(processes.collect::<Vec<_>>()).ok()
+    Kept::try_from(nodes.collect::<Vec<_>>()).ok()
 }
 
 /// What is kept once the tree read back joins what is held: a `held`
 /// record wins at its path, a `kept` one at or below an `ended` path is
 /// dropped, and every other kept one is saved. Gives the tree and the paths
 /// saved.
-fn merge(held: &[(Path, Record)], kept: Kept, ended: &[Path]) -> (Kept, Vec<Path>) {
+fn merge(held: &[(Path, Node)], kept: Kept, ended: &[Path]) -> (Kept, Vec<Path>) {
     let is_held = |path: &Path| held.iter().any(|(p, _)| p == path);
-    let saved: Vec<(Path, Record)> = Kept::of(kept.0)
+    let saved: Vec<(Path, Node)> = Kept::of(kept.0)
         .0
         .into_iter()
         .filter(|(p, _)| !is_held(p) && !ended.iter().any(|e| p.is_at_or_below(e)))
@@ -223,7 +359,7 @@ pub(crate) enum TreeState {
 #[derive(Debug)]
 pub(crate) struct Keeping {
     tree: TreeState,
-    kept: BTreeMap<Path, Record>,
+    kept: BTreeMap<Path, Node>,
     /// The latest change made.
     changes: u64,
     /// The latest change the hub took.
@@ -256,9 +392,10 @@ impl Default for Keeping {
 /// What joining the kept tree read gives.
 #[derive(Debug, Default)]
 pub(crate) struct Joined {
-    /// Each process it saves, which no holder holds.
-    pub(crate) saved: Vec<(Path, Record)>,
-    /// Each process a holder holds whose kind or folder it gave.
+    /// Each project it keeps, and each process it saves, which no holder
+    /// holds.
+    pub(crate) saved: Vec<(Path, Node)>,
+    /// Each process a holder holds whose label, kind or folder it gave.
     pub(crate) placed: Vec<(Path, Record)>,
 }
 
@@ -292,9 +429,17 @@ impl Keeping {
         }
     }
 
-    /// What is kept at `path`.
+    /// The process kept at `path`.
     pub(crate) fn kept(&self, path: &Path) -> Option<&Record> {
-        self.kept.get(path)
+        match self.kept.get(path) {
+            Some(Node::Process(record)) => Some(record),
+            _ => None,
+        }
+    }
+
+    /// Whether anything is kept at `path`.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        self.kept.contains_key(path)
     }
 
     /// The latest change made.
@@ -302,10 +447,19 @@ impl Keeping {
         self.changes
     }
 
-    /// Keeps `record` at `path`.
+    /// Keeps the process `record` at `path`.
     pub(crate) fn keep(&mut self, path: &Path, record: &Record) {
-        if self.kept.get(path) != Some(record) {
-            self.kept.insert(path.clone(), record.clone());
+        self.keep_node(path, Node::Process(record.clone()));
+    }
+
+    /// Keeps the project `shelf` at `path`.
+    pub(crate) fn keep_shelf(&mut self, path: &Path, shelf: &Shelf) {
+        self.keep_node(path, Node::Project(shelf.clone()));
+    }
+
+    fn keep_node(&mut self, path: &Path, node: Node) {
+        if self.kept.get(path) != Some(&node) {
+            self.kept.insert(path.clone(), node);
             self.changed();
         }
     }
@@ -317,8 +471,8 @@ impl Keeping {
         }
     }
 
-    /// A start gave `path` its kind and folder: what the read holds there
-    /// gives neither.
+    /// A start gave `path` its label, kind and folder: what the read holds
+    /// there gives none of them.
     pub(crate) fn started(&mut self, path: &Path) {
         if let TreeState::Unread { found, .. } | TreeState::Foreign { found } = &mut self.tree {
             found.remove(path);
@@ -405,7 +559,7 @@ impl Keeping {
 
     /// Joins the kept tree read, `entry`, to what is kept. A tree in a
     /// shape this build does not know is never read; one read before is
-    /// not read again. An older build's process is plain, and in `root`.
+    /// not read again. The oldest build's process is plain, and in `root`.
     pub(crate) fn read(&mut self, entry: Option<&Entry>, root: &Folder) -> Joined {
         let TreeState::Unread { ended, found } = &self.tree else {
             return Joined::default();
@@ -422,11 +576,14 @@ impl Keeping {
             },
         };
         let mut placed = Vec::new();
-        let mut held: Vec<(Path, Record)> = self.kept.clone().into_iter().collect();
-        for (path, record) in &mut held {
-            if let Some(kept) = read.get(path).filter(|_| found.contains(path))
-                && (kept.kind, &kept.folder) != (record.kind, &record.folder)
+        let mut held: Vec<(Path, Node)> = self.kept.clone().into_iter().collect();
+        for (path, node) in &mut held {
+            if let Node::Process(record) = node
+                && let Some(Node::Process(kept)) = read.get(path).filter(|_| found.contains(path))
+                && (&kept.label, kept.kind, &kept.folder)
+                    != (&record.label, record.kind, &record.folder)
             {
+                record.label = kept.label.clone();
                 record.kind = kept.kind;
                 record.folder = kept.folder.clone();
                 placed.push((path.clone(), record.clone()));
@@ -461,13 +618,22 @@ mod tests {
         Folder::parse("/root").unwrap()
     }
 
+    fn l(text: &str) -> Label {
+        Label::parse(text).unwrap()
+    }
+
     /// What is kept of a plain process running `command`, in the root.
     fn r(command: Command) -> Record {
         Record {
+            label: l(command.program()),
             command,
             kind: Kind::Plain,
             folder: root(),
         }
+    }
+
+    fn n(command: Command) -> Node {
+        Node::Process(r(command))
     }
 
     fn entry(version: u64, shape: Value, kept: &Kept) -> Entry {
@@ -480,17 +646,17 @@ mod tests {
 
     #[test]
     fn merge_held_wins() {
-        let held = [(p("/a"), r(Command::new("new")))];
+        let held = [(p("/a"), n(Command::new("new")))];
         let kept = Kept::of([
-            (p("/a"), r(Command::new("old"))),
-            (p("/b"), r(Command::new("b"))),
+            (p("/a"), n(Command::new("old"))),
+            (p("/b"), n(Command::new("b"))),
         ]);
         let (merged, saved) = merge(&held, kept, &[]);
         assert_eq!(
             merged,
             Kept::of([
-                (p("/a"), r(Command::new("new"))),
-                (p("/b"), r(Command::new("b")))
+                (p("/a"), n(Command::new("new"))),
+                (p("/b"), n(Command::new("b")))
             ])
         );
         assert_eq!(saved, [p("/b")]);
@@ -498,18 +664,18 @@ mod tests {
 
     #[test]
     fn merge_drops_ended() {
-        let held = [(p("/w/new"), r(Command::new("new")))];
+        let held = [(p("/w/new"), n(Command::new("new")))];
         let kept = Kept::of([
-            (p("/w"), r(Command::new("w"))),
-            (p("/w/old"), r(Command::new("old"))),
-            (p("/wx"), r(Command::new("wx"))),
+            (p("/w"), n(Command::new("w"))),
+            (p("/w/old"), n(Command::new("old"))),
+            (p("/wx"), n(Command::new("wx"))),
         ]);
         let (merged, saved) = merge(&held, kept, &[p("/w")]);
         assert_eq!(
             merged,
             Kept::of([
-                (p("/w/new"), r(Command::new("new"))),
-                (p("/wx"), r(Command::new("wx"))),
+                (p("/w/new"), n(Command::new("new"))),
+                (p("/wx"), n(Command::new("wx"))),
             ])
         );
         assert_eq!(saved, [p("/wx")]);
@@ -517,14 +683,18 @@ mod tests {
 
     #[test]
     fn read_unknown_shape_is_none() {
-        let kept = Kept::of([(p("/a"), r(Command::new("a")))]);
+        let kept = Kept::of([(p("/a"), n(Command::new("a")))]);
         let newer = serde_json::json!({ "title": "a shape of a newer build" });
         assert_eq!(read(&entry(1, newer, &kept), &root()), None);
     }
 
     #[test]
     fn read_known_shape_at_another_version() {
-        let kept = Kept::of([(p("/a"), r(Command::new("a").arg("x")))]);
+        let project = Node::Project(Shelf {
+            label: l("godel"),
+            folder: Folder::parse("/repos/godel").unwrap(),
+        });
+        let kept = Kept::of([(p("/a"), n(Command::new("a").arg("x"))), (p("/p"), project)]);
         assert_eq!(read(&entry(7, shape(), &kept), &root()), Some(kept));
     }
 
@@ -548,7 +718,7 @@ mod tests {
         );
 
         keeping.keep(&p("/a"), &a);
-        let first = Kept::of([(p("/a"), a.clone())]);
+        let first = Kept::of([(p("/a"), Node::Process(a.clone()))]);
         assert_eq!(due(&mut keeping), Some((1, first)));
         // Two changes while the first is being sent.
         keeping.keep(&p("/b"), &b);
@@ -556,7 +726,11 @@ mod tests {
         keeping.keep(&p("/c"), &c);
         keeping.took(1);
         assert_eq!(second.try_recv(), Ok(None), "a later change answered early");
-        let all = Kept::of([(p("/a"), a), (p("/b"), b), (p("/c"), c)]);
+        let all = Kept::of([
+            (p("/a"), Node::Process(a)),
+            (p("/b"), Node::Process(b)),
+            (p("/c"), Node::Process(c)),
+        ]);
         assert_eq!(due(&mut keeping), Some((3, all)));
         keeping.took(3);
         assert_eq!(second.try_recv(), Ok(Some(())));
@@ -564,21 +738,79 @@ mod tests {
     }
 
     #[test]
-    fn an_older_entry_reads_as_plain_in_the_root() {
+    fn the_oldest_entry_reads_as_plain_in_the_root() {
+        let [oldest, _] = older_shapes();
         let older = Entry {
             version: 1,
-            shape: older_shape(),
+            shape: oldest,
             value: serde_json::json!([{ "path": "/a/b", "command": { "argv": ["a"], "env": [] } }]),
         };
+        let mut b = r(Command::new("a"));
+        b.label = l("b");
         assert_eq!(
             read(&older, &root()),
-            Some(Kept::of([(p("/a/b"), r(Command::new("a")))]))
+            Some(Kept::of([(p("/a/b"), Node::Process(b))]))
         );
     }
 
     #[test]
-    fn a_found_holder_takes_its_kind_and_folder_from_the_tree() {
+    fn an_entry_without_labels_takes_each_from_its_last_segment() {
+        let [_, placed] = older_shapes();
+        let older = Entry {
+            version: 2,
+            shape: placed,
+            value: serde_json::json!([
+                { "path": "/godel-main", "command": { "argv": ["claude"], "env": [] },
+                  "kind": "Session", "folder": "/repos/godel" },
+                { "path": "/godel-main/board", "command": { "argv": ["board"], "env": [] },
+                  "kind": "Plain", "folder": "/repos/godel" },
+            ]),
+        };
+        let kept = read(&older, &root()).unwrap();
+        let labels: Vec<_> = kept
+            .0
+            .iter()
+            .map(|(_, node)| match node {
+                Node::Process(record) => record.label.as_str().to_owned(),
+                Node::Project(_) => unreachable!("an older build kept no project"),
+            })
+            .collect();
+        assert_eq!(labels, ["godel-main", "board"]);
+        let Node::Process(main) = &kept.0[0].1 else {
+            unreachable!()
+        };
+        assert_eq!(main.kind, Kind::Session);
+        assert_eq!(main.folder, Folder::parse("/repos/godel").unwrap());
+    }
+
+    #[test]
+    fn a_segment_that_is_no_label_is_made_one() {
+        let long = "x".repeat(80);
+        assert_eq!(named(&p(&format!("/{long}"))), "x".repeat(64));
+        assert_eq!(named(&p("/a\u{1b}b")), "a?b");
+        assert_eq!(named(&p("/ \t")), "?");
+    }
+
+    /// A label kept under looser rules than these reads as it shows, so
+    /// the tree it is in stays readable.
+    #[test]
+    fn a_kept_label_that_is_no_label_is_read_as_one() {
+        let nodes = vec![KeptNode::Project(KeptProject {
+            path: p("/a"),
+            label: " main\u{200B} ".to_owned(),
+            folder: "/work".to_owned(),
+        })];
+        let kept = Kept::try_from(nodes).expect("a kept tree is read");
+        let [(_, Node::Project(shelf))] = kept.0.as_slice() else {
+            panic!("{:?}", kept.0);
+        };
+        assert_eq!(shelf.label.as_str(), "main?");
+    }
+
+    #[test]
+    fn a_found_holder_takes_its_label_kind_and_folder_from_the_tree() {
         let session = Record {
+            label: l("main"),
             kind: Kind::Session,
             folder: Folder::parse("/work").unwrap(),
             ..r(Command::new("agent"))
@@ -593,8 +825,8 @@ mod tests {
         assert!(!keeping.unplaced(&p("/started")));
 
         let tree = Kept::of([
-            (p("/found"), session.clone()),
-            (p("/started"), session.clone()),
+            (p("/found"), Node::Process(session.clone())),
+            (p("/started"), Node::Process(session.clone())),
         ]);
         let joined = keeping.read(Some(&entry(1, shape(), &tree)), &root());
         assert_eq!(joined.placed, [(p("/found"), session.clone())]);
@@ -603,16 +835,27 @@ mod tests {
     }
 
     #[test]
-    fn kept_is_what_a_process_needs_again() {
-        let kept = Kept::of([(p("/a"), r(Command::new("a").env("K", "V")))]);
+    fn kept_is_what_a_node_needs_again() {
+        let project = Node::Project(Shelf {
+            label: l("godel"),
+            folder: Folder::parse("/repos/godel").unwrap(),
+        });
+        let kept = Kept::of([
+            (p("/a"), n(Command::new("a").env("K", "V"))),
+            (p("/p"), project),
+        ]);
         assert_eq!(
             serde_json::to_value(&kept).unwrap(),
-            serde_json::json!([{
-                "path": "/a",
-                "command": { "argv": ["a"], "env": [["K", "V"]] },
-                "kind": "Plain",
-                "folder": "/root",
-            }])
+            serde_json::json!([
+                { "Process": {
+                    "path": "/a",
+                    "label": "a",
+                    "command": { "argv": ["a"], "env": [["K", "V"]] },
+                    "kind": "Plain",
+                    "folder": "/root",
+                } },
+                { "Project": { "path": "/p", "label": "godel", "folder": "/repos/godel" } },
+            ])
         );
     }
 }

@@ -858,3 +858,20 @@ proptest! {
         }
     }
 }
+
+/// A view's tabs stay in the order they were opened, whatever their paths,
+/// so a tab line never moves when a tab opens, closes or is renamed.
+#[test]
+fn tabs_stay_in_the_order_opened() {
+    let root = Path::root();
+    let view = ["/k2", "/k9", "/k1"]
+        .into_iter()
+        .try_fold(View::empty(), |view, tab| {
+            apply(&view, &root, &Change::Open(p(tab)))
+        })
+        .expect("opens");
+    assert_eq!(view.paths(), [&p("/k2"), &p("/k9"), &p("/k1")]);
+    let view = apply(&view, &root, &Change::Close(p("/k9"))).expect("closes");
+    let view = apply(&view, &root, &Change::Open(p("/k0"))).expect("opens");
+    assert_eq!(view.paths(), [&p("/k2"), &p("/k1"), &p("/k0")]);
+}

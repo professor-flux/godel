@@ -13,12 +13,15 @@ use workspaces::{Error, Output, Refused, Status};
 async fn late_attach_sees_current_screen() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/modes");
     // alternate screen, bracketed paste, application cursor keys, a hidden
     // cursor, and the cursor left at row 5, column 14.
     let script =
         "printf '\\033[?1049h\\033[?2004h\\033[?1h\\033[?25l\\033[5;10Hmark'; exec sleep 1000";
-    ws.start(&user(), &path, sh(script), None).await.unwrap();
+    let path = ws
+        .start(&user(), &user(), "modes", sh(script), None)
+        .await
+        .unwrap()
+        .path;
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let check = |view: &View| {
@@ -57,7 +60,6 @@ fn lines(seen: &Seen, screen: &str, cursor_col: u16) -> Vec<String> {
 async fn attach_has_no_gap() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/count");
     let last = 40000;
     // Bursts of 2000 lines with a pause after each, so attaches land mid-run,
     // most while lines are written; enough attaches to span the run.
@@ -65,7 +67,11 @@ async fn attach_has_no_gap() {
         "i=0; while [ $i -le {last} ]; do echo $i; i=$((i+1)); \
          [ $((i % 2000)) = 0 ] && sleep 0.02; done; exec sleep 1000"
     );
-    ws.start(&user(), &path, sh(&script), None).await.unwrap();
+    let path = ws
+        .start(&user(), &user(), "count", sh(&script), None)
+        .await
+        .unwrap()
+        .path;
 
     let mut views = Vec::new();
     for _ in 0..80 {
@@ -97,10 +103,13 @@ async fn attach_has_no_gap() {
 async fn slow_viewer_never_stalls_a_process() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/flood");
     let script =
         "printf start.; head -c 30000000 /dev/zero | tr '\\0' x; echo; echo DONE.; exec sleep 1000";
-    ws.start(&user(), &path, sh(script), None).await.unwrap();
+    let path = ws
+        .start(&user(), &user(), "flood", sh(script), None)
+        .await
+        .unwrap()
+        .path;
     let mut slow = ws.attach(&user(), &path).await.unwrap();
 
     // A late attach at a time, so no reader has to keep up with the flood.
@@ -164,9 +173,12 @@ fn descriptors(pid: u32) -> usize {
 async fn dropped_attach_lets_go() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/quiet");
     let script = "echo \"holder=$PPID.\"; exec sleep 1000";
-    ws.start(&user(), &path, sh(script), None).await.unwrap();
+    let path = ws
+        .start(&user(), &user(), "quiet", sh(script), None)
+        .await
+        .unwrap()
+        .path;
     let view = View::attach(&ws, &user(), &path).await;
     view.until_text("holder=").await;
     let holder = number(&view.contents(), "holder=");
@@ -196,8 +208,7 @@ async fn dropped_attach_lets_go() {
 async fn attach_to_saved_is_not_running() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/saved");
-    let (holder, _) = start_held(&ws, &path).await;
+    let (path, holder, _) = start_held(&ws, &user(), "saved").await;
     let mut watch = Watch::open(&ws, &user(), &path).await;
     watch.until_live().await;
     kill(holder);
@@ -342,6 +353,10 @@ mod flood {
             Found::Dead
         }
 
+        async fn forget(&self, _slot: &Slot) -> Result<(), Failed> {
+            Ok(())
+        }
+
         fn follow_other(
             &self,
             _slot: &Slot,
@@ -387,9 +402,9 @@ async fn a_flood_holds_no_daemon_call() {
         pace: pace.clone(),
     };
     let tree = workspaces::ports::NoTree;
-    let (ws, background) = workspaces::Daemon::open(config, flood::NoScope, holders, tree)
-        .await
-        .unwrap();
+    let ids = Ids::default();
+    let opened = workspaces::Daemon::open(config, flood::NoScope, holders, tree, ids);
+    let (ws, background) = opened.await.unwrap();
     tokio::spawn(background);
 
     // A viewer that keeps up, on a thread of its own.
@@ -410,8 +425,9 @@ async fn a_flood_holds_no_daemon_call() {
     }
 
     let none = p("/none");
-    let run = tokio::time::timeout(Duration::from_secs(3), ws.run(&user(), &none, None)).await;
-    let run = run.expect("a run waited on a flood");
+    let user = user();
+    let run = tokio::time::timeout(Duration::from_secs(3), ws.run(&user, &none, None, None));
+    let run = run.await.expect("a run waited on a flood");
     assert_eq!(run.err(), Some(Error::Refused(Refused::Unknown)));
     drop(over);
     viewer.join().unwrap();
@@ -423,10 +439,11 @@ async fn a_flood_holds_no_daemon_call() {
 async fn a_send_past_the_limit_is_refused() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/a");
-    ws.start(&user(), &path, sh("exec sleep 1000"), None)
+    let path = ws
+        .start(&user(), &user(), "a", sh("exec sleep 1000"), None)
         .await
-        .unwrap();
+        .unwrap()
+        .path;
     let past = vec![b'x'; 1024 * 1024 + 1];
     let send = ws.send(&user(), &path, &past).await;
     assert_eq!(send.err(), Some(Error::Refused(Refused::NotReading)));

@@ -6,35 +6,35 @@ mod support;
 use std::time::Duration;
 
 use support::*;
-use workspaces::{Command, Error, Event, Refused, Status};
+use workspaces::{Error, Event, Refused, Status};
 
 const SCRIPT: &str = "printf 'before.\\n'; read x; echo \"got $x.\"; exec sleep 1000";
 
 #[tokio::test]
 async fn process_outlives_the_daemon() {
     let fx = Fixture::new();
-    let daemon = fx.serve("/kept", &["sh", "-c", SCRIPT], &[]);
+    let daemon = fx.serve("kept", &["sh", "-c", SCRIPT], &[]);
     daemon.stop();
+    let path = daemon.path.clone();
 
     let ws = fx.open().await;
-    let mut watch = Watch::open(&ws, &user(), &p("/kept")).await;
+    let mut watch = Watch::open(&ws, &user(), &path).await;
     watch.until_live().await;
     assert!(
-        watch.events.iter().any(|e| matches!(e,
-            Event::Changed(process) if process.path == p("/kept") && process.status == Status::Running)),
+        watch.events.iter().any(changed_to(&path, Status::Running)),
         "{:?}",
         watch.events
     );
-    let view = View::attach(&ws, &user(), &p("/kept")).await;
+    let view = View::attach(&ws, &user(), &path).await;
     view.until_text("before.").await;
-    ws.send(&user(), &p("/kept"), b"hi\n").await.unwrap();
+    ws.send(&user(), &path, b"hi\n").await.unwrap();
     view.until_text("got hi.").await;
 }
 
 #[tokio::test]
 async fn one_daemon_at_a_time() {
     let fx = Fixture::new();
-    let daemon = fx.serve("/s", &["sleep", "1000"], &[]);
+    let daemon = fx.serve("s", &["sleep", "1000"], &[]);
     let second = tokio::spawn(open(fx.config.clone(), fx.scope(), fx.holders()));
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
@@ -47,7 +47,7 @@ async fn one_daemon_at_a_time() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert!(ws.attach(&user(), &p("/s")).await.is_ok());
+    assert!(ws.attach(&user(), &daemon.path).await.is_ok());
 }
 
 #[tokio::test]
@@ -59,12 +59,7 @@ async fn a_holder_of_another_version_keeps_its_process() {
     assert!(alive(pid), "the daemon stopped a holder of another version");
 
     let old = p("/old");
-    let start = ws.start(&user(), &old, Command::new("true"), None).await;
-    assert!(
-        matches!(start, Err(Error::Refused(Refused::Exists))),
-        "{start:?}"
-    );
-    let run = ws.run(&user(), &old, None).await;
+    let run = ws.rerun(&user(), &old).await;
     assert!(
         matches!(run, Err(Error::Refused(Refused::Exists))),
         "{run:?}"
@@ -94,10 +89,10 @@ async fn a_holder_that_does_not_say_what_it_holds_stays_out_of_reach() {
     );
 
     let old = p("/old");
-    let start = ws.start(&user(), &old, Command::new("true"), None).await;
+    let run = ws.rerun(&user(), &old).await;
     assert!(
-        matches!(start, Err(Error::Refused(Refused::Exists))),
-        "{start:?}"
+        matches!(run, Err(Error::Refused(Refused::Exists))),
+        "{run:?}"
     );
     let attach = ws.attach(&user(), &old).await;
     assert!(matches!(attach, Err(Error::Failed(_))), "{attach:?}");
@@ -115,12 +110,13 @@ async fn daemon_start_stops_holders_that_never_ran() {
     assert_eq!(fx.scopes(), 1);
     let _ws = fx.open().await;
     assert_eq!(fx.scopes(), 0, "a holder that never ran a command was kept");
+    assert_eq!(fx.holder_files_left(), Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn daemon_start_finishes_told_ends() {
     let fx = Fixture::new();
-    let daemon = fx.serve("/told", &["sleep", "1000"], &[]);
+    let daemon = fx.serve("told", &["sleep", "1000"], &[]);
     daemon.stop();
     fx.tell_ending(&fx.only_holder()).await;
     let ws = fx.open().await;
@@ -129,7 +125,8 @@ async fn daemon_start_finishes_told_ends() {
         0,
         "an end its holder was told of was not finished"
     );
-    let attach = ws.attach(&user(), &p("/told")).await;
+    assert_eq!(fx.holder_files_left(), Vec::<String>::new());
+    let attach = ws.attach(&user(), &daemon.path).await;
     assert!(
         matches!(attach, Err(Error::Refused(Refused::Unknown))),
         "{attach:?}"
@@ -149,7 +146,7 @@ async fn a_holder_of_another_version_with_nothing_kept_that_dies_is_ended() {
 
     kill(fx.old_holder_pid(&id));
     watch.until(|e| *e == Event::Ended(p("/old"))).await;
-    let run = ws.run(&user(), &p("/old"), None).await;
+    let run = ws.rerun(&user(), &p("/old")).await;
     assert!(
         matches!(run, Err(Error::Refused(Refused::Unknown))),
         "{run:?}"
@@ -165,8 +162,9 @@ async fn a_restart_that_keeps_the_runtime_dir_runs_nothing() {
     let fx = Fixture::new();
     let tree = FakeTree::new();
     let ws = fx.open_with(tree.clone()).await;
-    let (_, a) = session_held(&ws, &p("/a")).await;
-    let (_, b) = start_held(&ws, &p("/a/b")).await;
+    let project = ws.project("godel").await;
+    let (a_path, _, a) = session_held(&ws, &project, "a").await;
+    let (b_path, _, b) = start_held(&ws, &a_path, "b").await;
     ws.stop().await;
     fx.restart_machine_keeping_files();
     assert!(
@@ -177,7 +175,7 @@ async fn a_restart_that_keeps_the_runtime_dir_runs_nothing() {
     let ws = fx.open_with(tree.clone()).await;
     let mut watch = Watch::open(&ws, &user(), &p("/")).await;
     watch.until_live().await;
-    for path in [p("/a"), p("/a/b")] {
+    for path in [a_path, b_path] {
         assert!(
             watch.events.iter().any(changed_to(&path, Status::Saved)),
             "{:?}",

@@ -1,5 +1,5 @@
-//! Workspaces: godel's process topology. A tree of sessions and processes,
-//! kept running by holders that outlive the daemon.
+//! Workspaces: godel's process topology. A tree of projects, sessions and
+//! processes, kept running by holders that outlive the daemon.
 //!
 //! The contract is in `workspaces/docs/design.md`.
 
@@ -9,6 +9,7 @@ pub mod calls;
 mod daemon;
 mod env;
 mod holder;
+mod id;
 pub mod kept;
 mod keys;
 pub mod ports;
@@ -126,6 +127,132 @@ pub enum Kind {
     Session,
 }
 
+/// Text that is not a label.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "not a label, 1 to {MAX_LABEL} characters with no control or unseen characters once trimmed: {0:?}"
+)]
+pub struct BadLabel(pub String);
+
+/// The most characters a label has.
+pub const MAX_LABEL: usize = 64;
+
+/// What the user sees of a node: 1 to [`MAX_LABEL`] characters with no
+/// control or unseen characters ([`is_unseen`]), trimmed of white space at
+/// both ends. Siblings' labels differ.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Label(String);
+
+/// A string of at least one character, inline where it is used; its upper
+/// bound is counted once it is trimmed, so the schema leaves it to `parse`.
+impl JsonSchema for Label {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Label".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "minLength": 1,
+        })
+    }
+}
+
+impl Label {
+    /// The label `text` is once trimmed, or `BadLabel` if it is empty, too
+    /// long, or holds a control or unseen character.
+    pub fn parse(text: impl Into<String>) -> Result<Label, BadLabel> {
+        let text = text.into();
+        let trimmed = text.trim();
+        let length = trimmed.chars().count();
+        if length == 0 || length > MAX_LABEL || trimmed.chars().any(is_unseen) {
+            return Err(BadLabel(text));
+        }
+        Ok(Label(trimmed.to_owned()))
+    }
+
+    /// The label `text` reads as where it was kept, by an older build or by
+    /// one whose rules were looser: each control or unseen character becomes
+    /// `?`, and it is trimmed and cut to [`MAX_LABEL`] characters; one left
+    /// empty is `?`.
+    pub(crate) fn shown(text: &str) -> Label {
+        let shown: String = text
+            .chars()
+            .map(|c| if is_unseen(c) { '?' } else { c })
+            .collect();
+        let cut: String = shown.trim().chars().take(MAX_LABEL).collect();
+        Label::parse(cut).unwrap_or_else(|_| Label("?".to_owned()))
+    }
+
+    /// The text it is.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Whether `c` is a control character, or one that shows nothing or
+/// reorders the text around it, so that two labels it alone sets apart look
+/// alike: soft hyphen, the combining grapheme joiner, the Arabic letter
+/// mark, the Khmer inherent vowels, the Mongolian vowel separator, the
+/// zero-width space, the direction marks, embeddings, overrides and
+/// isolates, the line and paragraph separators, the word joiner and
+/// invisible operators, the deprecated format controls, the byte order
+/// mark, the interlinear annotation marks, and the Hangul fillers. The
+/// zero-width joiner and non-joiner stay, since scripts and emoji need
+/// them.
+pub fn is_unseen(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180E}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        )
+}
+
+impl TryFrom<String> for Label {
+    type Error = BadLabel;
+
+    fn try_from(text: String) -> Result<Label, Self::Error> {
+        Label::parse(text)
+    }
+}
+
+impl From<Label> for String {
+    fn from(label: Label) -> String {
+        label.0
+    }
+}
+
+impl std::fmt::Display for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Text that is not an absolute path.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("not an absolute path: {0:?}")]
@@ -168,11 +295,27 @@ impl From<Folder> for String {
     }
 }
 
+/// A project: a node directly under `/` that holds sessions and plain
+/// processes. It is never a process.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Project {
+    /// Its place, and its identity; its last segment is an id workspaces
+    /// drew.
+    pub path: Path,
+    /// What the user sees.
+    pub label: Label,
+    /// Where what starts in it starts, made by the first start there.
+    pub folder: Folder,
+}
+
 /// A process at its place in the tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Process {
-    /// Its place, and its identity.
+    /// Its place, and its identity; its last segment is an id workspaces
+    /// drew, or a name an older build kept.
     pub path: Path,
+    /// What the user sees.
+    pub label: Label,
     /// What it runs.
     pub command: Command,
     /// Whether it runs.
@@ -314,7 +457,9 @@ mod as_bytes {
 pub enum Event {
     /// A process's record as it now is.
     Changed(Process),
-    /// The process at the path is gone.
+    /// A project's record as it now is.
+    Project(Project),
+    /// The process or project at the path is gone.
     Ended(Path),
     /// Everything that exists has been sent; what follows happens as it
     /// happens.
@@ -328,24 +473,28 @@ pub enum Refused {
     /// The access rule does not let the caller touch the path.
     #[error("the path is outside the caller's reach")]
     OutOfReach,
-    /// The tree's levels do not allow the start.
+    /// The tree's levels do not allow the call.
     #[error(
-        "a start the tree's levels do not allow: a session not directly under /; a plain process whose parent is neither / nor a session; a folder given to anything but a session; a plain process at a path with processes below it; a start below a session a start, run or cleanup is under way on"
+        "a call the tree's levels do not allow: a session whose parent is not a project; a plain process whose parent is neither /, a project nor a session; a folder given to anything but a session; a start below a session of the old level, or below one a start, run or cleanup is under way on; a run, attach, send or resize of a project"
     )]
     NotHere,
-    /// The path is claimed, its process is running, or its holder cannot be
-    /// read.
+    /// A sibling has the label, or a start under way claims it.
+    #[error("a make, start or rename to a label a sibling has, or that a start under way claims")]
+    Taken,
+    /// The run's path is claimed, its process is running, or its holder
+    /// cannot be read.
     #[error(
-        "a start or run at a path that is claimed, whose process is running, or whose holder cannot be read"
+        "a run at a path that is claimed, whose process is running, or whose holder cannot be read"
     )]
     Exists,
     /// An end is removing the path.
     #[error("a start or run at or below a path an end is removing")]
     Ending,
-    /// No process at the path; for an attach, send or resize, one a start,
-    /// run or cleanup has claimed; for an end, none at or below it.
+    /// Nothing at the path; for an attach, send, resize or rename, a
+    /// process a start, run or cleanup has claimed; for an end, nothing at
+    /// or below it.
     #[error(
-        "no process at the path; for attach, send or resize, one a start, run or cleanup has claimed; for end, none at or below it"
+        "nothing at the path; for attach, send, resize or rename, a process a start, run or cleanup has claimed; for end, nothing at or below it"
     )]
     Unknown,
     /// The process is not running, or for an attach, is saved.
@@ -431,4 +580,50 @@ pub struct DaemonConfig {
     pub root: Folder,
     /// Holders' sockets and lock files.
     pub runtime_dir: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_is_trimmed_and_bounded() {
+        assert_eq!(Label::parse("  main ").unwrap().as_str(), "main");
+        assert_eq!(
+            Label::parse("é".repeat(64))
+                .unwrap()
+                .as_str()
+                .chars()
+                .count(),
+            64
+        );
+        for bad in ["", "   ", "a\u{1b}[31m", "tab\there", &"x".repeat(65)] {
+            assert!(Label::parse(bad).is_err(), "{bad:?} is a label");
+        }
+        let decoded: Result<Label, _> = serde_json::from_value(serde_json::json!("a\nb"));
+        assert!(decoded.is_err(), "a label with a control character decoded");
+        let decoded: Label = serde_json::from_value(serde_json::json!(" ok ")).unwrap();
+        assert_eq!(decoded.as_str(), "ok");
+    }
+
+    /// A label cannot hold what shows nothing or reorders the text, so two
+    /// siblings never look alike; what scripts and emoji join with stays.
+    #[test]
+    fn a_label_holds_nothing_unseen() {
+        // Every one listed, each range at both ends.
+        for unseen in [
+            '\u{00AD}', '\u{034F}', '\u{061C}', '\u{115F}', '\u{1160}', '\u{17B4}', '\u{17B5}',
+            '\u{180E}', '\u{200B}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}',
+            '\u{202E}', '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{2066}',
+            '\u{2069}', '\u{206A}', '\u{206F}', '\u{3164}', '\u{FEFF}', '\u{FFA0}', '\u{FFF9}',
+            '\u{FFFB}',
+        ] {
+            let text = format!("ma{unseen}in");
+            assert!(Label::parse(&text).is_err(), "{text:?} is a label");
+            assert_eq!(Label::shown(&text).as_str(), "ma?in");
+        }
+        for joined in ["\u{1F468}\u{200D}\u{1F4BB}", "\u{0645}\u{200C}\u{06CC}"] {
+            assert!(Label::parse(joined).is_ok(), "{joined:?} is no label");
+        }
+    }
 }

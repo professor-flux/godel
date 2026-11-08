@@ -1,5 +1,5 @@
 [workspace]
-members = ["bridge", "bridge/adapters/topics-hub", "godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-macos", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty", "workspaces/adapters/tree-hub"]
+members = ["bridge", "bridge/adapters/topics-hub", "godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/ids-urandom", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-macos", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty", "workspaces/adapters/tree-hub"]
 resolver = "3"
 
 [workspace.package]
@@ -45,6 +45,7 @@ wire = { path = "wire" }
 wire-rpc-socket = { path = "wire/adapters/rpc-socket" }
 workspaces = { path = "workspaces" }
 workspaces-holders-socket = { path = "workspaces/adapters/holders-socket" }
+workspaces-ids-urandom = { path = "workspaces/adapters/ids-urandom" }
 workspaces-rpc-socket = { path = "workspaces/adapters/rpc-socket" }
 workspaces-scope-macos = { path = "workspaces/adapters/scope-macos" }
 workspaces-scope-systemd = { path = "workspaces/adapters/scope-systemd" }

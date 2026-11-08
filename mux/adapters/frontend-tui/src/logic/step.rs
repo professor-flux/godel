@@ -2,7 +2,6 @@
 //! as `Input::Tick`, and every call, attach and exit is an `Effect`.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -13,14 +12,15 @@ use mux::{
 use wire::{Fault, Path, Segment};
 use workspaces::calls::fault;
 use workspaces::{
-    Command, Error, Event, Folder, Kind, MAX_COLS, MAX_ROWS, Output, Process, Refused, Size, Status,
+    Command, Error, Event, Folder, Kind, Label, MAX_COLS, MAX_ROWS, Output, Process, Project,
+    Refused, Size, Status,
 };
 
 use super::chrome::{MENU_ITEMS, Press, Spot, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
     Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply, Retry,
-    Selection, TermSize, Wait, viewed_arrangement,
+    Selection, TermSize, Tree, Wait, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -77,11 +77,6 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         input,
         Input::Key(_) | Input::Mouse(_) | Input::Paste(_) | Input::Resized(_)
     );
-    if let Input::Answer(Op::Start { path, .. }, Reply::Refused(_) | Reply::Failed(_)) = &input
-        && model.pending.as_ref() == Some(path)
-    {
-        model.pending = None;
-    }
     match input {
         Input::Key(key) => {
             clear_error(&mut model);
@@ -95,7 +90,15 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             lays_out = false;
             on_output(&mut model, &path, output);
         }
-        Input::Watched(event) => on_watched(&mut model, event, &mut fx),
+        Input::Watched(event) => {
+            // The panel's selection stays on its row, which a change, a
+            // rename's included, may move.
+            let selected = model.rows().get(model.panel.selected).cloned();
+            on_watched(&mut model, event, &mut fx);
+            if let Some(at) = selected.and_then(|row| model.rows().iter().position(|r| *r == row)) {
+                model.panel.selected = at;
+            }
+        }
         Input::Viewed(view) => {
             model.retries.remove(&Held::View);
             reached(&mut model, "the mux");
@@ -559,24 +562,28 @@ fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
             }
         }
         (KeyCode::Enter, Some(row)) => choose_row(model, row, fx),
+        (KeyCode::Char('l'), Some(row)) if !row.is_root() => ask_rename(model, row),
         (KeyCode::Char('e'), Some(row)) if !row.is_root() => confirm_end(model, &row),
         _ => {}
     }
 }
 
-/// A row chosen: a process the tab shown hides comes back in it, and `/` or a
-/// session opens, each leaving the panel; a plain process does nothing.
+/// A row chosen: a process the tab shown hides comes back in it, and `/`, a
+/// project or a session opens, each leaving the panel; a plain process does
+/// nothing.
 fn choose_row(model: &mut Model, row: Path, fx: &mut Vec<Effect>) {
     let session = model
         .tree
+        .processes
         .get(&row)
         .is_some_and(|p| p.kind == Kind::Session);
+    let opens = row.is_root() || session || model.is_project(&row);
     if model.hidden().contains(&&row) {
         model.mode = Mode::Work;
         if let (Some(tab), Some(placed)) = (model.shown.clone(), model.placed(&row)) {
             arrange(model, &tab, Some(placed), fx);
         }
-    } else if row.is_root() || session {
+    } else if opens {
         model.mode = Mode::Work;
         fx.push(Effect::Call(Op::Open(row)));
     }
@@ -668,15 +675,24 @@ fn toggle_fold(model: &mut Model, row: Path) {
     }
 }
 
-/// Asks to end `path` and every process below it.
+/// Asks to end `path` and every node below it: the list starts with `path`.
 fn confirm_end(model: &mut Model, path: &Path) {
-    let list = model
+    let mut list: Vec<Path> = model
         .tree
+        .processes
         .keys()
+        .chain(model.tree.projects.keys())
         .filter(|p| p.is_at_or_below(path))
         .cloned()
         .collect();
+    list.sort();
     model.mode = Mode::Confirm(list);
+}
+
+/// Asks for a new label of `path`, the line starting with its label.
+fn ask_rename(model: &mut Model, path: Path) {
+    let label = model.label_of(&path).to_string();
+    model.mode = Mode::Line(Field::Rename(path), label);
 }
 
 /// An action: the letter of a menu item, pressed or clicked. Any letter it
@@ -685,7 +701,13 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
-        ('a', _, _) => model.mode = Mode::Line(Field::SessionName, String::new()),
+        ('w', _, _) => model.mode = Mode::Line(Field::ProjectLabel, String::new()),
+        ('a', shown, _) => match shown.and_then(|tab| model.project_of(&tab)) {
+            Some(project) => model.mode = Mode::Line(Field::SessionLabel(project), String::new()),
+            None => {
+                model.error = Some("a session goes in a project: show its tab, or make one".into());
+            }
+        },
         ('p', _, _) => enter_panel(model),
         ('f', _, _) => model.panel.shown = !model.panel.shown,
         ('c', Some(tab), _) => fx.push(Effect::Call(Op::Close(tab))),
@@ -713,6 +735,8 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Call(Op::Run { path: focus, size }));
             }
         }
+        ('l', _, Some(focus)) => ask_rename(model, focus),
+        ('l', Some(tab), None) if !tab.is_root() => ask_rename(model, tab),
         ('e', _, Some(focus)) => confirm_end(model, &focus),
         ('q', _, _) => fx.push(Effect::Exit(None)),
         _ => {}
@@ -728,14 +752,13 @@ fn shown_row(model: &Model) -> usize {
         .unwrap_or(0)
 }
 
-/// The processes drawn in the tab shown, in tree order.
+/// The processes drawn in the tab shown, in label order.
 fn drawn(model: &Model) -> Vec<Path> {
-    let mut drawn: Vec<Path> = model
-        .layout()
-        .map(|l| l.drawn.into_iter().map(|(p, _)| p).collect())
-        .unwrap_or_default();
-    drawn.sort();
-    drawn
+    let drawn = model.layout().map(|l| l.drawn).unwrap_or_default();
+    model
+        .ordered(drawn.into_iter().map(|(p, _)| p))
+        .paths()
+        .to_vec()
 }
 
 /// The area `layout` draws `path` in, if it draws it.
@@ -747,36 +770,84 @@ fn area_of(layout: &Layout, path: &Path) -> Option<Area> {
         .map(|(_, a)| *a)
 }
 
+/// The label typed, or why it is not one.
+fn label_typed(model: &mut Model, text: &str) -> Option<Label> {
+    let label = Label::parse(text).ok();
+    if label.is_none() {
+        model.error = Some(format!(
+            "{text:?} is not a name: 1 to 64 characters, none of them control or unseen"
+        ));
+    }
+    label
+}
+
+/// The folder typed, or why it is not one.
+fn folder_typed(model: &mut Model, text: &str) -> Option<Folder> {
+    let folder = Folder::parse(text).ok();
+    if folder.is_none() {
+        model.error = Some(format!("{text:?} is not an absolute folder"));
+    }
+    folder
+}
+
 /// The line typed is done.
 fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) {
     match field {
         Field::Process(tab) => start_line(model, &tab, text, fx),
-        Field::SessionName => match Segment::new(text) {
-            Ok(name) => {
+        Field::ProjectLabel => {
+            if let Some(label) = label_typed(model, text) {
                 let folder = model.opened.as_path().display().to_string();
-                model.mode = Mode::Line(Field::SessionFolder(name), folder);
+                model.mode = Mode::Line(Field::ProjectFolder(label), folder);
             }
-            Err(_) => model.error = Some(format!("{text:?} is not a session name")),
-        },
-        Field::SessionFolder(name) => match Folder::parse(text) {
-            Ok(folder) => {
-                let path = Path::root().child(name);
-                model.pending = Some(path.clone());
+        }
+        Field::ProjectFolder(label) => {
+            if let Some(folder) = folder_typed(model, text) {
+                fx.push(Effect::Call(Op::Make { label, folder }));
+            }
+        }
+        Field::SessionLabel(project) => {
+            if let Some(label) = label_typed(model, text) {
+                let folder = model.tree.projects.get(&project).map_or_else(
+                    || model.opened.as_path().display().to_string(),
+                    |p| p.folder.as_path().display().to_string(),
+                );
+                model.mode = Mode::Line(Field::SessionFolder(project, label), folder);
+            }
+        }
+        Field::SessionFolder(project, label) => {
+            if let Some(folder) = folder_typed(model, text) {
                 fx.push(Effect::Call(Op::Start {
-                    path,
+                    parent: project,
+                    label,
                     command: session_command(),
                     kind: Kind::Session,
                     folder: Some(folder),
                     size: size_of(&model.area()),
                 }));
             }
-            Err(_) => model.error = Some(format!("{text:?} is not an absolute folder")),
-        },
+        }
+        Field::Rename(path) => {
+            if let Some(label) = label_typed(model, text)
+                && label.as_str() != model.label_of(&path)
+            {
+                fx.push(Effect::Call(Op::Rename { path, label }));
+            }
+        }
     }
 }
 
-/// A start from the typed line: its first word names the process, the rest
-/// is its command.
+/// A path no node under `parent` has, to lay out what is not started yet:
+/// a control character starts it, which a line typed cannot hold.
+fn stand_in(model: &Model, parent: &Path) -> Path {
+    (0u32..)
+        .filter_map(|n| Segment::new(format!("\u{1}{n}")).ok())
+        .map(|segment| parent.child(segment))
+        .find(|path| !model.tree.holds(path))
+        .unwrap_or_else(|| parent.clone())
+}
+
+/// A start from the typed line: its first word is the process's label, the
+/// rest its command.
 fn start_line(model: &mut Model, workspace: &Path, text: &str, fx: &mut Vec<Effect>) {
     let words = match shell_words::split(text) {
         Ok(words) => words,
@@ -792,21 +863,21 @@ fn start_line(model: &mut Model, workspace: &Path, text: &str, fx: &mut Vec<Effe
         model.error = Some("a start needs a name, then a command".into());
         return;
     };
-    let Ok(segment) = Segment::new(name.as_str()) else {
-        model.error = Some(format!("{name:?} is not a process name"));
+    let Some(label) = label_typed(model, name) else {
         return;
     };
-    let path = workspace.child(segment);
+    // Laid out by its label, as it will be once started.
+    let new = stand_in(model, workspace);
     let size = model
-        .layout_with(Some(&path))
-        .and_then(|l| area_of(&l, &path))
+        .layout_with(Some((&new, label.as_str())))
+        .and_then(|l| area_of(&l, &new))
         .and_then(|a| size_of(&a));
     let command = args
         .iter()
         .fold(Command::new(program.as_str()), |c, arg| c.arg(arg.as_str()));
-    model.pending = Some(path.clone());
     fx.push(Effect::Call(Op::Start {
-        path,
+        parent: workspace.clone(),
+        label,
         command,
         kind: Kind::Plain,
         folder: None,
@@ -855,11 +926,7 @@ fn runs_again(old: Option<&Process>, new: &Process) -> bool {
 
 /// What was pending, if the tree now shows it.
 fn arrive(model: &mut Model) {
-    if model
-        .pending
-        .as_ref()
-        .is_some_and(|p| model.tree.contains_key(p))
-    {
+    if model.pending.as_ref().is_some_and(|p| model.tree.holds(p)) {
         model.arrived = model.pending.take();
     }
 }
@@ -867,22 +934,29 @@ fn arrive(model: &mut Model) {
 fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
     match event {
         Event::Changed(process) => {
+            let label = process.label.as_str().to_string();
+            model.labels.insert(process.path.clone(), label);
             if let Some(incoming) = &mut model.incoming {
-                incoming.insert(process.path.clone(), process);
+                incoming.processes.insert(process.path.clone(), process);
             } else {
-                if runs_again(model.tree.get(&process.path), &process) {
+                if runs_again(model.tree.processes.get(&process.path), &process) {
                     model.restarted.insert(process.path.clone());
                 }
-                model.tree.insert(process.path.clone(), process);
+                model.tree.processes.insert(process.path.clone(), process);
                 arrive(model);
             }
         }
+        Event::Project(project) => {
+            let label = project.label.as_str().to_string();
+            model.labels.insert(project.path.clone(), label);
+            let tree = model.incoming.as_mut().unwrap_or(&mut model.tree);
+            tree.projects.insert(project.path.clone(), project);
+            arrive(model);
+        }
         Event::Ended(path) => {
-            model
-                .incoming
-                .as_mut()
-                .unwrap_or(&mut model.tree)
-                .remove(&path);
+            let tree = model.incoming.as_mut().unwrap_or(&mut model.tree);
+            tree.processes.remove(&path);
+            tree.projects.remove(&path);
             model.panel.folded.remove(&path);
             // Only an end closes a tab: a path merely missing from the tree
             // may be saved and not read yet, or a holder not read.
@@ -892,8 +966,8 @@ fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
         }
         Event::Live => {
             if let Some(tree) = model.incoming.take() {
-                for (path, process) in &tree {
-                    if runs_again(model.tree.get(path), process) {
+                for (path, process) in &tree.processes {
+                    if runs_again(model.tree.processes.get(path), process) {
                         model.restarted.insert(path.clone());
                     }
                 }
@@ -947,14 +1021,33 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
     }
     match reply {
         Reply::Value(value) => {
-            // A session's tab opens once it has started.
-            if let Op::Start {
-                path,
-                kind: Kind::Session,
-                ..
-            } = &op
-            {
-                fx.push(Effect::Call(Op::Open(path.clone())));
+            // What was made or started is pending at the path its answer
+            // gave until the tree shows it; a project's or session's tab
+            // opens once it is there.
+            // None: the call made nothing.
+            let made = match &op {
+                Op::Start { kind, .. } => Some(
+                    serde_json::from_value::<Process>(value.clone())
+                        .map(|p| (p.path, *kind == Kind::Session)),
+                ),
+                Op::Make { .. } => {
+                    Some(serde_json::from_value::<Project>(value.clone()).map(|p| (p.path, true)))
+                }
+                _ => None,
+            };
+            match made {
+                Some(Ok((path, opens))) => {
+                    if opens {
+                        fx.push(Effect::Call(Op::Open(path.clone())));
+                    }
+                    model.pending = Some(path);
+                    arrive(model);
+                }
+                Some(Err(why)) => {
+                    let said = said(model, &op);
+                    model.error = Some(format!("{said} answered what is not one: {why}"));
+                }
+                None => {}
             }
             // The view comes only from its watch, whose views are in order;
             // an answer may be older than the one watched last.
@@ -966,6 +1059,7 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
                     }
                     Ok(_) => model.showing = Some(tab),
                     Err(why) => {
+                        let tab = model.label_of(&tab);
                         model.error =
                             Some(format!("open {tab} answered what is not a view: {why}"));
                     }
@@ -975,16 +1069,21 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
         Reply::Refused(name) => match (workspaces_refusal(&name), &op) {
             (
                 Some(Refused::Unknown),
-                Op::Attach(path)
-                | Op::Send { path, .. }
-                | Op::Resize { path, .. }
-                | Op::Run { path, .. }
-                | Op::End(path),
+                Op::Attach(path) | Op::Send { path, .. } | Op::Resize { path, .. },
             ) => {
+                // Nothing there, or a start, run or cleanup has claimed it:
+                // the tree says which, by an end or a change, so it stays.
+                let path = path.clone();
+                model.asked.remove(&path);
+                if matches!(op, Op::Attach(_)) {
+                    lose(model, Held::Attach(path), None, fx);
+                }
+            }
+            (Some(Refused::Unknown), Op::Run { path, .. } | Op::End(path)) => {
                 let gone = |p: &Path| !(p == path || matches!(op, Op::End(_)) && p.is_below(path));
-                model.tree.retain(|p, _| gone(p));
+                model.tree.retain(gone);
                 if let Some(incoming) = &mut model.incoming {
-                    incoming.retain(|p, _| gone(p));
+                    incoming.retain(gone);
                 }
             }
             (Some(Refused::NotRunning), Op::Attach(path)) => {
@@ -994,13 +1093,13 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             }
             // Another frontend closed the gone path's tab first.
             (_, Op::Close(_)) if name == mux::Refused::NoTab.name() => {}
-            _ => model.error = Some(format!("{} was refused: {name}", label(&op))),
+            _ => model.error = Some(format!("{} was refused: {name}", said(model, &op))),
         },
         Reply::Failed(why) => match op {
             Op::Attach(path) => lose(model, Held::Attach(path), Some(&why), fx),
             Op::WatchTree => lose(model, Held::Tree, Some(&why), fx),
             Op::WatchView => lose(model, Held::View, Some(&why), fx),
-            _ => model.error = Some(format!("{} failed: {why}", label(&op))),
+            _ => model.error = Some(format!("{} failed: {why}", said(model, &op))),
         },
     }
 }
@@ -1046,19 +1145,23 @@ fn reached(model: &mut Model, part: &str) {
     }
 }
 
-fn label(op: &Op) -> String {
+/// A call as the foot says it, by labels.
+fn said(model: &Model, op: &Op) -> String {
+    let l = |p: &Path| model.label_of(p).to_string();
     match op {
         Op::WatchView => "the view watch".into(),
         Op::WatchTree => "the tree watch".into(),
-        Op::Open(p) => format!("open {p}"),
-        Op::Close(p) => format!("close {p}"),
-        Op::Arrange(p, _) => format!("arrange {p}"),
-        Op::Start { path, .. } => format!("start {path}"),
-        Op::Run { path, .. } => format!("run {path}"),
-        Op::End(p) => format!("end {p}"),
-        Op::Send { path, .. } => format!("send to {path}"),
-        Op::Resize { path, .. } => format!("resize {path}"),
-        Op::Attach(p) => format!("attach {p}"),
+        Op::Open(p) => format!("open {}", l(p)),
+        Op::Close(p) => format!("close {}", l(p)),
+        Op::Arrange(p, _) => format!("arrange {}", l(p)),
+        Op::Make { label, .. } => format!("make {label}"),
+        Op::Start { parent, label, .. } => format!("start {label} in {}", l(parent)),
+        Op::Run { path, .. } => format!("run {}", l(path)),
+        Op::Rename { path, label } => format!("rename {} to {label}", l(path)),
+        Op::End(p) => format!("end {}", l(p)),
+        Op::Send { path, .. } => format!("send to {}", l(path)),
+        Op::Resize { path, .. } => format!("resize {}", l(path)),
+        Op::Attach(p) => format!("attach {}", l(p)),
     }
 }
 
@@ -1132,7 +1235,7 @@ fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
                 }
             }
             Held::Tree => {
-                model.incoming = Some(BTreeMap::new());
+                model.incoming = Some(Tree::default());
                 fx.push(Effect::Call(Op::WatchTree));
             }
             Held::View => fx.push(Effect::Call(Op::WatchView)),
@@ -1170,7 +1273,7 @@ fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
 fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
     follow_tree(model, fx);
     if let (Some(new), Some(tab)) = (model.arrived.clone(), model.shown.clone())
-        && model.draws(&tab).contains(&new)
+        && model.draws(&tab).paths().contains(&new)
         && let Some(placed) = model.placed(&new)
     {
         arrange(model, &tab, Some(placed), fx);
@@ -1250,8 +1353,8 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
         }
     }
 
-    let mut drawn: Vec<Path> = layout.into_iter().map(|(p, _)| p).collect();
-    drawn.sort();
+    let drawn = model.ordered(layout.into_iter().map(|(p, _)| p));
+    let drawn = drawn.paths();
     let arrived = model.arrived.take();
     let Some(tab) = model.shown.clone() else {
         return;
@@ -1264,10 +1367,14 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
     match model.focus.get(&tab) {
         Some(focus) if drawn.contains(focus) => {}
         old => {
+            // The next after where the old focus goes in label order.
             let next = old
-                .and_then(|old| drawn.iter().find(|p| *p > old))
-                .or(drawn.first())
-                .cloned();
+                .and_then(|old| {
+                    let around = model.ordered(drawn.iter().chain([old]).cloned());
+                    let at = around.paths().iter().position(|p| p == old)?;
+                    around.paths()[at + 1..].first().cloned()
+                })
+                .or(drawn.first().cloned());
             match next {
                 Some(next) => model.focus.insert(tab, next),
                 None => model.focus.remove(&tab),

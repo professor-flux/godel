@@ -196,6 +196,11 @@ pub trait Holders: Send + Sync + 'static {
         each: Duration,
     ) -> impl Future<Output = Found> + Send;
 
+    /// Removes `slot`'s lock file and socket, once its holder's scope is
+    /// stopped and no holder can be started for it meanwhile. Files that are
+    /// not there are already removed.
+    fn forget(&self, slot: &Slot) -> impl Future<Output = Result<(), Failed>> + Send;
+
     /// Resolves once no process holds `slot`'s lock, and not before `after`
     /// has passed; it borrows nothing, so waiting on it keeps nothing alive.
     fn follow_other(
@@ -242,6 +247,16 @@ pub trait HolderSide: Send + Sync + 'static {
 
     /// Whether a path is recorded `within` the call.
     fn first_command(&self, within: Duration) -> impl Future<Output = bool> + Send;
+}
+
+/// How many bytes one draw of [`Ids`] gives.
+pub const DRAW: usize = 32;
+
+/// Where the ids of the nodes workspaces makes come from.
+pub trait Ids: Send + Sync + 'static {
+    /// [`DRAW`] bytes, each drawn at random and alike; the core makes an id
+    /// of them.
+    fn draw(&self) -> impl Future<Output = Result<[u8; DRAW], Failed>> + Send;
 }
 
 /// The kept tree's latest entry: its version, that version's shape, and

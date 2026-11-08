@@ -47,11 +47,11 @@ godel/                        binary: wires cores to adapters; every OS process 
 - **Every part is a core crate, and each adapter its own crate named
   `<component>-<port>-<adapter>`,** in `<component>/adapters/<port>-<adapter>/`.
   The port is what the core needs or offers (`datastore`, `live`, `clock`,
-  `terminal`, `screen`, `scope`, `holders`, `tree`, `views`, `topics`, `frontend`,
-  `rpc`);
+  `terminal`, `screen`, `scope`, `holders`, `tree`, `ids`, `views`, `topics`,
+  `frontend`, `rpc`);
   the adapter is what fills it (`sqlite`, `tokio`, `system`, `pty`, `vt100`,
-  `systemd`, `macos`, `tui`, `socket`), or the part it reaches, as `hub` in
-  `workspaces-tree-hub`. Every core is served by its own
+  `systemd`, `macos`, `urandom`, `tui`, `socket`), or the part it reaches, as
+  `hub` in `workspaces-tree-hub`. Every core is served by its own
   `<component>-rpc-socket`, which implements `wire-rpc-socket`'s `Handler` for
   it. Why: a name says which core it serves and which port it fills, a
   second adapter for a port sits beside the first, and one session owns a

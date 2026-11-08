@@ -18,6 +18,7 @@ use wire::Build;
 use wire_rpc_socket::socket_path;
 use workspaces::{Daemon, DaemonConfig, Folder, GRACE, Slot};
 use workspaces_holders_socket::HolderSockets;
+use workspaces_ids_urandom::Urandom;
 #[cfg(target_os = "macos")]
 use workspaces_scope_macos::{MacScopeConfig, MacScopes};
 #[cfg(target_os = "linux")]
@@ -72,7 +73,7 @@ pub async fn run(build: Build) -> anyhow::Result<()> {
     let root = Folder::parse(root).context("the root folder")?;
     let config = DaemonConfig { root, runtime_dir };
     let tree = HubTree::new(hub_socket.clone(), build.clone());
-    let (daemon, background) = Daemon::open(config, scope, holders, tree)
+    let (daemon, background) = Daemon::open(config, scope, holders, tree, Urandom)
         .await
         .map_err(|e| anyhow!("workspaces: {e}"))?;
     let background = tokio::spawn(background);

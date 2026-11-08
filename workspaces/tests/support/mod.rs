@@ -9,7 +9,7 @@
 // does not reach a module's helpers outside `#[test]` functions.
 #![allow(clippy::unwrap_used)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
@@ -22,11 +22,13 @@ use serde_json::Value;
 use wire::{Build, Path};
 use wire_rpc_socket::Client;
 use workspaces::calls::HOLDER_BUILD;
-use workspaces::ports::{Found, HOLDER_ENV, Holders, NoTree, Tree};
+use workspaces::ports::{DRAW, Found, HOLDER_ENV, Holders, NoTree, Tree};
 use workspaces::{
-    Caller, Code, Command, Daemon, DaemonConfig, Event, Failed, Holder, Output, Size, Slot, Status,
+    Caller, Code, Command, Daemon, DaemonConfig, Event, Failed, Folder, Holder, Kind, Label,
+    Output, Process, Size, Slot, Status,
 };
 use workspaces_holders_socket::{HolderSocket, HolderSockets};
+use workspaces_ids_urandom::Urandom;
 use workspaces_screen_vt100::Vt100;
 use workspaces_terminal_pty::UnixPty;
 
@@ -144,7 +146,7 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 /// A daemon in this process: opens the tree, starts one process as the user,
-/// says `ready`, and runs until its scope is stopped.
+/// says `ready` and its path, and runs until its scope is stopped.
 async fn serve(spec: String) {
     let spec: serde_json::Value = serde_json::from_str(&spec).unwrap();
     let text = |key: &str| spec[key].as_str().unwrap().to_owned();
@@ -157,10 +159,9 @@ async fn serve(spec: String) {
     for arg in argv {
         command = command.arg(arg.as_str().unwrap());
     }
-    ws.start(&user(), &p(&text("path")), command, None)
-        .await
-        .unwrap();
-    println!("ready");
+    let label = text("label");
+    let started = ws.start(&user(), &user(), &label, command, None).await;
+    println!("ready {}", started.unwrap().path);
     std::future::pending::<()>().await;
 }
 
@@ -193,7 +194,8 @@ pub async fn open_with<T: Tree>(
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let (daemon, background) = Daemon::open(config, scope, holders, tree).await?;
+    let (ids, root) = (Ids::default(), config.root.clone());
+    let (daemon, background) = Daemon::open(config, scope, holders, tree, ids.clone()).await?;
     let background = tokio::spawn(background);
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let served = Arc::new(daemon.clone());
@@ -203,7 +205,48 @@ pub async fn open_with<T: Tree>(
         daemon,
         socket,
         tasks,
+        ids,
+        root,
     })
+}
+
+/// Ids drawn from `/dev/urandom`, unless a test scripts the next draws.
+#[derive(Clone, Default)]
+pub struct Ids {
+    scripted: Arc<Mutex<VecDeque<[u8; DRAW]>>>,
+    draws: Arc<AtomicUsize>,
+}
+
+impl Ids {
+    /// The next draw gives `id`, eight of `a‥z 0‥9`.
+    pub fn script(&self, id: &str) {
+        const ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let mut bytes = [255; DRAW];
+        for (at, c) in id.chars().enumerate() {
+            bytes[at] = u8::try_from(ALPHABET.find(c).expect("an id's character")).unwrap();
+        }
+        self.scripted.lock().unwrap().push_back(bytes);
+    }
+
+    /// How many draws have been made.
+    pub fn draws(&self) -> usize {
+        self.draws.load(Ordering::Relaxed)
+    }
+}
+
+impl workspaces::ports::Ids for Ids {
+    async fn draw(&self) -> Result<[u8; DRAW], Failed> {
+        self.draws.fetch_add(1, Ordering::Relaxed);
+        let scripted = self.scripted.lock().unwrap().pop_front();
+        match scripted {
+            Some(bytes) => Ok(bytes),
+            None => Urandom.draw().await,
+        }
+    }
+}
+
+pub fn label(text: &str) -> Label {
+    Label::parse(text).unwrap()
 }
 
 fn build() -> Build {
@@ -214,14 +257,18 @@ fn build() -> Build {
 /// it, or over the socket it serves its calls on.
 #[derive(Clone)]
 pub struct Ws<T = NoTree> {
-    daemon: Daemon<Scopes, HolderSockets, T>,
+    daemon: Daemon<Scopes, HolderSockets, T, Ids>,
     socket: std::path::PathBuf,
     /// Its background and its server.
     tasks: Arc<[tokio::task::AbortHandle; 2]>,
+    /// Where its ids come from.
+    pub ids: Ids,
+    /// Its root folder, which the projects it makes here have too.
+    pub root: Folder,
 }
 
 impl<T> std::ops::Deref for Ws<T> {
-    type Target = Daemon<Scopes, HolderSockets, T>;
+    type Target = Daemon<Scopes, HolderSockets, T, Ids>;
 
     fn deref(&self) -> &Self::Target {
         &self.daemon
@@ -229,45 +276,64 @@ impl<T> std::ops::Deref for Ws<T> {
 }
 
 impl<T: Tree> Ws<T> {
-    /// Starts a plain process, as most tests want.
+    /// Starts a plain process below `parent`, labelled `name`, as most
+    /// tests want.
     pub async fn start(
         &self,
         caller: &Caller,
-        path: &Path,
+        parent: &Path,
+        name: &str,
         command: Command,
         size: Option<Size>,
-    ) -> Result<workspaces::Process, workspaces::Error> {
-        self.daemon
-            .start(caller, path, command, workspaces::Kind::Plain, None, size)
-            .await
-    }
-
-    /// Starts a process of any kind, as the user.
-    pub async fn start_as(
-        &self,
-        path: &Path,
-        command: Command,
-        kind: workspaces::Kind,
-        folder: Option<workspaces::Folder>,
-    ) -> Result<workspaces::Process, workspaces::Error> {
-        self.daemon
-            .start(&user(), path, command, kind, folder, None)
-            .await
-    }
-
-    /// Starts `command` as a session at `path`, in the root.
-    pub async fn session(&self, path: &Path, command: Command) -> workspaces::Process {
+    ) -> Result<Process, workspaces::Error> {
         self.daemon
             .start(
-                &user(),
-                path,
+                caller,
+                parent,
+                label(name),
                 command,
-                workspaces::Kind::Session,
+                Kind::Plain,
                 None,
-                None,
+                size,
             )
             .await
+    }
+
+    /// Starts a process of any kind below `parent`, as the user.
+    pub async fn start_as(
+        &self,
+        parent: &Path,
+        name: &str,
+        command: Command,
+        kind: Kind,
+        folder: Option<Folder>,
+    ) -> Result<Process, workspaces::Error> {
+        self.daemon
+            .start(&user(), parent, label(name), command, kind, folder, None)
+            .await
+    }
+
+    /// Makes a project labelled `name`, in the root folder, and gives its
+    /// path.
+    pub async fn project(&self, name: &str) -> Path {
+        let made = self
+            .daemon
+            .make(&user(), label(name), self.root.clone())
+            .await;
+        made.expect("a project is made").path
+    }
+
+    /// Starts `command` as a session below `project`, labelled `name`, in
+    /// the project's folder.
+    pub async fn session(&self, project: &Path, name: &str, command: Command) -> Process {
+        self.start_as(project, name, command, Kind::Session, None)
+            .await
             .expect("a session starts")
+    }
+
+    /// Runs the process at `path` again as `caller`, its kept command.
+    pub async fn rerun(&self, caller: &Caller, path: &Path) -> Result<Process, workspaces::Error> {
+        self.daemon.run(caller, path, None, None).await
     }
 
     /// Stops the daemon as its process stopping would, leaving its holders
@@ -401,8 +467,9 @@ impl Fixture {
     }
 
     /// A daemon in a process and scope of its own that has started `argv`
-    /// at `path`; `env` is added to its environment.
-    pub fn serve(&self, path: &str, argv: &[&str], env: &[(&str, &str)]) -> Served {
+    /// directly under `/`, labelled `name`; `env` is added to its
+    /// environment.
+    pub fn serve(&self, name: &str, argv: &[&str], env: &[(&str, &str)]) -> Served {
         let unit = format!(
             "{}-server-{}",
             self.slice,
@@ -412,7 +479,7 @@ impl Fixture {
             "runtime": self.config.runtime_dir,
             "root": self.config.root,
             "slice": self.slice,
-            "path": path,
+            "label": name,
             "argv": argv,
         });
         let mut child = scope::command(&self.slice, &unit)
@@ -430,16 +497,13 @@ impl Fixture {
             let ready = BufReader::new(stdout)
                 .lines()
                 .map_while(Result::ok)
-                .any(|line| line.ends_with("ready"));
+                .find_map(|line| Some(p(line.split_once("ready ")?.1)));
             let _ = said.send(ready);
             child.wait()
         });
-        assert_eq!(
-            ready.recv_timeout(WAIT),
-            Ok(true),
-            "the daemon never said ready"
-        );
-        Served { unit, pid }
+        let path = ready.recv_timeout(WAIT).ok().flatten();
+        let path = path.expect("the daemon never said ready");
+        Served { unit, pid, path }
     }
 
     /// A holder id no other fixture, in this run or another, uses.
@@ -540,6 +604,19 @@ impl Fixture {
         assert_eq!(ended, Ok(serde_json::Value::Null));
     }
 
+    /// The names of the files holders are found by: lock files, sockets,
+    /// and on macOS scope files.
+    pub fn holder_files_left(&self) -> Vec<String> {
+        let Ok(files) = std::fs::read_dir(self.config.runtime_dir.join("holders")) else {
+            return Vec::new();
+        };
+        let mut left: Vec<String> = files
+            .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        left
+    }
+
     /// How many of this fixture's holder scopes run.
     pub fn scopes(&self) -> usize {
         scope::count(&self.config.runtime_dir, &self.slice)
@@ -575,6 +652,8 @@ impl Drop for Fixture {
 pub struct Served {
     unit: String,
     pid: u32,
+    /// Where the process it started is.
+    pub path: Path,
 }
 
 impl Served {
@@ -773,6 +852,18 @@ impl Watch {
         self.until(|e| *e == Event::Live).await;
     }
 
+    /// Each process a `Changed` sent so far, as the latest one sent shows
+    /// it, in the order of their paths.
+    pub fn processes(&self) -> Vec<Process> {
+        let mut latest = std::collections::BTreeMap::new();
+        for event in &self.events {
+            if let Event::Changed(process) = event {
+                latest.insert(process.path.clone(), process.clone());
+            }
+        }
+        latest.into_values().collect()
+    }
+
     /// The paths of every `Changed` sent so far.
     pub fn changed(&self) -> BTreeSet<Path> {
         self.events
@@ -851,20 +942,24 @@ pub fn changed_to(path: &Path, status: Status) -> impl Fn(&Event) -> bool {
 /// scope stopping ends it.
 pub const HELD: &str = "trap '' HUP; echo \"holder=$PPID. process=$$.\"; exec sleep 1000";
 
-/// Starts `HELD` at `path`, and gives its holder's pid and its own.
-pub async fn start_held<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
-    ws.start(&user(), path, sh(HELD), None).await.unwrap();
-    held_pids(ws, path).await
+/// Starts `HELD` below `parent`, labelled `name`, and gives its path, its
+/// holder's pid and its own.
+pub async fn start_held<T: Tree>(ws: &Ws<T>, parent: &Path, name: &str) -> (Path, u32, u32) {
+    let path = ws.start(&user(), parent, name, sh(HELD), None).await;
+    let path = path.unwrap().path;
+    let (holder, process) = held_pids(ws, &path).await;
+    (path, holder, process)
 }
 
-/// Starts `HELD` as a session at `path`, and gives its holder's pid and
-/// its own.
-pub async fn session_held<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
-    ws.session(path, sh(HELD)).await;
-    held_pids(ws, path).await
+/// Starts `HELD` as a session below `project`, labelled `name`, and gives
+/// its path, its holder's pid and its own.
+pub async fn session_held<T: Tree>(ws: &Ws<T>, project: &Path, name: &str) -> (Path, u32, u32) {
+    let path = ws.session(project, name, sh(HELD)).await.path;
+    let (holder, process) = held_pids(ws, &path).await;
+    (path, holder, process)
 }
 
-async fn held_pids<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
+pub async fn held_pids<T: Tree>(ws: &Ws<T>, path: &Path) -> (u32, u32) {
     let view = View::attach(ws, &user(), path).await;
     view.until(|v| v.contents().matches('.').count() >= 2).await;
     let contents = view.contents();

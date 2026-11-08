@@ -2,7 +2,7 @@
 //! later build only if each shape it was kept in stays known.
 
 use serde_json::Value;
-use workspaces::kept::{older_shape, shape};
+use workspaces::kept::{older_shapes, shape};
 
 fn pinned(name: &str) -> Value {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -15,17 +15,18 @@ fn pinned(name: &str) -> Value {
 #[test]
 fn kept_shape_is_pinned() {
     assert!(
-        shape() == pinned("kept-2.shape.json"),
+        shape() == pinned("kept-3.shape.json"),
         "the kept tree's shape changed, so every tree kept in the old one would never be read: \
-         add the shape in kept-2.shape.json to those `kept::read` knows, reading it as it was \
-         kept, then pin the new shape as kept-3.shape.json",
+         add the shape in kept-3.shape.json to those `kept::read` knows, reading it as it was \
+         kept, then pin the new shape as kept-4.shape.json",
     );
 }
 
 #[test]
-fn the_older_kept_shape_stays_known() {
+fn the_older_kept_shapes_stay_known() {
+    let [oldest, placed] = older_shapes();
     assert!(
-        older_shape() == pinned("kept-1.shape.json"),
-        "`kept::read` no longer knows the shape an older build kept its tree in",
+        oldest == pinned("kept-1.shape.json") && placed == pinned("kept-2.shape.json"),
+        "`kept::read` no longer knows a shape an older build kept its tree in",
     );
 }

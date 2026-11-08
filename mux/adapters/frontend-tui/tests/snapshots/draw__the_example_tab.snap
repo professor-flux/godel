@@ -2,14 +2,14 @@
 source: mux/adapters/frontend-tui/tests/draw.rs
 expression: "shown(&model, 42, 120)"
 ---
-" main   /proj   /                                                                                                       "
+" main   proj   /                                                                                                        "
 "▾ /                    │agent: reading the design                                      │# Design                        "
 "    board              │> _                                                            │                                "
-"  ▾ ◆ proj             │                                                               │One part at a time.             "
+"▾ godel                │                                                               │One part at a time.             "
+"  ▾ ◆ proj             │                                                               │                                "
 "      docs             │                                                               │                                "
 "      shell            │                                                               │                                "
 "      tests            │                                                               │                                "
-"                       │                                                               │                                "
 "                       │                                                               │                                "
 "                       │                                                               │                                "
 "                       │                                                               │                                "
@@ -43,6 +43,6 @@ expression: "shown(&model, 42, 120)"
 "                       │                                                               │                                "
 "                       │                                                               │                                "
 "                       │                                                               │                                "
-" Ctrl+Space  menu  a  session  s  process  p  panel  f  fold  c  close  t  tab  n  pane  m  arrange  r  run  e  end  q  "
+" Ctrl+Space  menu  w  project  a  session  s  process  l  rename  p  panel  f  fold  c  close  t  tab  n  pane  m r e q "
 
 cursor: 27,2

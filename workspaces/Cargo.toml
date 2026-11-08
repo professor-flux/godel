@@ -20,6 +20,7 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread"
 vt100.workspace = true
 wire-rpc-socket.workspace = true
 workspaces-holders-socket.workspace = true
+workspaces-ids-urandom.workspace = true
 workspaces-rpc-socket.workspace = true
 workspaces-screen-vt100.workspace = true
 workspaces-terminal-pty.workspace = true

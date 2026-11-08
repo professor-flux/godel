@@ -64,8 +64,10 @@ const fn spare(key: &'static str, does: &'static str) -> Item {
 
 const WORK_ITEMS: &[Item] = &[
     item("Ctrl+Space", "menu", Press::Menu),
+    spare("w", "project"),
     spare("a", "session"),
     spare("s", "process"),
+    spare("l", "rename"),
     spare("p", "panel"),
     spare("f", "fold"),
     spare("c", "close"),
@@ -78,8 +80,10 @@ const WORK_ITEMS: &[Item] = &[
 ];
 /// The menu, as `step` binds its letters and walks it with arrows.
 pub const MENU_ITEMS: &[Item] = &[
+    action("w", "project"),
     action("a", "session"),
     action("s", "process"),
+    action("l", "rename"),
     action("p", "panel"),
     action("f", "fold"),
     action("c", "close"),
@@ -94,6 +98,7 @@ const PANEL_ITEMS: &[Item] = &[
     item("\u{2191}\u{2193}", "move", Press::Nothing),
     item("Enter", "open", Press::Key(KeyCode::Enter)),
     item("Space", "fold", Press::Key(KeyCode::Char(' '))),
+    item("l", "rename", Press::Key(KeyCode::Char('l'))),
     item("e", "end", Press::Key(KeyCode::Char('e'))),
     item("Esc", "leave", Press::Key(KeyCode::Esc)),
 ];
@@ -235,9 +240,9 @@ pub fn view_label(model: &Model) -> String {
     format!(" {} ", model.name())
 }
 
-/// A tab as the tab line shows it, a blank each side.
-pub fn tab_label(tab: &Path) -> String {
-    format!(" {tab} ")
+/// A tab as the tab line shows it: its label, a blank each side.
+pub fn tab_label(model: &Model, tab: &Path) -> String {
+    format!(" {} ", model.label_of(tab))
 }
 
 /// Each tab with its first column and its columns, on the tab line after the
@@ -248,7 +253,7 @@ pub fn tabs(model: &Model) -> Vec<(Path, u16, u16)> {
         .tabs()
         .into_iter()
         .map(|tab| {
-            let cols = width(&tab_label(tab));
+            let cols = width(&tab_label(model, tab));
             let at = x;
             x = x.saturating_add(cols).saturating_add(1);
             (tab.clone(), at, cols)
@@ -267,17 +272,39 @@ pub fn marked_row(model: &Model) -> Option<Path> {
     }
 }
 
-/// The panel's rows that fit, each with how deep it is, from the first shown:
-/// the rows scroll just enough to keep the marked one in view.
-pub fn panel_rows(model: &Model) -> Vec<(Path, usize)> {
-    let rows = model.deep_rows();
+/// A line of the panel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PanelLine {
+    /// A row, and how many rows it lies under.
+    Row(Path, usize),
+    /// The heading over what an older build kept directly under `/`, which
+    /// is no row: it is not selected, and a click on it does nothing.
+    Older,
+}
+
+/// The heading over what an older build kept.
+pub const OLDER: &str = "older";
+
+/// The panel's lines that fit, from the first shown: the rows, with the
+/// heading before the first an older build kept; they scroll just enough to
+/// keep the marked row in view.
+pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
+    let mut lines = Vec::new();
+    let mut headed = false;
+    for (path, depth) in model.deep_rows() {
+        if !headed && depth == 0 && model.is_older(&path) {
+            headed = true;
+            lines.push(PanelLine::Older);
+        }
+        lines.push(PanelLine::Row(path, depth));
+    }
     let height = usize::from(model.area().rows.get());
     let marked = marked_row(model);
-    let at = rows
+    let at = lines
         .iter()
-        .position(|(path, _)| Some(path) == marked.as_ref());
+        .position(|line| matches!(line, PanelLine::Row(path, _) if Some(path) == marked.as_ref()));
     let top = at.unwrap_or(0).saturating_sub(height - 1);
-    rows.into_iter().skip(top).take(height).collect()
+    lines.into_iter().skip(top).take(height).collect()
 }
 
 /// The columns of the fold mark of a panel row `depth` deep: two a level in,
@@ -385,7 +412,7 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     if col + 1 < panel {
         let shown = panel_rows(model);
         let entry = shown.get(usize::from(row.saturating_sub(area.row)));
-        let Some((path, depth)) = entry else {
+        let Some(PanelLine::Row(path, depth)) = entry else {
             return Spot::Nothing;
         };
         let folds = !model.children(path).is_empty();

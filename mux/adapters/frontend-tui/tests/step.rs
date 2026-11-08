@@ -11,7 +11,8 @@ use mux_frontend_tui::{
 use proptest::prelude::*;
 use wire::Path;
 use workspaces::{
-    Code, Command, Event, Folder, Kind, MAX_COLS, MAX_ROWS, Output, Process, Size, Status,
+    Code, Command, Event, Folder, Kind, Label, MAX_COLS, MAX_ROWS, Output, Process, Project, Size,
+    Status,
 };
 
 const TERM: TermSize = TermSize { rows: 24, cols: 80 };
@@ -47,6 +48,7 @@ fn sh() -> Command {
 fn changed(path: &str, status: Status) -> Input {
     Input::Watched(Event::Changed(Process {
         path: p(path),
+        label: label_of(&p(path)),
         command: sh(),
         status,
         kind: Kind::Plain,
@@ -57,6 +59,7 @@ fn changed(path: &str, status: Status) -> Input {
 fn session(path: &str) -> Input {
     Input::Watched(Event::Changed(Process {
         path: p(path),
+        label: label_of(&p(path)),
         command: Command::new("claude"),
         status: RUNNING,
         kind: Kind::Session,
@@ -64,15 +67,51 @@ fn session(path: &str) -> Input {
     }))
 }
 
-fn start_answered(path: &str, kind: Kind, reply: Reply) -> Input {
-    let op = Op::Start {
+/// The project at `path`, labelled `label`, in folder `/repo`.
+fn project(path: &str, label: &str) -> Input {
+    Input::Watched(Event::Project(Project {
         path: p(path),
+        label: Label::parse(label).expect("a label"),
+        folder: Folder::parse("/repo").expect("a folder"),
+    }))
+}
+
+/// A frontend showing the tab of project `/g`, labelled `godel`, with
+/// `procs` in the tree.
+fn in_project(procs: &[(&str, Status)]) -> Model {
+    let mut inputs = vec![viewed(&["/g", "/"]), project("/g", "godel")];
+    inputs.extend(tree(procs));
+    feed(begun(), inputs).0
+}
+
+/// The start of what `path`'s parent and last segment say, of `kind`.
+fn start_of(path: &str, kind: Kind) -> Op {
+    let path = p(path);
+    Op::Start {
+        parent: path.parent(),
+        label: label_of(&path),
         command: Command::new("claude"),
         kind,
         folder: None,
         size: None,
-    };
-    Input::Answer(op, reply)
+    }
+}
+
+/// What workspaces answers a start that drew `path`.
+fn drew(path: &str, kind: Kind) -> Reply {
+    let path = p(path);
+    Reply::Value(serde_json::json!({
+        "path": path.to_string(),
+        "label": label_of(&path),
+        "command": {"argv": ["claude"], "env": []},
+        "status": "Running",
+        "kind": kind,
+        "folder": "/repo",
+    }))
+}
+
+fn start_answered(path: &str, kind: Kind, reply: Reply) -> Input {
+    Input::Answer(start_of(path, kind), reply)
 }
 
 fn closes(effects: &[Effect]) -> usize {
@@ -255,6 +294,25 @@ fn focus_moves_when_its_process_leaves() {
 }
 
 #[test]
+fn panes_and_focus_go_in_label_order() {
+    // Paths sort capitals first; labels compare lowercased, so `/a` comes
+    // before `/B` before `/c` in the layout, for `NextPane`, and when focus
+    // leaves.
+    let wide = TermSize {
+        rows: 24,
+        cols: 120,
+    };
+    let procs = [("/c", RUNNING), ("/B", RUNNING), ("/a", RUNNING)];
+    let (model, _) = showing_on(wide, &procs);
+    assert_eq!(drawn(&model), vec![p("/a"), p("/B"), p("/c")]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let (model, _) = feed(model, [prefix(), key('n')]);
+    assert_eq!(model.focus(), Some(&p("/B")));
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/B")))]);
+    assert_eq!(model.focus(), Some(&p("/c")));
+}
+
+#[test]
 fn focus_follows_the_layout() {
     let (model, _) = showing(&[("/a", RUNNING), ("/b", RUNNING), ("/c", RUNNING)]);
     let inputs = [prefix(), key('f'), prefix(), key('n'), prefix(), key('n')];
@@ -389,6 +447,7 @@ fn other_input() -> impl Strategy<Value = Input> {
             .prop_map(|tabs| viewed(&tabs)),
         (other.clone(), status).prop_map(|(path, status)| Input::Watched(Event::Changed(
             Process {
+                label: label_of(&path),
                 path,
                 command: sh(),
                 status,
@@ -538,7 +597,8 @@ fn start_gets_its_area() {
         .collect();
     assert_eq!(started.len(), 1);
     let Op::Start {
-        path,
+        parent,
+        label,
         command,
         size,
         ..
@@ -546,9 +606,17 @@ fn start_gets_its_area() {
     else {
         unreachable!()
     };
-    assert_eq!(path, &p("/shell"));
+    assert_eq!(parent, &Path::root());
+    assert_eq!(label.as_str(), "shell");
     assert_eq!(command, &Command::new("bash").arg("-l"));
     assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(
+        model.pending(),
+        None,
+        "nothing is pending before the answer"
+    );
+    let answer = Input::Answer(started[0].clone(), drew("/shell", Kind::Plain));
+    let (model, _) = feed(model, [answer]);
     assert_eq!(model.pending(), Some(&p("/shell")));
 
     let (model, _) = feed(model, [changed("/shell", RUNNING)]);
@@ -782,7 +850,7 @@ fn an_open_answer_that_is_not_a_view_is_shown() {
     assert_eq!(model.shown(), Some(&p("/")));
     let error = model.error().expect("a message at the foot");
     assert!(
-        error.starts_with("open /a answered what is not a view"),
+        error.starts_with("open a answered what is not a view"),
         "{error}"
     );
 }
@@ -824,8 +892,8 @@ fn refused(why: workspaces::Refused) -> Reply {
 }
 
 /// The refusals the frontend acts on are told apart by workspaces' names for
-/// them: `NotRunning` of an attach draws the pane saved, `Unknown` takes the
-/// process as ended.
+/// them: `NotRunning` of an attach draws the pane saved, and `Unknown` of an
+/// end takes the process as ended.
 #[test]
 fn workspaces_refusals_go_by_its_names() {
     let (model, _) = showing(&[("/a", RUNNING), ("/b", RUNNING)]);
@@ -836,7 +904,7 @@ fn workspaces_refusals_go_by_its_names() {
                 Op::Attach(p("/a")),
                 refused(workspaces::Refused::NotRunning),
             ),
-            Input::Answer(Op::Attach(p("/b")), refused(workspaces::Refused::Unknown)),
+            Input::Answer(Op::End(p("/b")), refused(workspaces::Refused::Unknown)),
         ],
     );
     let pane = model.pane(&p("/a")).expect("a pane");
@@ -846,6 +914,66 @@ fn workspaces_refusals_go_by_its_names() {
         "an unknown process stays"
     );
     assert_eq!(model.error(), None);
+}
+
+/// `Unknown` of an attach, send or resize may be a path a start, run or
+/// cleanup has claimed: the process stays, its tab with it, and its attach is
+/// made again while it runs.
+#[test]
+fn a_claimed_process_stays() {
+    let inputs = [
+        viewed(&["/api", "/"]),
+        session("/api"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    let unknown = refused(workspaces::Refused::Unknown);
+    let send = Op::Send {
+        path: p("/api"),
+        bytes: b"x".to_vec(),
+    };
+    let (model, effects) = feed(
+        model,
+        [
+            Input::Answer(send, unknown.clone()),
+            Input::Answer(Op::Attach(p("/api")), unknown),
+        ],
+    );
+    assert!(model.tree().contains_key(&p("/api")));
+    assert_eq!(model.shown(), Some(&p("/api")));
+    assert_eq!(closes(&effects), 0);
+    let pane = model.pane(&p("/api")).expect("a pane");
+    assert_eq!(pane.state, PaneState::Stale, "its attach is made again");
+    assert!(effects.contains(&Effect::Wake(0)));
+}
+
+/// Once a node is gone, its name is still its label: the next pane in label
+/// order takes focus, and a failure names it by its label.
+#[test]
+fn a_gone_node_keeps_its_label() {
+    let wide = TermSize {
+        rows: 24,
+        cols: 120,
+    };
+    let mut inputs = vec![viewed(&["/"])];
+    inputs.extend([
+        relabelled("/k9", "a"),
+        relabelled("/k1", "b"),
+        relabelled("/k5", "c"),
+    ]);
+    inputs.push(Input::Watched(Event::Live));
+    let model = start("main", false, wide, opened())
+        .expect("a view starts")
+        .0;
+    let (model, _) = feed(model, inputs);
+    let (model, _) = feed(model, [prefix(), key('n')]);
+    assert_eq!(model.focus(), Some(&p("/k1")));
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/k1")))]);
+    assert_eq!(model.focus(), Some(&p("/k5")), "c, after b");
+    let failed = Input::Answer(Op::Close(p("/k1")), Reply::Failed("no mux".into()));
+    let (model, _) = feed(model, [failed]);
+    let error = model.error().expect("a failure at the foot");
+    assert!(error.starts_with("close b failed"), "{error}");
 }
 
 fn resizes(effects: &[Effect]) -> Vec<Op> {
@@ -973,10 +1101,9 @@ fn a_refused_start_is_not_pending() {
         .into_iter()
         .find(|op| matches!(op, Op::Start { .. }))
         .expect("a start");
-    assert_eq!(model.pending(), Some(&p("/b")));
     let (model, _) = feed(
         model,
-        [Input::Answer(start, Reply::Refused("Exists".into()))],
+        [Input::Answer(start, Reply::Refused("Taken".into()))],
     );
     assert_eq!(model.pending(), None);
     let (model, _) = feed(model, [changed("/b", RUNNING)]);
@@ -1093,51 +1220,96 @@ fn a_tab_draws_its_own() {
 }
 
 #[test]
-fn a_session_starts_with_the_opened_folder_and_opens_its_tab() {
-    let (model, _) = showing(&[("/a", RUNNING)]);
+fn a_session_starts_in_its_project_with_its_folder_and_opens_its_tab() {
+    let model = in_project(&[("/g/a", RUNNING)]);
     let mut inputs = vec![prefix(), key('a')];
     inputs.extend("api".chars().map(key));
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     assert_eq!(calls(&effects), vec![]);
-    let name = wire::Segment::new("api").expect("a name");
+    let label = Label::parse("api").expect("a label");
     assert_eq!(
         model.mode(),
-        &Mode::Line(Field::SessionFolder(name), "/work".into())
+        &Mode::Line(Field::SessionFolder(p("/g"), label), "/repo".into())
     );
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
-    assert_eq!(model.pending(), Some(&p("/api")));
-    assert!(calls(&effects).iter().any(|op| matches!(
-        op,
-        Op::Start { path, kind: Kind::Session, folder: Some(f), .. }
-            if *path == p("/api") && *f == opened()
-    )));
-    let value = Reply::Value(serde_json::Value::Null);
-    let (model, effects) = feed(model, [start_answered("/api", Kind::Session, value)]);
-    assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
-    let opened_view = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/api"}] });
-    let answer = Input::Answer(Op::Open(p("/api")), Reply::Value(opened_view));
-    let (model, _) = feed(model, [answer, viewed(&["/", "/api"]), session("/api")]);
-    assert_eq!(model.shown(), Some(&p("/api")));
+    let start = calls(&effects)
+        .into_iter()
+        .find(|op| matches!(op, Op::Start { .. }))
+        .expect("a start");
+    let Op::Start {
+        parent,
+        label,
+        kind: Kind::Session,
+        folder: Some(folder),
+        ..
+    } = &start
+    else {
+        unreachable!("{start:?}")
+    };
+    assert_eq!((parent, label.as_str()), (&p("/g"), "api"));
+    assert_eq!(folder.as_path().display().to_string(), "/repo");
+    let (model, effects) = feed(model, [Input::Answer(start, drew("/g/k3", Kind::Session))]);
+    assert_eq!(model.pending(), Some(&p("/g/k3")));
+    assert_eq!(calls(&effects), vec![Op::Open(p("/g/k3"))]);
+    let opened_view = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/g/k3"}] });
+    let answer = Input::Answer(Op::Open(p("/g/k3")), Reply::Value(opened_view));
+    let (model, _) = feed(model, [answer, viewed(&["/", "/g/k3"]), session("/g/k3")]);
+    assert_eq!(model.shown(), Some(&p("/g/k3")));
+    assert_eq!(model.pending(), None);
+}
+
+/// A session goes in a project, so away from one it asks for one.
+#[test]
+fn a_session_away_from_a_project_starts_nothing() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let (model, effects) = feed(model, [prefix(), key('a')]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.mode(), &Mode::Work);
+    assert!(model.error().is_some_and(|e| e.contains("project")));
+}
+
+#[test]
+fn a_project_is_made_with_a_folder_and_opens_its_tab() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let mut inputs = vec![prefix(), key('w')];
+    inputs.extend("godel".chars().map(key));
+    inputs.push(code(KeyCode::Enter));
+    let (model, effects) = feed(model, inputs);
+    assert_eq!(calls(&effects), vec![]);
+    let label = Label::parse("godel").expect("a label");
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::ProjectFolder(label.clone()), "/work".into())
+    );
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    let make = Op::Make {
+        label,
+        folder: opened(),
+    };
+    assert_eq!(calls(&effects), vec![make.clone()]);
+    let made = serde_json::json!({"path": "/q7", "label": "godel", "folder": "/work"});
+    let (model, effects) = feed(model, [Input::Answer(make, Reply::Value(made))]);
+    assert_eq!(calls(&effects), vec![Op::Open(p("/q7"))]);
+    assert_eq!(model.pending(), Some(&p("/q7")));
+    let (model, _) = feed(model, [project("/q7", "godel")]);
+    assert_eq!(model.pending(), None);
+    assert_eq!(model.label_of(&p("/q7")), "godel");
 }
 
 #[test]
 fn a_bad_session_name_starts_nothing() {
-    let (model, _) = showing(&[("/a", RUNNING)]);
-    let inputs = [prefix(), key('a'), key('/'), code(KeyCode::Enter)];
+    let model = in_project(&[("/g/a", RUNNING)]);
+    let inputs = [prefix(), key('a'), key(' '), code(KeyCode::Enter)];
     let (model, effects) = feed(model, inputs);
     assert_eq!(calls(&effects), vec![]);
     assert_eq!(model.mode(), &Mode::Work);
-    assert!(
-        model
-            .error()
-            .is_some_and(|e| e.contains("not a session name"))
-    );
+    assert!(model.error().is_some_and(|e| e.contains("not a name")));
 }
 
 #[test]
 fn a_refused_session_leaves_no_tab_and_no_pending() {
-    let (model, _) = showing(&[("/a", RUNNING)]);
+    let model = in_project(&[("/g/a", RUNNING)]);
     let inputs = [
         prefix(),
         key('a'),
@@ -1146,12 +1318,11 @@ fn a_refused_session_leaves_no_tab_and_no_pending() {
         code(KeyCode::Enter),
     ];
     let (model, _) = feed(model, inputs);
-    assert_eq!(model.pending(), Some(&p("/s")));
-    let refused = Reply::Refused("Exists".into());
-    let (model, effects) = feed(model, [start_answered("/s", Kind::Session, refused)]);
+    let refused = Reply::Refused("Taken".into());
+    let (model, effects) = feed(model, [start_answered("/g/s", Kind::Session, refused)]);
     assert_eq!(model.pending(), None);
     assert_eq!(calls(&effects), vec![]);
-    assert!(model.error().is_some_and(|e| e.contains("Exists")));
+    assert!(model.error().is_some_and(|e| e.contains("Taken")));
 }
 
 #[test]
@@ -1247,9 +1418,18 @@ fn a_refused_start_at_a_held_path_moves_no_focus() {
     let mut inputs = vec![prefix(), key('s')];
     inputs.extend("b sh".chars().map(key));
     inputs.push(code(KeyCode::Enter));
-    let (model, _) = feed(model, inputs);
+    let (model, effects) = feed(model, inputs);
     assert_eq!(model.focus(), Some(&p("/a")));
-    assert_eq!(model.pending(), Some(&p("/b")));
+    let start = calls(&effects)
+        .into_iter()
+        .find(|op| matches!(op, Op::Start { .. }))
+        .expect("a start");
+    let (model, _) = feed(
+        model,
+        [Input::Answer(start, Reply::Refused("Taken".into()))],
+    );
+    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(model.pending(), None);
 }
 
 #[test]
@@ -1266,7 +1446,7 @@ fn tabs_stay_until_the_tree_is_live() {
 
 #[test]
 fn a_pending_session_keeps_its_tab() {
-    let (model, _) = showing(&[("/a", RUNNING)]);
+    let model = in_project(&[("/g/a", RUNNING)]);
     let inputs = [
         prefix(),
         key('a'),
@@ -1275,11 +1455,12 @@ fn a_pending_session_keeps_its_tab() {
         code(KeyCode::Enter),
     ];
     let (model, _) = feed(model, inputs);
-    let (model, _) = feed(model, [viewed(&["/", "/s"])]);
-    assert_eq!(model.tabs().len(), 2);
-    let (model, _) = feed(model, [session("/s")]);
+    let answer = start_answered("/g/s", Kind::Session, drew("/g/s", Kind::Session));
+    let (model, _) = feed(model, [answer, viewed(&["/", "/g", "/g/s"])]);
+    assert_eq!(model.tabs().len(), 3);
+    let (model, _) = feed(model, [session("/g/s")]);
     assert_eq!(model.pending(), None);
-    assert_eq!(model.tabs().len(), 2);
+    assert_eq!(model.tabs().len(), 3);
 }
 
 #[test]
@@ -1354,7 +1535,7 @@ fn showing_view(view: Input, procs: &[(&str, Status)]) -> Model {
 /// The tab `/` of these processes, as the default draws it.
 fn adopted(procs: &[&str]) -> Arrangement {
     let procs: Vec<Path> = procs.iter().map(|path| p(path)).collect();
-    adopt(&Path::root(), &procs)
+    adopt(&Path::root(), &named(&procs))
 }
 
 fn hiding(procs: &[&str], pane: &str) -> Arrangement {
@@ -1605,7 +1786,7 @@ fn a_hidden_pane_comes_back_from_the_panel() {
 /// `/` shown, with `/api` a tab that hides `hidden`.
 fn api_hiding(hidden: &str) -> (Arrangement, Model) {
     let live = [p("/api"), p("/api/tests")];
-    let arrangement = hide(&adopt(&p("/api"), &live), &p(hidden));
+    let arrangement = hide(&adopt(&p("/api"), &named(&live)), &p(hidden));
     let inputs = vec![
         arranged("/api", Some(arrangement.clone())),
         session("/api"),
@@ -1738,6 +1919,8 @@ fn a_process_started_in_an_arranged_tab_goes_beside_the_focus() {
         Op::Start { size, .. } => size,
         _ => None,
     });
+    let answer = start_answered("/c", Kind::Plain, drew("/c", Kind::Plain));
+    let (model, _) = feed(model, [answer]);
     let (model, effects) = feed(model, [changed("/c", RUNNING)]);
     let placed = beside(&tiled, Some(&p("/a")), &p("/c"));
     assert_eq!(arranges(&effects), vec![(Path::root(), Some(placed))]);
@@ -1763,7 +1946,7 @@ fn another_screens_process_is_stored_at_the_next_arrange() {
     assert_eq!(drawn(&model), vec![p("/a"), p("/b"), p("/c")]);
     let (_, effects) = feed(model, [prefix(), key('m'), code(KeyCode::Right)]);
     let all = [p("/a"), p("/b"), p("/c")];
-    let moved = right(&settle(&tiled, &Path::root(), &all), "/a");
+    let moved = right(&settle(&tiled, &Path::root(), &named(&all)), "/a");
     assert_eq!(arranges(&effects), vec![(Path::root(), Some(moved))]);
 }
 
@@ -1774,7 +1957,7 @@ fn a_process_that_arrives_after_a_tab_switch_is_not_stored_in_the_new_tab() {
     let (root, side) = (Path::root(), p("/s"));
     let view = apply(&View::empty(), &root, &Change::Open(root.clone())).expect("opens");
     let view = apply(&view, &root, &Change::Open(side.clone())).expect("opens");
-    let arrangement = adopt(&side, &[p("/s/x"), p("/s/y")]);
+    let arrangement = adopt(&side, &named(&[p("/s/x"), p("/s/y")]));
     let change = Change::Arrange(side.clone(), Some(arrangement));
     let view = apply(&view, &root, &change).expect("arranges");
     let mut inputs = vec![Input::Viewed(view)];
@@ -1984,4 +2167,247 @@ fn a_pane_hidden_elsewhere_moves_focus() {
     let (model, effects) = feed(model, [arranged("/", Some(hidden))]);
     assert_eq!(model.focus(), Some(&p("/b")));
     assert!(effects.contains(&Effect::Detach(p("/a"))));
+}
+
+/// `paths` labelled by their last segment, as the tree names them.
+fn named(paths: &[Path]) -> mux::Ordered {
+    mux::Ordered::by_label(paths.iter().map(|path| {
+        let name = path.segments().last().map_or("/", |s| s.as_str());
+        (path.clone(), name.to_string())
+    }))
+}
+
+/// The label a test gives the node at `path`: its last segment, cut to a
+/// label's length.
+fn label_of(path: &Path) -> Label {
+    let last = path.segments().last().map_or("/", |s| s.as_str());
+    Label::parse(last.chars().take(64).collect::<String>()).expect("a label")
+}
+
+/// The process at `path`, running `sh -i`, now labelled `label`.
+fn relabelled(path: &str, label: &str) -> Input {
+    Input::Watched(Event::Changed(Process {
+        path: p(path),
+        label: Label::parse(label).expect("a label"),
+        command: sh(),
+        status: RUNNING,
+        kind: Kind::Plain,
+        folder: opened(),
+    }))
+}
+
+/// Whether `effects` ask the mux anything, or attach or detach a pane.
+fn touches_the_view(effects: &[Effect]) -> bool {
+    effects.iter().any(|e| match e {
+        Effect::Call(op) => matches!(
+            op,
+            Op::Open(_) | Op::Close(_) | Op::Arrange(..) | Op::Attach(_) | Op::WatchView
+        ),
+        Effect::Detach(_) => true,
+        _ => false,
+    })
+}
+
+/// A rename changes only what is shown: no mux call, no attach or detach,
+/// and the view, tabs, arrangement and focus as they were, in a default tab,
+/// where the pane may move, and in an arranged one, where it stays.
+#[test]
+fn a_rename_keeps_the_view() {
+    let attached = |model: Model| {
+        let size = sized(22, 39);
+        feed(
+            model,
+            [screen("/a", size, b"$ "), screen("/b", size, b"$ ")],
+        )
+        .0
+    };
+    // A default tab: `a` renamed `zz` goes after `b`.
+    let (model, _) = showing(&TWO);
+    let model = attached(model);
+    let (view, tabs) = (model.view().clone(), model.tabs().len());
+    let (model, effects) = feed(model, [relabelled("/a", "zz")]);
+    assert!(!touches_the_view(&effects), "{effects:?}");
+    assert_eq!((model.view(), model.tabs().len()), (&view, tabs));
+    assert_eq!(model.arrangement(&Path::root()), None);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(model.label_of(&p("/a")), "zz");
+    assert_eq!(drawn(&model), vec![p("/b"), p("/a")], "a pane may move");
+    for path in ["/a", "/b"] {
+        let pane = model.pane(&p(path)).expect("still attached");
+        assert!(pane.parser.screen().contents().contains('$'), "{path}");
+    }
+    // An arranged tab stays as arranged.
+    let tiled = adopted(&["/a", "/b"]);
+    let model = attached(showing_view(arranged("/", Some(tiled.clone())), &TWO));
+    let (model, effects) = feed(model, [relabelled("/a", "zz")]);
+    assert!(!touches_the_view(&effects), "{effects:?}");
+    assert_eq!(model.arrangement(&Path::root()), Some(&tiled));
+    assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
+    // A project's rename keeps its tab.
+    let model = in_project(&[("/g/a", RUNNING)]);
+    let (model, effects) = feed(model, [project("/g", "renamed")]);
+    assert!(!touches_the_view(&effects), "{effects:?}");
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(model.label_of(&p("/g")), "renamed");
+}
+
+/// `l` asks for a new label of the process in focus, or of the panel's row,
+/// starting from the label it has; the same label asks nothing.
+#[test]
+fn a_rename_starts_from_its_label() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(model, [prefix(), key('l')]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Rename(p("/a")), "a".into())
+    );
+    let (model, effects) = feed(model, [key('x'), code(KeyCode::Enter)]);
+    let label = Label::parse("ax").expect("a label");
+    assert_eq!(
+        calls(&effects),
+        vec![Op::Rename {
+            path: p("/a"),
+            label
+        }]
+    );
+    let (model, effects) = feed(model, [prefix(), key('l'), code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![], "the same label asks nothing");
+    assert_eq!(model.mode(), &Mode::Work);
+    // A project, from its row in the panel, where the panel starts on the
+    // project's tab shown.
+    let model = in_project(&[("/a", RUNNING)]);
+    let (model, _) = feed(model, [prefix(), key('p'), key('l')]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Rename(p("/g")), "godel".into())
+    );
+}
+
+/// A project's tab draws its board, the plain processes directly in it; a
+/// session in it has its own tab.
+#[test]
+fn a_project_tab_draws_its_board() {
+    let mut inputs = vec![viewed(&["/g", "/g/s"]), project("/g", "godel")];
+    inputs.extend([session("/g/s"), changed("/g/s/x", RUNNING)]);
+    inputs.extend(tree(&[
+        ("/g/b2", RUNNING),
+        ("/g/b1", RUNNING),
+        ("/top", RUNNING),
+    ]));
+    let wide = TermSize {
+        rows: 24,
+        cols: 120,
+    };
+    let model = start("main", false, wide, opened())
+        .expect("a view starts")
+        .0;
+    let (model, _) = feed(model, inputs);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(drawn(&model), vec![p("/g/b1"), p("/g/b2")]);
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&p("/g/s")));
+    assert_eq!(drawn(&model), vec![p("/g/s"), p("/g/s/x")]);
+}
+
+/// The panel lists `/` and its plain processes, then each project by label
+/// with what is in it by label, then, apart, what an older build kept.
+#[test]
+fn the_panel_lists_projects_with_their_sessions_by_label() {
+    // Ids that sort against the labels, so the order seen is the labels'.
+    let inputs = [
+        viewed(&["/"]),
+        project("/p2", "alpha"),
+        project("/p1", "Beta"),
+        named_session("/p1/s2", "api"),
+        changed("/p1/s2/x", RUNNING),
+        named_session("/p1/s1", "web"),
+        named_session("/p1/s3", "Docs"),
+        relabelled("/p1/b", "board"),
+        named_session("/old", "older one"),
+        relabelled("/t2", "a top"),
+        relabelled("/t1", "b top"),
+        relabelled("/z9/x", "orphan"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    let rows: Vec<String> = model.rows().iter().map(ToString::to_string).collect();
+    let expected = [
+        "/", "/t2", "/t1", "/p2", "/p1", "/p1/s2", "/p1/s2/x", "/p1/b", "/p1/s3", "/p1/s1", "/old",
+        "/z9/x",
+    ];
+    assert_eq!(rows, expected);
+    assert!(model.is_older(&p("/old")));
+    assert!(
+        model.is_older(&p("/z9/x")),
+        "with no parent in the tree, apart too"
+    );
+    assert!(!model.is_older(&p("/t1")) && !model.is_older(&p("/p1")));
+}
+
+/// A session at `path`, labelled `label`.
+fn named_session(path: &str, label: &str) -> Input {
+    Input::Watched(Event::Changed(Process {
+        path: p(path),
+        label: Label::parse(label).expect("a label"),
+        command: Command::new("claude"),
+        status: RUNNING,
+        kind: Kind::Session,
+        folder: opened(),
+    }))
+}
+
+/// The panel's selection stays on its row when a rename moves the row.
+#[test]
+fn the_panel_selection_stays_on_its_row() {
+    let (model, _) = showing(&TWO);
+    let (model, _) = feed(
+        model,
+        [prefix(), key('p'), code(KeyCode::Down), code(KeyCode::Down)],
+    );
+    assert_eq!(model.rows()[model.panel().selected], p("/b"));
+    let (model, _) = feed(model, [relabelled("/b", "0 first")]);
+    assert_eq!(model.rows(), vec![Path::root(), p("/b"), p("/a")]);
+    assert_eq!(model.rows()[model.panel().selected], p("/b"));
+}
+
+/// Enter on a project's row opens its tab, and `e` on it ends it and all in
+/// it once confirmed.
+#[test]
+fn the_panel_opens_and_ends_a_project() {
+    let inputs = [
+        viewed(&["/"]),
+        project("/g", "godel"),
+        changed("/g/b", RUNNING),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(begun(), inputs);
+    assert_eq!(model.rows(), vec![Path::root(), p("/g"), p("/g/b")]);
+    let (model, effects) = feed(
+        model,
+        [
+            prefix(),
+            key('p'),
+            code(KeyCode::Down),
+            code(KeyCode::Enter),
+        ],
+    );
+    assert_eq!(calls(&effects), vec![Op::Open(p("/g"))]);
+    let (model, _) = feed(model, [prefix(), key('p'), code(KeyCode::Down), key('e')]);
+    assert_eq!(model.mode(), &Mode::Confirm(vec![p("/g"), p("/g/b")]));
+    let (_, effects) = feed(model, [key('y')]);
+    assert_eq!(calls(&effects), vec![Op::End(p("/g"))]);
+}
+
+/// A label is checked at the prompt as workspaces checks it, so one with an
+/// unseen character, such as a zero-width space, makes nothing and says why.
+#[test]
+fn a_label_with_an_unseen_character_is_refused_at_the_prompt() {
+    let (model, _) = showing(&[("/a", RUNNING)]);
+    let mut inputs = vec![prefix(), key('w'), key('a')];
+    inputs.extend([Input::Paste("\u{200b}".into()), code(KeyCode::Enter)]);
+    let (model, effects) = feed(model, inputs);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.mode(), &Mode::Work);
+    let error = model.error().expect("a message at the foot");
+    assert!(error.contains("unseen"), "{error}");
 }

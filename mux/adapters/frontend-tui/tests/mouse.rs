@@ -14,7 +14,7 @@ use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier};
 use vt100::{MouseProtocolEncoding, MouseProtocolMode};
 use wire::Path;
-use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
+use workspaces::{Code, Command, Event, Folder, Kind, Label, Output, Process, Size, Status};
 
 const ROWS: u16 = 24;
 const COLS: u16 = 100;
@@ -33,6 +33,7 @@ fn folder() -> Folder {
 fn process(path: &str, kind: Kind) -> Input {
     Input::Watched(Event::Changed(Process {
         path: p(path),
+        label: label_of(&p(path)),
         command: Command::new("sh"),
         status: Status::Running,
         kind,
@@ -195,7 +196,13 @@ fn every_foot_item_is_pressed_where_it_is_drawn() {
                 if at >= cols || answer == Spot::Nothing {
                     continue;
                 }
-                let first = tab.to_string().chars().next().expect("a name").to_string();
+                let label = model.label_of(&tab).to_string();
+                let first = label.chars().next().expect("a name").to_string();
+                // A wide first character the edge cuts is drawn blank.
+                let wide = ratatui::text::Line::from(first.as_str()).width();
+                if usize::from(at) + wide > usize::from(cols) {
+                    continue;
+                }
                 assert_eq!(symbol(&drawn, at, 0), first, "{cols}: {tab}");
                 assert_eq!(answer, Spot::Tab(tab), "{cols}");
             }
@@ -240,20 +247,19 @@ fn a_long_tab_line_does_not_overflow() {
         .map(|n| format!("/{}{n}", "x".repeat(25_000)))
         .collect();
     let tabs_named: Vec<&str> = names.iter().map(String::as_str).collect();
-    let mut inputs = vec![viewed(&tabs_named)];
-    inputs.extend(names.iter().map(|name| process(name, Kind::Session)));
-    let model = feed(model, inputs);
+    // Before the tree is read, a tab is named by its path's last segment.
+    let model = feed(model, [viewed(&tabs_named)]);
     assert_eq!(tabs(&model).len(), 3);
     assert_eq!(spot(&model, COLS - 1, 0), Spot::Tab(p(&names[0])));
 }
 
 #[test]
 fn a_foot_button_does_what_its_key_does() {
-    let at = column_of(&two_panes(), "a");
+    let at = column_of(&two_panes(), "w");
     let model = feed(two_panes(), [press(at, ROWS - 1)]);
     assert_eq!(
         *model.mode(),
-        Mode::Line(Field::SessionName, String::new()),
+        Mode::Line(Field::ProjectLabel, String::new()),
         "the button asks for the name"
     );
     let at = column_of(&two_panes(), "Ctrl+Space");
@@ -299,16 +305,18 @@ fn a_click_on_a_pane_gives_it_focus_and_reaches_no_process_that_did_not_ask() {
 
 #[test]
 fn a_click_on_a_panel_row_focuses_opens_or_folds() {
-    // Rows: `/` 1, `a` 2, `b` 3, `s` 4.
+    // Rows: `/` 1, `a` 2, `b` 3, then the older heading 4, `s` 5.
     let model = feed(two_panes(), [press(8, 3)]);
     assert_eq!(model.focus(), Some(&p("/b")), "a drawn process takes focus");
     let (model, effects) = step(model, press(8, 4));
+    assert_eq!(effects, vec![Effect::Draw], "the heading is no row");
+    let (model, effects) = step(model, press(8, 5));
     assert!(
         effects.contains(&Effect::Call(Op::Open(p("/s")))),
         "a session opens: {effects:?}"
     );
     let model = feed(model, [press(0, 1)]);
-    assert_eq!(model.rows(), vec![p("/")], "the mark folds");
+    assert_eq!(model.rows(), vec![p("/"), p("/s")], "the mark folds");
     let model = feed(model, [press(0, 1)]);
     assert_eq!(model.rows().len(), 4, "and unfolds");
 }
@@ -324,16 +332,17 @@ fn a_click_lands_on_the_row_drawn_when_the_panel_has_scrolled() {
     inputs.push(press(12, 0));
     let model = feed(model, inputs);
     assert_eq!(model.shown(), Some(&p("/s")));
-    // Eight rows in four: `/a3`, `/a4`, `/a5` and `/s`, the marked one.
+    // Eight rows and the older heading in four lines: `/a4`, `/a5`, the
+    // heading and `/s`, the marked one.
     let model = feed(model, [press(8, 4)]);
     assert_eq!(model.panel().selected, 7);
     let model = feed(model, [press(8, 1)]);
-    assert_eq!(model.panel().selected, 4, "the fifth row of all");
+    assert_eq!(model.panel().selected, 5, "the sixth row of all");
 }
 
 #[test]
 fn a_line_or_a_confirmation_takes_only_the_foot() {
-    let model = feed(two_panes(), [Input::Key(PREFIX), code(KeyCode::Char('a'))]);
+    let model = feed(two_panes(), [Input::Key(PREFIX), code(KeyCode::Char('w'))]);
     let waiting = model.mode().clone();
     let model = feed(model, [press(90, 5), press(12, 0), press(8, 3)]);
     assert_eq!(*model.mode(), waiting);
@@ -488,11 +497,12 @@ fn the_arrows_walk_the_menu_and_enter_does_its_item() {
             Input::Key(PREFIX),
             code(KeyCode::Right),
             code(KeyCode::Right),
+            code(KeyCode::Right),
             code(KeyCode::Left),
         ],
     );
     assert_eq!(*model.mode(), Mode::Prefix);
-    assert_eq!(model.menu(), 1);
+    assert_eq!(model.menu(), 2);
     let drawn = buffer(&model);
     let at = column_of(&model, "s");
     assert_eq!(
@@ -530,7 +540,7 @@ fn the_arrows_fold_a_panel_row_and_right_leaves() {
     let model = feed(two_panes(), [Input::Key(PREFIX), code(KeyCode::Char('p'))]);
     assert_eq!(model.panel().selected, 0);
     let model = feed(model, [code(KeyCode::Left)]);
-    assert_eq!(model.rows(), vec![p("/")]);
+    assert_eq!(model.rows(), vec![p("/"), p("/s")]);
     let model = feed(model, [code(KeyCode::Right)]);
     assert_eq!(model.rows().len(), 4);
     assert_eq!(*model.mode(), Mode::InPanel, "unfolding stays");
@@ -765,19 +775,19 @@ fn every_menu_key_shows_at_work_and_is_clicked_there() {
     let drawn = buffer(&two_panes());
     let foot_row: String = (0..COLS).map(|x| symbol(&drawn, x, ROWS - 1)).collect();
     for word in [
+        "w  project",
         "a  session",
         "s  process",
+        "l  rename",
         "p  panel",
         "f  fold",
-        "c  close",
-        "t  tab",
     ] {
         assert!(foot_row.contains(word), "{foot_row}");
     }
     assert_eq!(
         foot(&two_panes(), COLS).len(),
-        12,
-        "the menu and its eleven"
+        14,
+        "the menu and its thirteen"
     );
     assert!(foot_row.starts_with(" Ctrl+Space  menu "), "{foot_row}");
     let at = column_of(&two_panes(), "q");
@@ -968,4 +978,11 @@ fn the_wheel_over_a_process_whose_reports_carry_none_is_as_if_it_did_not_ask() {
         sent(&effects),
         vec![(p("/b"), b"\x1b[B\x1b[B\x1b[B".to_vec())]
     );
+}
+
+/// The label a test gives the node at `path`: its last segment, cut to a
+/// label's length.
+fn label_of(path: &Path) -> Label {
+    let last = path.segments().last().map_or("/", |s| s.as_str());
+    Label::parse(last.chars().take(64).collect::<String>()).expect("a label")
 }

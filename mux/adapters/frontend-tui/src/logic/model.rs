@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
-use mux::{Area, Arrangement, Layout, Name, Tab, View, beside, settle};
-use wire::{Path, Segment};
-use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
+use mux::{Area, Arrangement, Layout, Name, Ordered, Tab, View, beside, settle};
+use wire::Path;
+use workspaces::{
+    Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
+};
 
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
 pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
@@ -39,10 +41,20 @@ pub enum Op {
     Close(Path),
     /// The mux's `arrange` of a tab; none is the default.
     Arrange(Path, Option<Arrangement>),
-    /// Workspaces' `start`; no size is workspaces' default.
+    /// Workspaces' `make` of a project.
+    Make {
+        /// What the user sees.
+        label: Label,
+        /// Where what starts in it starts.
+        folder: Folder,
+    },
+    /// Workspaces' `start`, which answers the path it drew; no size is
+    /// workspaces' default.
     Start {
-        /// Where.
-        path: Path,
+        /// Where it goes: `/`, a project or a session.
+        parent: Path,
+        /// What the user sees.
+        label: Label,
         /// What it runs.
         command: Command,
         /// What it is in the tree.
@@ -60,7 +72,14 @@ pub enum Op {
         /// The size of its area.
         size: Option<Size>,
     },
-    /// Workspaces' `end` of a process and every one below it.
+    /// Workspaces' `rename` of a project or process.
+    Rename {
+        /// Which.
+        path: Path,
+        /// Its new label.
+        label: Label,
+    },
+    /// Workspaces' `end` of a project or process and every one below it.
     End(Path),
     /// Workspaces' `send` of input.
     Send {
@@ -149,12 +168,18 @@ pub enum Effect {
 /// What a line typed at the foot is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
-    /// A new process under this path: its name, then its command.
+    /// A new process under this path: its label, then its command.
     Process(Path),
-    /// A new session's name.
-    SessionName,
-    /// The folder of a new session of this name.
-    SessionFolder(Segment),
+    /// A new project's label.
+    ProjectLabel,
+    /// The folder of a new project of this label.
+    ProjectFolder(Label),
+    /// The label of a new session in this project.
+    SessionLabel(Path),
+    /// The folder of a new session of this label in this project.
+    SessionFolder(Path, Label),
+    /// The new label of this project or process.
+    Rename(Path),
 }
 
 /// What the next key means.
@@ -170,7 +195,8 @@ pub enum Mode {
     Arrange,
     /// It edits the line typed at the foot.
     Line(Field, String),
-    /// `y` ends these processes; any other key cancels.
+    /// `y` ends these projects and processes, the first and what is below
+    /// it; any other key cancels.
     Confirm(Vec<Path>),
 }
 
@@ -304,6 +330,31 @@ pub(crate) enum Wait {
     Made,
 }
 
+/// The tree as the watch shows it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tree {
+    pub(crate) processes: BTreeMap<Path, Process>,
+    pub(crate) projects: BTreeMap<Path, Project>,
+}
+
+impl Tree {
+    /// Whether a project or process is at `path`.
+    pub(crate) fn holds(&self, path: &Path) -> bool {
+        self.processes.contains_key(path) || self.projects.contains_key(path)
+    }
+
+    /// Keeps only the nodes whose paths `keep` holds to.
+    pub(crate) fn retain(&mut self, keep: impl Fn(&Path) -> bool) {
+        self.processes.retain(|p, _| keep(p));
+        self.projects.retain(|p, _| keep(p));
+    }
+
+    /// Every node's path, projects' and processes'.
+    fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.processes.keys().chain(self.projects.keys())
+    }
+}
+
 /// The frontend's state.
 pub struct Model {
     pub(crate) name: Name,
@@ -318,13 +369,15 @@ pub struct Model {
     pub(crate) unanswered: BTreeMap<Path, usize>,
     /// The tabs whose ask a view not holding it came after, with calls out.
     pub(crate) overtaken: BTreeSet<Path>,
-    pub(crate) tree: BTreeMap<Path, Process>,
+    pub(crate) tree: Tree,
     /// The tree a watch is sending, until it is `Live`.
-    pub(crate) incoming: Option<BTreeMap<Path, Process>>,
+    pub(crate) incoming: Option<Tree>,
     pub(crate) shown: Option<Path>,
     /// A tab this frontend opened, to show once a watched view holds it.
     pub(crate) showing: Option<Path>,
     pub(crate) focus: BTreeMap<Path, Path>,
+    /// What the user made or started, by the path its answer gave, until the
+    /// tree shows it.
     pub(crate) pending: Option<Path>,
     /// What was pending and the tree now shows, to give focus to if drawn.
     pub(crate) arrived: Option<Path>,
@@ -346,6 +399,9 @@ pub struct Model {
     pub(crate) asked: BTreeMap<Path, Size>,
     /// Processes the tree shows running again after an exit or a save.
     pub(crate) restarted: BTreeSet<Path>,
+    /// The last label the tree watch sent for each node, kept after the
+    /// node goes, so a name is shown as its label, never its path.
+    pub(crate) labels: BTreeMap<Path, String>,
 }
 
 impl Model {
@@ -357,8 +413,8 @@ impl Model {
             arranging: BTreeMap::new(),
             unanswered: BTreeMap::new(),
             overtaken: BTreeSet::new(),
-            tree: BTreeMap::new(),
-            incoming: Some(BTreeMap::new()),
+            tree: Tree::default(),
+            incoming: Some(Tree::default()),
             shown: None,
             showing: None,
             focus: BTreeMap::new(),
@@ -379,6 +435,7 @@ impl Model {
             laid: Vec::new(),
             asked: BTreeMap::new(),
             restarted: BTreeSet::new(),
+            labels: BTreeMap::new(),
         }
     }
 
@@ -401,14 +458,31 @@ impl Model {
         }
     }
 
-    /// The processes the frontend knows, in tree order.
+    /// The processes the frontend knows, by path.
     pub fn tree(&self) -> &BTreeMap<Path, Process> {
-        &self.tree
+        &self.tree.processes
+    }
+
+    /// The projects the frontend knows, by path.
+    pub fn projects(&self) -> &BTreeMap<Path, Project> {
+        &self.tree.projects
+    }
+
+    /// Whether `path` is a project's.
+    pub fn is_project(&self, path: &Path) -> bool {
+        self.tree.projects.contains_key(path)
+    }
+
+    /// The project `path` is in or is, if any.
+    pub fn project_of(&self, path: &Path) -> Option<Path> {
+        let first = path.segments().first()?;
+        let project = Path::root().child(first.clone());
+        self.is_project(&project).then_some(project)
     }
 
     /// The tabs to show: the view's, less those of paths the tree does not
-    /// hold. Until the tree is live every tab shows, and a process the user
-    /// started keeps its tab until the tree shows it.
+    /// hold. Until the tree is live every tab shows, and what the user made
+    /// or started keeps its tab until the tree shows it.
     pub fn tabs(&self) -> Vec<&Path> {
         self.view
             .paths()
@@ -416,7 +490,7 @@ impl Model {
             .filter(|tab| {
                 tab.is_root()
                     || self.incoming.is_some()
-                    || self.tree.contains_key(*tab)
+                    || self.tree.holds(tab)
                     || self.pending.as_ref() == Some(*tab)
             })
             .collect()
@@ -427,41 +501,78 @@ impl Model {
         &self.panel
     }
 
-    /// The processes directly under `path` in the tree: those below it with
-    /// none between.
-    pub fn children(&self, path: &Path) -> Vec<&Path> {
+    /// The nodes directly under `path` in the tree: those below it with none
+    /// between.
+    fn under(&self, path: &Path) -> Vec<&Path> {
         let below = |p: &&Path| p.is_below(path);
         self.tree
-            .keys()
+            .paths()
             .filter(below)
-            .filter(|p| !self.tree.keys().filter(below).any(|q| p.is_below(q)))
+            .filter(|p| !self.tree.paths().filter(below).any(|q| p.is_below(q)))
             .collect()
     }
 
-    /// The panel's rows, top to bottom: `/`, then the tree in order, less what
-    /// a fold hides.
+    /// Whether `path` is a plain process directly under `/`.
+    fn is_global(&self, path: &Path) -> bool {
+        path.parent().is_root()
+            && self
+                .tree
+                .processes
+                .get(path)
+                .is_some_and(|p| p.kind == Kind::Plain)
+    }
+
+    /// The panel's rows directly under `path`'s, in label order: for `/`, the
+    /// plain processes directly under it, and for any other, what is directly
+    /// under it in the tree.
+    pub fn children(&self, path: &Path) -> Vec<Path> {
+        let under = self.under(path).into_iter();
+        let shown = under.filter(|p| !path.is_root() || self.is_global(p));
+        self.ordered(shown.cloned()).paths().to_vec()
+    }
+
+    /// Whether `path` is listed apart: a node at the top of the tree, with
+    /// none above it but `/`, that is no project or plain process, as a
+    /// session an older build kept directly under `/`.
+    pub fn is_older(&self, path: &Path) -> bool {
+        !self.is_project(path) && !self.is_global(path) && self.under(&Path::root()).contains(&path)
+    }
+
+    /// The panel's rows, top to bottom, less what a fold hides.
     pub fn rows(&self) -> Vec<Path> {
         self.deep_rows().into_iter().map(|(row, _)| row).collect()
     }
 
-    /// The panel's rows, each with how many rows it lies under.
+    /// The panel's rows, each with how many rows it lies under: `/` and its
+    /// plain processes, then each project with what is in it, then what an
+    /// older build kept directly under `/`, each in label order.
     pub fn deep_rows(&self) -> Vec<(Path, usize)> {
         fn walk(model: &Model, path: &Path, depth: usize, rows: &mut Vec<(Path, usize)>) {
             rows.push((path.clone(), depth));
             if !model.panel.folded.contains(path) {
                 for child in model.children(path) {
-                    walk(model, child, depth + 1, rows);
+                    walk(model, &child, depth + 1, rows);
                 }
             }
         }
         let mut rows = Vec::new();
         walk(self, &Path::root(), 0, &mut rows);
+        let root = Path::root();
+        let tops = self.ordered(self.under(&root).into_iter().cloned());
+        let (projects, older): (Vec<&Path>, Vec<&Path>) = tops
+            .paths()
+            .iter()
+            .filter(|p| !self.is_global(p))
+            .partition(|p| self.is_project(p));
+        for top in projects.into_iter().chain(older) {
+            walk(self, top, 0, &mut rows);
+        }
         rows
     }
 
     /// The status of the process at `path`, if the tree shows one.
     pub(crate) fn status(&self, path: &Path) -> Option<Status> {
-        self.tree.get(path).map(|p| p.status)
+        self.tree.processes.get(path).map(|p| p.status)
     }
 
     /// The tab shown.
@@ -474,7 +585,7 @@ impl Model {
         self.focus.get(self.shown.as_ref()?)
     }
 
-    /// A process the user started that the tree does not show yet.
+    /// What the user made or started that the tree does not show yet.
     pub fn pending(&self) -> Option<&Path> {
         self.pending.as_ref()
     }
@@ -525,20 +636,39 @@ impl Model {
         }
     }
 
-    /// The processes the tab `tab` draws: a session and its processes, or for
-    /// `/` the plain processes directly under it.
-    pub(crate) fn draws(&self, tab: &Path) -> Vec<Path> {
-        self.tree
-            .iter()
-            .filter(|(path, process)| {
-                if tab.is_root() {
-                    process.kind == Kind::Plain && path.parent().is_root()
-                } else {
-                    path.is_at_or_below(tab)
-                }
-            })
-            .map(|(path, _)| path.clone())
-            .collect()
+    /// What the user sees a node as: the last label the tree watch sent
+    /// for it, even once it is gone, or else its last segment, or `/`.
+    pub fn label_of<'a>(&'a self, path: &'a Path) -> &'a str {
+        let segment = || path.segments().last().map_or("/", |s| s.as_str());
+        self.labels.get(path).map_or_else(segment, String::as_str)
+    }
+
+    /// `paths` in label order.
+    pub(crate) fn ordered(&self, paths: impl IntoIterator<Item = Path>) -> Ordered {
+        Ordered::by_label(paths.into_iter().map(|path| {
+            let label = self.label_of(&path).to_string();
+            (path, label)
+        }))
+    }
+
+    /// The processes the tab `tab` draws, in label order: a session and its
+    /// processes, or for `/` or a project the plain processes directly under
+    /// it.
+    pub(crate) fn draws(&self, tab: &Path) -> Ordered {
+        let plain_only = tab.is_root() || self.is_project(tab);
+        self.ordered(
+            self.tree
+                .processes
+                .iter()
+                .filter(|(path, process)| {
+                    if plain_only {
+                        process.kind == Kind::Plain && path.parent() == *tab
+                    } else {
+                        path.is_at_or_below(tab)
+                    }
+                })
+                .map(|(path, _)| path.clone()),
+        )
     }
 
     /// The processes the tab shown hides, of those the tree holds.
@@ -548,7 +678,12 @@ impl Model {
         };
         let live = self.draws(tab);
         self.arrangement(tab)
-            .map(|a| a.hidden.iter().filter(|p| live.contains(p)).collect())
+            .map(|a| {
+                a.hidden
+                    .iter()
+                    .filter(|p| live.paths().contains(p))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -569,13 +704,16 @@ impl Model {
         Some(beside(&settled, self.focus(), new))
     }
 
-    /// The layout of the tab shown, with what it draws plus `extra`: each tiled
-    /// pane gives its last column and row to the line beside its neighbour.
-    pub(crate) fn layout_with(&self, extra: Option<&Path>) -> Option<Layout> {
+    /// The layout of the tab shown, with what it draws plus `extra`, a path
+    /// with its label: each tiled pane gives its last column and row to the
+    /// line beside its neighbour.
+    pub(crate) fn layout_with(&self, extra: Option<(&Path, &str)>) -> Option<Layout> {
         let tab = self.shown.as_ref()?;
-        let mut procs = self.draws(tab);
-        procs.extend(extra.cloned());
-        let placed = extra.and_then(|new| self.placed(new));
+        let drawn = self.draws(tab);
+        let labelled = drawn.paths().iter().map(|p| (p.clone(), self.label_of(p)));
+        let extra_labelled = extra.map(|(p, label)| (p.clone(), label));
+        let procs = Ordered::by_label(labelled.chain(extra_labelled));
+        let placed = extra.and_then(|(new, _)| self.placed(new));
         let arrangement = placed.as_ref().or(self.arrangement(tab));
         let area = self.area();
         Some(gutters(mux::layout(tab, arrangement, &procs, area), area))

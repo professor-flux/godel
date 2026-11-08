@@ -23,18 +23,22 @@ async fn queries_answered_once_with_no_viewer() {
     let fx = Fixture::new();
     let ws = fx.open().await;
 
-    ws.start(&user(), &p("/alone"), sh(&asker("alone")), None)
+    let alone = ws
+        .start(&user(), &user(), "alone", sh(&asker("alone")), None)
         .await
-        .unwrap();
-    ws.send(&user(), &p("/alone"), b"\n").await.unwrap();
+        .unwrap()
+        .path;
+    ws.send(&user(), &alone, b"\n").await.unwrap();
     let replies = fx.file("alone.replies", "\\").await;
     assert_eq!(replies, EXPECTED);
 
-    ws.start(&user(), &p("/seen"), sh(&asker("seen")), None)
+    let seen = ws
+        .start(&user(), &user(), "seen", sh(&asker("seen")), None)
         .await
-        .unwrap();
-    let view = View::attach(&ws, &user(), &p("/seen")).await;
-    ws.send(&user(), &p("/seen"), b"\n").await.unwrap();
+        .unwrap()
+        .path;
+    let view = View::attach(&ws, &user(), &seen).await;
+    ws.send(&user(), &seen, b"\n").await.unwrap();
     view.until_text("replied.").await;
     let replies = fx.file("seen.replies", "\\").await;
     assert_eq!(replies, EXPECTED);
@@ -53,10 +57,12 @@ const ASKS_KEYS: &str = "read go; stty raw -echo min 0 time 10; printf '\\033[?u
 async fn keyboard_flags_go_unanswered() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    ws.start(&user(), &p("/keys"), sh(ASKS_KEYS), None)
+    let keys = ws
+        .start(&user(), &user(), "keys", sh(ASKS_KEYS), None)
         .await
-        .unwrap();
-    ws.send(&user(), &p("/keys"), b"\n").await.unwrap();
+        .unwrap()
+        .path;
+    ws.send(&user(), &keys, b"\n").await.unwrap();
     // The device attributes' answer shows the question before it was seen.
     let replies = fx.file("keys.replies", "c").await;
     assert_eq!(replies, "\x1b[?62;22c");
@@ -66,15 +72,17 @@ async fn keyboard_flags_go_unanswered() {
 async fn late_attach_sees_keyboard_flags() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    ws.start(&user(), &p("/keys"), sh(KEYS), None)
+    let keys = ws
+        .start(&user(), &user(), "keys", sh(KEYS), None)
         .await
-        .unwrap();
-    View::attach(&ws, &user(), &p("/keys"))
+        .unwrap()
+        .path;
+    View::attach(&ws, &user(), &keys)
         .await
         .until_text("pushed.")
         .await;
 
-    let view = View::attach(&ws, &user(), &p("/keys")).await;
+    let view = View::attach(&ws, &user(), &keys).await;
     let first = view.seen().first.clone();
     let replay = b"\x1b[=0u\x1b[>1u\x1b[>5u\x1b[?1049h\x1b[=0u\x1b[>2u\x1b[?1049l";
     assert!(
@@ -91,15 +99,18 @@ async fn late_attach_sees_keyboard_flags() {
 async fn a_process_that_sets_no_flags_gets_no_replay() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    ws.start(
-        &user(),
-        &p("/plain"),
-        sh("echo plain; exec sleep 1000"),
-        None,
-    )
-    .await
-    .unwrap();
-    let view = View::attach(&ws, &user(), &p("/plain")).await;
+    let plain = ws
+        .start(
+            &user(),
+            &user(),
+            "plain",
+            sh("echo plain; exec sleep 1000"),
+            None,
+        )
+        .await
+        .unwrap()
+        .path;
+    let view = View::attach(&ws, &user(), &plain).await;
     view.until_text("plain").await;
     let first = view.seen().first.clone();
     let text = String::from_utf8_lossy(&first);
@@ -114,24 +125,28 @@ async fn latest_resize_sets_the_size() {
     let fx = Fixture::new();
     let ws = fx.open().await;
 
-    ws.start(
-        &user(),
-        &p("/plain"),
-        sh("stty size; exec sleep 1000"),
-        None,
-    )
-    .await
-    .unwrap();
-    View::attach(&ws, &user(), &p("/plain"))
+    let plain = ws
+        .start(
+            &user(),
+            &user(),
+            "plain",
+            sh("stty size; exec sleep 1000"),
+            None,
+        )
+        .await
+        .unwrap()
+        .path;
+    View::attach(&ws, &user(), &plain)
         .await
         .until_text("24 80")
         .await;
 
-    let path = p("/sized");
     let script = "stty size; read x; stty size; printf '\\033[40;115Hcorner'; exec sleep 1000";
-    ws.start(&user(), &path, sh(script), Some(size(30, 100)))
+    let path = ws
+        .start(&user(), &user(), "sized", sh(script), Some(size(30, 100)))
         .await
-        .unwrap();
+        .unwrap()
+        .path;
     View::attach(&ws, &user(), &path)
         .await
         .until_text("30 100")
@@ -152,8 +167,11 @@ async fn latest_resize_sets_the_size() {
         .map(|c| c.contents().to_owned());
     assert_eq!(cell.as_deref(), Some("c"), "{}", fresh.contents());
 
-    let path = p("/gone");
-    ws.start(&user(), &path, sh("exit 0"), None).await.unwrap();
+    let path = ws
+        .start(&user(), &user(), "gone", sh("exit 0"), None)
+        .await
+        .unwrap()
+        .path;
     View::attach(&ws, &user(), &path).await.to_end().await;
     assert_eq!(
         ws.resize(&user(), &path, size(10, 10)).await.unwrap_err(),
@@ -169,12 +187,15 @@ async fn latest_resize_sets_the_size() {
 async fn viewer_sees_every_resize() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    let path = p("/resized");
     // After a newline, redraws at its new size, with a mark in its last cell.
     let script = "printf ready.; read x; set -- $(stty size); \
                   printf '\\033[2J\\033[1;1Hsize %s %s.\\033[%s;%sHZ' $1 $2 $1 $2; \
                   exec sleep 1000";
-    ws.start(&user(), &path, sh(script), None).await.unwrap();
+    let path = ws
+        .start(&user(), &user(), "resized", sh(script), None)
+        .await
+        .unwrap()
+        .path;
     let first = View::attach(&ws, &user(), &path).await;
     let second = View::attach(&ws, &user(), &path).await;
     first.until_text("ready.").await;

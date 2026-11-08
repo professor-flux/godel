@@ -3,8 +3,8 @@
 use std::num::NonZeroU16;
 
 use mux::{
-    Area, Arrangement, Float, Layout, MIN_COLS, MIN_ROWS, Split, Weight, adopt, check, layout,
-    settle,
+    Area, Arrangement, Float, Layout, MIN_COLS, MIN_ROWS, Ordered, Split, Weight, adopt, check,
+    layout, settle,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -12,6 +12,15 @@ use wire::Path;
 
 fn p(text: &str) -> Path {
     Path::parse(text).expect("a path")
+}
+
+/// `paths` labelled by their last segment, so label order is the order of
+/// their names.
+fn o(paths: &[Path]) -> Ordered {
+    Ordered::by_label(paths.iter().map(|path| {
+        let name = path.segments().last().map_or("", |s| s.as_str());
+        (path.clone(), name.to_string())
+    }))
 }
 
 fn area(row: u16, col: u16, rows: u16, cols: u16) -> Area {
@@ -25,7 +34,7 @@ fn area(row: u16, col: u16, rows: u16, cols: u16) -> Area {
 
 #[test]
 fn one_process_takes_the_area() {
-    let got = layout(&p("/p"), None, &[p("/p")], area(0, 0, 40, 120));
+    let got = layout(&p("/p"), None, &o(&[p("/p")]), area(0, 0, 40, 120));
     assert_eq!(got.drawn, vec![(p("/p"), area(0, 0, 40, 120))]);
     assert_eq!(got.left, 0);
 }
@@ -38,8 +47,8 @@ fn the_example_tab() {
         p("/proj/agent/shell"),
         p("/proj/docs"),
     ];
-    let got = layout(&p("/proj"), None, &procs, area(0, 0, 40, 120));
-    // tree order: shell sorts before tests
+    let got = layout(&p("/proj"), None, &o(&procs), area(0, 0, 40, 120));
+    // label order: shell sorts before tests
     assert_eq!(
         got.drawn,
         vec![
@@ -54,14 +63,14 @@ fn the_example_tab() {
 
 #[test]
 fn too_small_still_draws_the_first() {
-    let got = layout(&p("/"), None, &[p("/a"), p("/b")], area(0, 0, 3, 10));
+    let got = layout(&p("/"), None, &o(&[p("/a"), p("/b")]), area(0, 0, 3, 10));
     assert_eq!(got.drawn, vec![(p("/a"), area(0, 0, 3, 10))]);
     assert_eq!(got.left, 1);
 }
 
 #[test]
 fn exactly_twenty_columns_per_group() {
-    let got = layout(&p("/"), None, &[p("/a"), p("/b")], area(0, 0, 10, 40));
+    let got = layout(&p("/"), None, &o(&[p("/a"), p("/b")]), area(0, 0, 10, 40));
     assert_eq!(
         got.drawn,
         vec![
@@ -74,7 +83,7 @@ fn exactly_twenty_columns_per_group() {
 
 #[test]
 fn the_remainder_goes_to_the_last() {
-    let got = layout(&p("/"), None, &[p("/a"), p("/b")], area(0, 0, 10, 41));
+    let got = layout(&p("/"), None, &o(&[p("/a"), p("/b")]), area(0, 0, 10, 41));
     assert_eq!(
         got.drawn,
         vec![
@@ -85,7 +94,7 @@ fn the_remainder_goes_to_the_last() {
     let tall = layout(
         &p("/"),
         None,
-        &[p("/a"), p("/a/x"), p("/a/y")],
+        &o(&[p("/a"), p("/a/x"), p("/a/y")]),
         area(0, 0, 11, 60),
     );
     assert_eq!(tall.drawn[1].1, area(0, 40, 5, 20));
@@ -94,14 +103,14 @@ fn the_remainder_goes_to_the_last() {
 
 #[test]
 fn no_room_for_a_right_third() {
-    let got = layout(&p("/"), None, &[p("/a"), p("/a/x")], area(0, 0, 10, 50));
+    let got = layout(&p("/"), None, &o(&[p("/a"), p("/a/x")]), area(0, 0, 10, 50));
     assert_eq!(got.drawn, vec![(p("/a"), area(0, 0, 10, 50))]);
     assert_eq!(got.left, 1);
 }
 
 #[test]
 fn no_process_draws_nothing() {
-    let got = layout(&p("/w"), None, &[p("/other")], area(0, 0, 10, 50));
+    let got = layout(&p("/w"), None, &o(&[p("/other")]), area(0, 0, 10, 50));
     assert!(got.drawn.is_empty());
     assert_eq!(got.left, 0);
 }
@@ -142,7 +151,7 @@ fn weights_split_as_the_default_does() {
     let got = layout(
         &p("/s"),
         Some(&arrangement),
-        &[p("/s"), p("/s/a")],
+        &o(&[p("/s"), p("/s/a")]),
         area(0, 0, 30, 125),
     );
     assert_eq!(
@@ -164,7 +173,7 @@ fn a_dropped_child_counts_every_pane_in_it() {
     let got = layout(
         &p("/"),
         Some(&arrangement),
-        &[p("/a"), p("/b"), p("/c")],
+        &o(&[p("/a"), p("/b"), p("/c")]),
         area(0, 0, 30, 39),
     );
     assert_eq!(got.drawn, vec![(p("/a"), area(0, 0, 30, 39))]);
@@ -177,8 +186,13 @@ fn the_nominal_size_leaves_a_child_out() {
     // 21, and the default drops it all the same.
     let processes = [p("/s"), p("/s/a")];
     for cols in [58, 59] {
-        let adopted = adopt(&p("/s"), &processes);
-        let got = layout(&p("/s"), Some(&adopted), &processes, area(0, 0, 10, cols));
+        let adopted = adopt(&p("/s"), &o(&processes));
+        let got = layout(
+            &p("/s"),
+            Some(&adopted),
+            &o(&processes),
+            area(0, 0, 10, cols),
+        );
         assert_eq!(got.drawn, vec![(p("/s"), area(0, 0, 10, cols))]);
         assert_eq!(got.left, 1);
     }
@@ -203,14 +217,14 @@ fn one_of_each() -> Arrangement {
 fn hidden_and_floating_panes_are_not_tiled_or_counted() {
     let arrangement = one_of_each();
     let live = [p("/a"), p("/b"), p("/c")];
-    let got = layout(&p("/"), Some(&arrangement), &live, area(0, 0, 3, 10));
+    let got = layout(&p("/"), Some(&arrangement), &o(&live), area(0, 0, 3, 10));
     assert_eq!(
         got.drawn,
         vec![(p("/a"), area(0, 0, 3, 10)), (p("/b"), area(1, 1, 1, 8))]
     );
     assert_eq!(got.floating, 1);
     assert_eq!(got.left, 0);
-    assert_eq!(settle(&arrangement, &p("/"), &live), arrangement);
+    assert_eq!(settle(&arrangement, &p("/"), &o(&live)), arrangement);
 }
 
 /// `float` and nothing else.
@@ -231,7 +245,7 @@ fn a_stored_float_is_unchanged_when_a_smaller_screen_moves_it() {
         cols: NonZeroU16::new(20).expect("cols"),
     });
     let live = [p("/b")];
-    let drawn = |a| layout(&p("/"), Some(&arrangement), &live, a).drawn;
+    let drawn = |a| layout(&p("/"), Some(&arrangement), &o(&live), a).drawn;
     assert_eq!(
         drawn(area(0, 0, 40, 120)),
         vec![(p("/b"), area(18, 60, 6, 20))]
@@ -240,13 +254,13 @@ fn a_stored_float_is_unchanged_when_a_smaller_screen_moves_it() {
         drawn(area(1, 24, 10, 40)),
         vec![(p("/b"), area(4, 43, 6, 20))]
     );
-    assert_eq!(settle(&arrangement, &p("/"), &live), arrangement);
+    assert_eq!(settle(&arrangement, &p("/"), &o(&live)), arrangement);
 }
 
 #[test]
 fn a_new_process_wraps_a_down_root() {
     let arrangement = tiled(down(vec![(1, pane("/a")), (1, pane("/b"))]));
-    let got = settle(&arrangement, &p("/"), &[p("/a"), p("/b"), p("/c")]);
+    let got = settle(&arrangement, &p("/"), &o(&[p("/a"), p("/b"), p("/c")]));
     assert_eq!(
         got,
         tiled(across(vec![
@@ -258,17 +272,17 @@ fn a_new_process_wraps_a_down_root() {
 
 #[test]
 fn a_new_process_wraps_a_pane_root() {
-    let got = settle(&tiled(pane("/a")), &p("/"), &[p("/a"), p("/b")]);
+    let got = settle(&tiled(pane("/a")), &p("/"), &o(&[p("/a"), p("/b")]));
     assert_eq!(got, tiled(across(vec![(1, pane("/a")), (1, pane("/b"))])));
 }
 
 #[test]
-fn new_processes_join_an_across_root_in_tree_order() {
+fn new_processes_join_an_across_root_in_label_order() {
     let arrangement = tiled(across(vec![(3, pane("/b")), (2, pane("/d"))]));
     let got = settle(
         &arrangement,
         &p("/"),
-        &[p("/c"), p("/b"), p("/a"), p("/d"), p("/c")],
+        &o(&[p("/c"), p("/b"), p("/a"), p("/d"), p("/c")]),
     );
     assert_eq!(
         got,
@@ -284,16 +298,19 @@ fn new_processes_join_an_across_root_in_tree_order() {
 #[test]
 fn with_no_root_one_new_path_is_a_pane() {
     let empty = Arrangement::default();
-    assert_eq!(settle(&empty, &p("/"), &[p("/a")]), tiled(pane("/a")));
+    assert_eq!(settle(&empty, &p("/"), &o(&[p("/a")])), tiled(pane("/a")));
     assert_eq!(
-        settle(&empty, &p("/"), &[p("/b"), p("/a")]),
+        settle(&empty, &p("/"), &o(&[p("/b"), p("/a")])),
         tiled(across(vec![(1, pane("/a")), (1, pane("/b"))]))
     );
 }
 
 #[test]
 fn settling_drops_the_gone_everywhere() {
-    assert_eq!(settle(&one_of_each(), &p("/"), &[]), Arrangement::default());
+    assert_eq!(
+        settle(&one_of_each(), &p("/"), &o(&[])),
+        Arrangement::default()
+    );
 }
 
 #[test]
@@ -308,7 +325,7 @@ fn a_gone_pane_collapses_and_splices() {
             ]),
         ),
     ]));
-    let got = settle(&arrangement, &p("/"), &[p("/a"), p("/c"), p("/d")]);
+    let got = settle(&arrangement, &p("/"), &o(&[p("/a"), p("/c"), p("/d")]));
     assert_eq!(
         got,
         tiled(across(vec![
@@ -321,18 +338,18 @@ fn a_gone_pane_collapses_and_splices() {
 
 #[test]
 fn adopting_nothing_is_empty() {
-    assert_eq!(adopt(&p("/w"), &[p("/other")]), Arrangement::default());
+    assert_eq!(adopt(&p("/w"), &o(&[p("/other")])), Arrangement::default());
 }
 
 #[test]
 fn adopting_one_top() {
-    assert_eq!(adopt(&p("/s"), &[p("/s")]), tiled(pane("/s")));
+    assert_eq!(adopt(&p("/s"), &o(&[p("/s")])), tiled(pane("/s")));
     assert_eq!(
-        adopt(&p("/s"), &[p("/s"), p("/s/a")]),
+        adopt(&p("/s"), &o(&[p("/s"), p("/s/a")])),
         tiled(across(vec![(2, pane("/s")), (1, pane("/s/a"))]))
     );
     assert_eq!(
-        adopt(&p("/s"), &[p("/s"), p("/s/a"), p("/s/b")]),
+        adopt(&p("/s"), &o(&[p("/s"), p("/s/a"), p("/s/b")])),
         tiled(across(vec![
             (2, pane("/s")),
             (1, down(vec![(1, pane("/s/a")), (1, pane("/s/b"))])),
@@ -343,7 +360,7 @@ fn adopting_one_top() {
 #[test]
 fn adopting_several_plain_tops() {
     assert_eq!(
-        adopt(&p("/"), &[p("/b"), p("/a")]),
+        adopt(&p("/"), &o(&[p("/b"), p("/a")])),
         tiled(across(vec![(1, pane("/a")), (1, pane("/b"))]))
     );
 }
@@ -353,7 +370,7 @@ fn adopting_tops_of_which_one_has_children_flattens() {
     // Each top keeps its three shares; flat, the rounding differs from the
     // default's 40/22/63. No tab the levels allow has this shape.
     let processes = [p("/a"), p("/a/x"), p("/b")];
-    let adopted = adopt(&p("/"), &processes);
+    let adopted = adopt(&p("/"), &o(&processes));
     assert_eq!(
         adopted,
         tiled(across(vec![
@@ -362,7 +379,7 @@ fn adopting_tops_of_which_one_has_children_flattens() {
             (3, pane("/b")),
         ]))
     );
-    let got = layout(&p("/"), Some(&adopted), &processes, area(0, 0, 10, 125));
+    let got = layout(&p("/"), Some(&adopted), &o(&processes), area(0, 0, 10, 125));
     let widths: Vec<u16> = got.drawn.iter().map(|(_, b)| b.cols.get()).collect();
     assert_eq!(widths, vec![40, 20, 65]);
 }
@@ -527,7 +544,7 @@ fn tiled_of(got: &Layout) -> &[(Path, Area)] {
 proptest! {
     #[test]
     fn layout_fills_the_area((w, ps, a) in setup()) {
-        let got = layout(&w, None, &ps, a);
+        let got = layout(&w, None, &o(&ps), a);
         if !got.drawn.is_empty() {
             prop_assert!(fills(&got.drawn, a));
         }
@@ -535,22 +552,22 @@ proptest! {
 
     #[test]
     fn adopt_draws_what_the_default_draws((tab, ps) in levelled_tab(), a in any_area()) {
-        let adopted = adopt(&tab, &ps);
-        prop_assert_eq!(layout(&tab, Some(&adopted), &ps, a), layout(&tab, None, &ps, a));
+        let adopted = adopt(&tab, &o(&ps));
+        prop_assert_eq!(layout(&tab, Some(&adopted), &o(&ps), a), layout(&tab, None, &o(&ps), a));
     }
 
     #[test]
     fn adopt_is_normal((tab, ps) in levelled_tab()) {
-        prop_assert!(check(&tab, &adopt(&tab, &ps)).is_ok());
+        prop_assert!(check(&tab, &adopt(&tab, &o(&ps))).is_ok());
     }
 
     #[test]
     fn settle_is_normal_and_idempotent((arrangement, live) in arranged_and_live()) {
         let tab = p("/s");
         prop_assert!(check(&tab, &arrangement).is_ok());
-        let settled = settle(&arrangement, &tab, &live);
+        let settled = settle(&arrangement, &tab, &o(&live));
         prop_assert!(check(&tab, &settled).is_ok());
-        prop_assert_eq!(settle(&settled, &tab, &live), settled);
+        prop_assert_eq!(settle(&settled, &tab, &o(&live)), settled);
     }
 
     #[test]
@@ -558,7 +575,7 @@ proptest! {
         (arrangement, live) in arranged_and_live(),
         a in any_area(),
     ) {
-        let got = layout(&p("/s"), Some(&arrangement), &live, a);
+        let got = layout(&p("/s"), Some(&arrangement), &o(&live), a);
         let shown: Vec<&Path> = live.iter().filter(|q| !arrangement.hidden.contains(q)).collect();
         let mut drawn: Vec<&Path> = got.drawn.iter().map(|(q, _)| q).collect();
         drawn.sort();
@@ -578,7 +595,7 @@ proptest! {
         (arrangement, live) in arranged_and_live(),
         a in any_area(),
     ) {
-        let got = layout(&p("/s"), Some(&arrangement), &live, a);
+        let got = layout(&p("/s"), Some(&arrangement), &o(&live), a);
         if !tiled_of(&got).is_empty() {
             prop_assert!(fills(tiled_of(&got), a));
         }
@@ -590,7 +607,7 @@ proptest! {
         (row, col, rows, cols) in (0..u16::MAX, 0..u16::MAX, any_cells(), any_cells()),
     ) {
         let a = Area { row, col, rows, cols };
-        let got = layout(&p("/"), Some(&floating(float.clone())), &[p("/b")], a);
+        let got = layout(&p("/"), Some(&floating(float.clone())), &o(&[p("/b")]), a);
         prop_assert_eq!(got.floating, 1);
         prop_assert_eq!(got.drawn.len(), 1);
         let inside = got.drawn[0].1;
@@ -609,7 +626,7 @@ proptest! {
 
     #[test]
     fn children_sit_right_of_their_process((w, ps, a) in setup()) {
-        let got = layout(&w, None, &ps, a);
+        let got = layout(&w, None, &o(&ps), a);
         let tab = tab_of(&w, &ps);
         for (top, at) in &got.drawn {
             let is_top = !tab.iter().any(|q| top.is_below(q));
@@ -624,7 +641,7 @@ proptest! {
 
     #[test]
     fn layout_leaves_out_only_for_room((w, ps, a) in setup()) {
-        let got = layout(&w, None, &ps, a);
+        let got = layout(&w, None, &o(&ps), a);
         let tab = tab_of(&w, &ps);
         prop_assert_eq!(got.drawn.len() + got.left, tab.len());
         let tops: Vec<&Path> = tab.iter().filter(|q| !tab.iter().any(|o| q.is_below(o))).collect();

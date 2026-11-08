@@ -8,7 +8,9 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use wire::Path;
-use workspaces::{Code, Command, Event, Folder, Kind, Output, Process, Size, Status};
+use workspaces::{
+    Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
+};
 
 fn opened() -> Folder {
     Folder::parse("/work").expect("a folder")
@@ -21,6 +23,7 @@ fn p(text: &str) -> Path {
 fn changed(path: &str, argv: &[&str], status: Status) -> Input {
     Input::Watched(Event::Changed(Process {
         path: p(path),
+        label: label_of(&p(path)),
         command: argv[1..]
             .iter()
             .fold(Command::new(argv[0]), |c, a| c.arg(*a)),
@@ -34,9 +37,19 @@ fn changed(path: &str, argv: &[&str], status: Status) -> Input {
 fn session(path: &str) -> Input {
     Input::Watched(Event::Changed(Process {
         path: p(path),
+        label: label_of(&p(path)),
         command: Command::new("claude"),
         status: Status::Running,
         kind: Kind::Session,
+        folder: opened(),
+    }))
+}
+
+/// The project at `path`, labelled `label`.
+fn project(path: &str, label: &str) -> Input {
+    Input::Watched(Event::Project(Project {
+        path: p(path),
+        label: Label::parse(label).expect("a label"),
         folder: opened(),
     }))
 }
@@ -103,22 +116,28 @@ fn the_example_tab() {
     let model = showing(
         42,
         120,
-        &["/proj", "/"],
+        &["/godel/proj", "/"],
         vec![
-            session("/proj"),
-            changed("/proj/tests", &["cargo", "test"], RUNNING),
-            changed("/proj/shell", &["sh"], RUNNING),
-            changed("/proj/docs", &["less", "design.md"], RUNNING),
+            project("/godel", "godel"),
+            session("/godel/proj"),
+            changed("/godel/proj/tests", &["cargo", "test"], RUNNING),
+            changed("/godel/proj/shell", &["sh"], RUNNING),
+            changed("/godel/proj/docs", &["less", "design.md"], RUNNING),
             changed("/board", &["sh"], RUNNING),
         ],
     );
     let model = feed(
         model,
         [
-            screen("/proj", 40, 64, "agent: reading the design\r\n> _"),
-            screen("/proj/shell", 13, 32, "$ ls\r\nCargo.toml"),
-            screen("/proj/tests", 14, 32, "running 12 tests\r\ntest ok"),
-            screen("/proj/docs", 13, 32, "# Design\r\n\r\nOne part at a time."),
+            screen("/godel/proj", 40, 64, "agent: reading the design\r\n> _"),
+            screen("/godel/proj/shell", 13, 32, "$ ls\r\nCargo.toml"),
+            screen("/godel/proj/tests", 14, 32, "running 12 tests\r\ntest ok"),
+            screen(
+                "/godel/proj/docs",
+                13,
+                32,
+                "# Design\r\n\r\nOne part at a time.",
+            ),
         ],
     );
     insta::assert_snapshot!(shown(&model, 42, 120));
@@ -279,7 +298,7 @@ fn a_wide_typed_line_keeps_off_the_keys() {
         model(),
         [
             Input::Key(PREFIX),
-            key('a'),
+            key('w'),
             Input::Paste("abcdefghij".into()),
             code(KeyCode::Enter),
         ],
@@ -341,7 +360,7 @@ fn a_cut_label_ends_in_an_ellipsis() {
             model,
             [
                 Input::Key(PREFIX),
-                key('a'),
+                key('w'),
                 Input::Paste(name.into()),
                 code(KeyCode::Enter),
             ],
@@ -367,13 +386,15 @@ fn row(buffer: &Buffer, y: u16) -> String {
 
 #[test]
 fn the_foot_bar_is_always_drawn() {
-    let model = || showing(24, 110, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 110), 23);
+    let model = || showing(24, 140, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 140), 23);
     assert!(foot(vec![]).contains("Ctrl+Space"));
     let keys = foot(vec![Input::Key(PREFIX)]);
     for word in [
+        "w  project",
         "a  session",
         "s  process",
+        "l  rename",
         "p  panel",
         "f  fold",
         "c  close",
@@ -385,7 +406,9 @@ fn the_foot_bar_is_always_drawn() {
     }
     let panel = foot(vec![Input::Key(PREFIX), key('p')]);
     assert!(
-        panel.contains("Enter  open") && panel.contains("Esc  leave"),
+        panel.contains("Enter  open")
+            && panel.contains("l  rename")
+            && panel.contains("Esc  leave"),
         "{panel}"
     );
     assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc  cancel"));
@@ -404,57 +427,73 @@ fn the_foot_bar_is_always_drawn() {
 
 #[test]
 fn an_empty_tab_says_what_to_press() {
+    // `/` asks for a project, and a project's tab for a session in it.
     let model = showing(24, 100, &["/"], vec![session("/api")]);
-    // At 60 columns the foot has no room for the word `session`.
+    // At 60 columns the foot has no room for the word `project`.
+    for cols in [60, 100] {
+        let text = shown(&model, 24, cols);
+        assert!(text.contains("Ctrl+Space, then w: new project"), "{text}");
+    }
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
     for cols in [60, 100] {
         let text = shown(&model, 24, cols);
         assert!(text.contains("Ctrl+Space, then a: new session"), "{text}");
     }
     let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-    assert!(!shown(&model, 24, 100).contains("a new session"));
+    assert!(!shown(&model, 24, 100).contains("then w"));
 }
 
 #[test]
 fn the_panel_shows_the_tree() {
+    // Ids that sort against the labels, so the order seen is the labels'.
     let procs = || {
         vec![
-            changed("/board", &["sh"], RUNNING),
-            session("/api"),
-            changed("/api/tests", &["sh"], RUNNING),
+            changed("/b1", &["sh"], RUNNING),
+            project("/g", "godel"),
+            project("/a", "web"),
+            session("/g/k2"),
+            changed("/g/k2/t1", &["sh"], RUNNING),
+            session("/g/k1"),
+            session("/old"),
         ]
     };
-    let panel = |model: &Model| -> String {
+    let panel = |model: &Model| -> Vec<String> {
         let buffer = buffer(model, 24, 100);
         (1..23)
-            .map(|y| row(&buffer, y).chars().take(24).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
+            .map(|y| row(&buffer, y).chars().take(23).collect::<String>())
+            .map(|line| line.trim_end().to_string())
+            .filter(|line| !line.is_empty())
+            .collect()
     };
     let model = showing(24, 100, &["/"], procs());
-    let text = panel(&model);
-    for word in ["/", "board", "\u{25c6} api", "tests"] {
-        assert!(text.contains(word), "{text}");
-    }
-    // `/api` is the row after `/`: folding it hides its process and keeps the fold.
-    let folded = feed(
-        model,
+    assert_eq!(
+        panel(&model),
         [
-            Input::Key(PREFIX),
-            key('p'),
-            code(KeyCode::Down),
-            key(' '),
-            code(KeyCode::Esc),
-        ],
+            "\u{25be} /",
+            "    b1",
+            "\u{25be} godel",
+            "    \u{25c6} k1",
+            "  \u{25be} \u{25c6} k2",
+            "      t1",
+            "  web",
+            "older",
+            "  \u{25c6} old",
+        ]
     );
-    let text = panel(&folded);
+    // `k2` is the fifth row: folding it hides its process and keeps the fold.
+    let mut keys = vec![Input::Key(PREFIX), key('p')];
+    keys.extend((0..4).map(|_| code(KeyCode::Down)));
+    keys.extend([key(' '), code(KeyCode::Esc)]);
+    let folded = feed(model, keys);
+    let text = panel(&folded).join("\n");
     assert!(
-        text.contains("\u{25c6} api") && !text.contains("tests"),
+        text.contains("\u{25b8} \u{25c6} k2") && !text.contains("t1"),
         "{text}"
     );
-    let model = feed(folded, [changed("/api/more", &["sh"], RUNNING)]);
-    assert!(!panel(&model).contains("more"));
+    let model = feed(folded, [changed("/g/k2/more", &["sh"], RUNNING)]);
+    assert!(!panel(&model).join("\n").contains("more"));
     let hidden = feed(model, [Input::Key(PREFIX), key('f')]);
-    assert!(!panel(&hidden).contains("api"));
+    assert!(!panel(&hidden).join("\n").contains("godel"));
 }
 
 /// A frontend drawing one process with an RGB cell.
@@ -568,30 +607,41 @@ fn whole_foot(cols: usize, left: &str, keys: &str) -> String {
 /// A key past the edge is cut, not moved, so a foot of 22 columns and one too
 /// wide for them draw alike at 22: the column more tells them apart.
 #[test]
-fn the_widest_foot_fits_22_columns() {
+fn the_widest_foot_fits_26_columns() {
     let foot = |cols: u16, inputs: Vec<Input>| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&feed(model, inputs), 24, cols), 23)
     };
     let prefix = || vec![Input::Key(PREFIX)];
     let then = |c: char| vec![Input::Key(PREFIX), key(c)];
-    for (inputs, keys) in [
-        (prefix(), " a s p f c t n m r e q"),
-        (then('p'), " \u{2191}\u{2193} Enter Space e Esc"),
-        (then('m'), " arrows h f d Esc"),
+    // Each mode's keys alone, at their own width, the prefix's the widest.
+    for (inputs, keys, cols) in [
+        (prefix(), " w a s l p f c t n m r e q", 26),
+        (then('p'), " \u{2191}\u{2193} Enter Space l e Esc", 23),
+        (then('m'), " arrows h f d Esc", 17),
     ] {
-        assert_eq!(foot(22, inputs.clone()), format!("{keys:<22}"));
-        assert_eq!(foot(23, inputs), format!("{keys:<23}"));
+        assert!(cols <= 26);
+        // Every key placed within the columns, not cut by the edge.
+        let model = feed(
+            showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]),
+            inputs.clone(),
+        );
+        let placed = mux_frontend_tui::logic::chrome::foot(&model, cols);
+        let end = placed.last().map_or(0, |p| p.x + p.width);
+        assert!(end <= cols, "{keys}: {end} columns");
+        let width = usize::from(cols);
+        assert_eq!(foot(cols, inputs.clone()), format!("{keys:<width$}"));
+        assert_eq!(foot(cols + 1, inputs), format!("{keys:<0$}", width + 1));
     }
     for (inputs, left, keys) in [
-        (then('a'), "session name: ", " Enter  ok  Esc"),
-        (then('e'), "end /a? ", " y  end  other"),
+        (then('w'), "project name: ", " Enter  ok  Esc"),
+        (then('e'), "end a? ", " y  end  other"),
     ] {
         assert_eq!(foot(22, inputs.clone()), whole_foot(22, left, keys));
         assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
     }
-    assert_eq!(foot(22, vec![]), " Ctrl+Space  menu  a s");
-    assert_eq!(foot(21, prefix()), " a s p f c t n m r e ");
+    assert_eq!(foot(26, vec![]), " Ctrl+Space  menu  w a s l");
+    assert_eq!(foot(25, prefix()), " w a s l p f c t n m r e ");
 }
 
 #[test]
@@ -617,7 +667,7 @@ fn a_long_line_shows_its_end_and_a_confirm_its_count() {
         ],
     );
     let model = feed(model, [Input::Key(PREFIX), key('e')]);
-    assert!(row(&buffer(&model, 24, 60), 23).contains("end /a and 2 below it?"));
+    assert!(row(&buffer(&model, 24, 60), 23).contains("end a and 2 below it?"));
 }
 
 /// A frontend on a terminal of `rows` x `cols`, showing `/` arranged by
@@ -672,7 +722,7 @@ fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     };
     assert_eq!(
         foot(vec![Input::Key(PREFIX)]).trim(),
-        "a  session  s  process  p  panel  f  fold  c  close  t  tab  n  pane  m r e q"
+        "w  project  a  session  s  process  l  rename  p  panel  f  fold  c t n m r e q"
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),
@@ -742,7 +792,7 @@ fn an_all_hidden_tab_says_how_to_bring_one_back() {
 fn a_hidden_row_is_quiet() {
     let hiding = Arrangement {
         hidden: vec![p("/board")],
-        ..adopt(&Path::root(), &[p("/a")])
+        ..adopt(&Path::root(), &named(&[p("/a")]))
     };
     let procs = vec![
         changed("/a", &["sh"], RUNNING),
@@ -956,4 +1006,69 @@ fn a_float_on_any_small_terminal_draws() {
             shown(&model, rows, cols);
         }
     }
+}
+
+/// `paths` labelled by their last segment, as the tree names them.
+fn named(paths: &[Path]) -> mux::Ordered {
+    mux::Ordered::by_label(paths.iter().map(|path| {
+        let name = path.segments().last().map_or("/", |s| s.as_str());
+        (path.clone(), name.to_string())
+    }))
+}
+
+/// The label a test gives the node at `path`: its last segment, cut to a
+/// label's length.
+fn label_of(path: &Path) -> Label {
+    let last = path.segments().last().map_or("/", |s| s.as_str());
+    Label::parse(last.chars().take(64).collect::<String>()).expect("a label")
+}
+
+/// Every name shown is a label, never a path: the tabs, the panel, a line's
+/// label and the end's confirmation, with ids that are not the labels.
+#[test]
+fn names_shown_are_labels() {
+    let model = || {
+        let shell = Input::Watched(Event::Changed(Process {
+            path: p("/p1/x1"),
+            label: Label::parse("shell").expect("a label"),
+            command: Command::new("sh"),
+            status: RUNNING,
+            kind: Kind::Plain,
+            folder: opened(),
+        }));
+        showing(24, 100, &["/p1", "/"], vec![project("/p1", "godel"), shell])
+    };
+    let drawn = buffer(&model(), 24, 100);
+    let tab_line = row(&drawn, 0);
+    assert!(
+        tab_line.contains(" godel ") && !tab_line.contains("p1"),
+        "{tab_line}"
+    );
+    let panel = row(&drawn, 3);
+    assert!(panel.contains("shell") && !panel.contains("x1"), "{panel}");
+    for (keys, said) in [
+        (vec![Input::Key(PREFIX), key('s')], "start in godel: "),
+        (vec![Input::Key(PREFIX), key('l')], "rename shell: "),
+        (vec![Input::Key(PREFIX), key('e')], "end shell? "),
+    ] {
+        let foot = row(&buffer(&feed(model(), keys), 24, 100), 23);
+        assert!(foot.starts_with(said) && !foot.contains("x1"), "{foot}");
+    }
+}
+
+/// The tab line draws the view's tabs in the order opened, not by label.
+#[test]
+fn tabs_are_drawn_in_the_order_opened() {
+    let model = showing(
+        24,
+        100,
+        &["/p1", "/", "/p2"],
+        vec![project("/p1", "zeta"), project("/p2", "alpha")],
+    );
+    let tab_line = row(&buffer(&model, 24, 100), 0);
+    let at = |label: &str| tab_line.find(label).expect("the tab drawn");
+    assert!(
+        at(" zeta ") < at(" / ") && at(" / ") < at(" alpha "),
+        "{tab_line}"
+    );
 }

@@ -7,7 +7,7 @@ use crate::{Caller, Refused};
 /// The kinds of call, by what they reach.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Reach {
-    /// `start`, `run`, `end`: a path below the caller.
+    /// `run`, `end`, `rename`: a path below the caller.
     Control,
     /// `attach`, `watch`: a path at or below the caller's workspace.
     View,
@@ -16,7 +16,7 @@ pub(crate) enum Reach {
 }
 
 /// `OutOfReach` unless the rule lets `caller` touch `path`. The user, `/`,
-/// reaches every path with every call, but no process is ever at `/`.
+/// reaches every node with every call, but no node is ever at `/`.
 pub(crate) fn check(reach: Reach, caller: &Caller, path: &Path) -> Result<(), Refused> {
     let reaches = match reach {
         Reach::Control if path.is_root() => false,
@@ -26,6 +26,17 @@ pub(crate) fn check(reach: Reach, caller: &Caller, path: &Path) -> Result<(), Re
         Reach::Input => path == caller,
     };
     if reaches {
+        Ok(())
+    } else {
+        Err(Refused::OutOfReach)
+    }
+}
+
+/// `OutOfReach` unless `caller` controls what is made directly below
+/// `parent`: the user, or a caller `parent` is at or below. So only the
+/// user makes what is directly under `/`.
+pub(crate) fn check_made(caller: &Caller, parent: &Path) -> Result<(), Refused> {
+    if caller.is_root() || parent.is_at_or_below(caller) {
         Ok(())
     } else {
         Err(Refused::OutOfReach)
@@ -58,6 +69,21 @@ mod tests {
         assert!(!reaches(Reach::View, "/a/b/c", "/a/bc"));
         assert!(!reaches(Reach::View, "/a/b", "/"));
         assert!(reaches(Reach::View, "/a", "/"));
+    }
+
+    #[test]
+    fn what_is_made_is_controlled_by_the_caller() {
+        let made = |caller, parent| {
+            let p = |t| Path::parse(t).unwrap();
+            check_made(&p(caller), &p(parent)).is_ok()
+        };
+        assert!(made("/", "/"));
+        assert!(made("/", "/p/s"));
+        assert!(!made("/p", "/"));
+        assert!(made("/p/s", "/p/s"));
+        assert!(made("/p/s", "/p/s/x"));
+        assert!(!made("/p/s", "/p"));
+        assert!(!made("/p/s", "/p/t"));
     }
 
     #[test]

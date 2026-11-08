@@ -17,36 +17,59 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use wire::{Bytes, Call, Describe, Fault, Kind, Path};
 
-use crate::ports::{Answer, Holders, Scope, Tree};
+use crate::ports::{Answer, Holders, Ids, Scope, Tree};
 use crate::{
-    Caller, Code, Command, Daemon, Error, Event, Failed, Folder, Kind as ProcessKind, Output,
-    Process, Refused, Size, Status, Stream,
+    Caller, Code, Command, Daemon, Error, Event, Failed, Folder, Kind as ProcessKind, Label,
+    Output, Process, Project, Refused, Size, Status, Stream,
 };
 
 /// Every call the daemon serves, by its name in the contract.
 pub fn describe() -> Describe {
     let path = "The process's path.";
+    let label = "What the user sees: 1 to 64 characters, no control or unseen characters, trimmed.";
     let calls = vec![
         Call::new(
-            "start",
-            "Starts the command at the path, on a terminal of the size or 24 by 80.",
+            "make",
+            "Makes a project directly under /, at a path drawn here; the user's alone.",
         )
-        .param::<Path>("path", path)
+        .param::<Label>("label", label)
+        .param::<Folder>("folder", "Where what starts in it starts, an absolute path.")
+        .returns::<Project>(),
+        Call::new(
+            "start",
+            "Starts the command below the parent, at a path drawn here, on a terminal of the size or 24 by 80.",
+        )
+        .param::<Path>("parent", "Where it goes: /, a project, or a session.")
+        .param::<Label>("label", label)
         .param::<Command>("command", "What to run.")
         .param::<ProcessKind>("kind", "What it is in the tree.")
-        .optional::<Folder>("folder", "A session's folder, an absolute path, or the root if none.")
+        .optional::<Folder>(
+            "folder",
+            "A session's folder, an absolute path, or its project's if none.",
+        )
         .optional::<Size>("size", "The terminal's size.")
         .returns::<Process>(),
         Call::new(
             "run",
-            "Starts the process's kept command again, on a terminal of the size or 24 by 80.",
+            "Starts the process again, saved or exited: the command, kept in place of its own, or its kept command, on a terminal of the size or 24 by 80.",
         )
         .param::<Path>("path", path)
+        .optional::<Command>("command", "What to run in place of the kept command.")
         .optional::<Size>("size", "The terminal's size.")
         .returns::<Process>(),
-        Call::new("end", "Ends every process at or below the path.")
-            .param::<Path>("path", "Where to end.")
-            .returns::<()>(),
+        Call::new(
+            "rename",
+            "Gives the project or process at the path a new label, changing nothing else.",
+        )
+        .param::<Path>("path", "What to label.")
+        .param::<Label>("label", label)
+        .returns::<()>(),
+        Call::new(
+            "end",
+            "Ends every project and process at or below the path.",
+        )
+        .param::<Path>("path", "Where to end.")
+        .returns::<()>(),
         Call::new("send", "Queues the bytes as input for the process.")
             .param::<Path>("path", path)
             .param::<Bytes>("bytes", "The input.")
@@ -63,7 +86,7 @@ pub fn describe() -> Describe {
         .streams::<Output>(),
         Call::new(
             "watch",
-            "Every process at or below the path as it is now, Live, then each change as it happens.",
+            "Every project and process at or below the path as it is now, Live, then each change as it happens.",
         )
         .param::<Path>("path", "Where to watch.")
         .streams::<Event>(),
@@ -74,10 +97,18 @@ pub fn describe() -> Describe {
     }
 }
 
+/// What `make` takes.
+#[derive(Deserialize)]
+struct Make {
+    label: Label,
+    folder: Folder,
+}
+
 /// What `start` takes.
 #[derive(Deserialize)]
 struct Start {
-    path: Path,
+    parent: Path,
+    label: Label,
     command: Command,
     kind: ProcessKind,
     folder: Option<Folder>,
@@ -88,7 +119,15 @@ struct Start {
 #[derive(Deserialize)]
 struct Again {
     path: Path,
+    command: Option<Command>,
     size: Option<Size>,
+}
+
+/// What `rename` takes.
+#[derive(Deserialize)]
+struct Rename {
+    path: Path,
+    label: Label,
 }
 
 /// What `end`, `attach` and `watch` take.
@@ -111,7 +150,7 @@ struct Resize {
     size: Size,
 }
 
-impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
+impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
     /// Answers a call [`describe`] accepted, made as `caller`, `params` as
     /// its schemas say.
     pub async fn answer(
@@ -121,16 +160,24 @@ impl<S: Scope, H: Holders, T: Tree> Daemon<S, H, T> {
         params: Map<String, Value>,
     ) -> Result<Answer, Fault> {
         match method {
+            "make" => {
+                let p: Make = wire::decode(params)?;
+                value(self.make(caller, p.label, p.folder).await)
+            }
             "start" => {
                 let p: Start = wire::decode(params)?;
-                value(
-                    self.start(caller, &p.path, p.command, p.kind, p.folder, p.size)
-                        .await,
-                )
+                let started = self.start(
+                    caller, &p.parent, p.label, p.command, p.kind, p.folder, p.size,
+                );
+                value(started.await)
             }
             "run" => {
                 let p: Again = wire::decode(params)?;
-                value(self.run(caller, &p.path, p.size).await)
+                value(self.run(caller, &p.path, p.command, p.size).await)
+            }
+            "rename" => {
+                let p: Rename = wire::decode(params)?;
+                value(self.rename(caller, &p.path, p.label).await)
             }
             "end" => {
                 let p: At = wire::decode(params)?;
@@ -262,11 +309,17 @@ pub(crate) struct WireProcess {
 }
 
 impl WireProcess {
-    /// The process it is, if its command is one, of the kind and folder
-    /// the daemon has for it: a holder knows neither.
-    pub(crate) fn process(self, kind: ProcessKind, folder: Folder) -> Result<Process, Error> {
+    /// The process it is, if its command is one, of the label, kind and
+    /// folder the daemon has for it: a holder knows none of them.
+    pub(crate) fn process(
+        self,
+        label: Label,
+        kind: ProcessKind,
+        folder: Folder,
+    ) -> Result<Process, Error> {
         Ok(Process {
             path: self.path,
+            label,
             command: self.command.command()?,
             status: self.status.into(),
             kind,
@@ -448,6 +501,7 @@ fn name(why: Refused) -> &'static str {
     match why {
         Refused::OutOfReach => "OutOfReach",
         Refused::NotHere => "NotHere",
+        Refused::Taken => "Taken",
         Refused::Exists => "Exists",
         Refused::Ending => "Ending",
         Refused::Unknown => "Unknown",
@@ -457,7 +511,7 @@ fn name(why: Refused) -> &'static str {
 }
 
 /// Every refusal, to find one by its name (`every_refusal_round_trips`).
-const REFUSALS: [Refused; 7] = [
+const REFUSALS: [Refused; 8] = [
     Refused::OutOfReach,
     Refused::Exists,
     Refused::Ending,
@@ -465,6 +519,7 @@ const REFUSALS: [Refused; 7] = [
     Refused::NotRunning,
     Refused::NotReading,
     Refused::NotHere,
+    Refused::Taken,
 ];
 
 /// An error as wire carries it: a refusal by its name, with its definition
@@ -498,6 +553,7 @@ mod tests {
         let place = |why: Refused| match why {
             Refused::OutOfReach => 0,
             Refused::NotHere => 6,
+            Refused::Taken => 7,
             Refused::Exists => 1,
             Refused::Ending => 2,
             Refused::Unknown => 3,
@@ -522,6 +578,7 @@ mod tests {
     fn processes_round_trip() {
         let process = Process {
             path: Path::parse("/a").unwrap(),
+            label: Label::parse("a").unwrap(),
             command: Command::new("sh").arg("-c").env("K", "V"),
             status: Status::Exited(Code::Exit(3)),
             kind: ProcessKind::Session,
@@ -534,8 +591,8 @@ mod tests {
         };
         let value = serde_json::to_value(held).unwrap();
         let back: WireProcess = serde_json::from_value(value).unwrap();
-        let (kind, folder) = (process.kind, process.folder.clone());
-        assert_eq!(back.process(kind, folder).unwrap(), process);
+        let (label, kind, folder) = (process.label.clone(), process.kind, process.folder.clone());
+        assert_eq!(back.process(label, kind, folder).unwrap(), process);
         let none = WireCommand {
             argv: Vec::new(),
             env: Vec::new(),

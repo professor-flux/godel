@@ -236,14 +236,24 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             let value = json!({"path": Path::root().to_string()});
             (Daemon::Workspaces, "watch", value, Some(Held::Tree))
         }
+        Op::Make { label, folder } => {
+            let value = json!({"label": label, "folder": folder});
+            (Daemon::Workspaces, "make", value, None)
+        }
         Op::Start {
-            path,
+            parent,
+            label,
             command,
             kind,
             folder,
             size,
         } => {
-            let mut value = json!({"path": path.to_string(), "command": command, "kind": kind});
+            let mut value = json!({
+                "parent": parent.to_string(),
+                "label": label,
+                "command": command,
+                "kind": kind,
+            });
             if let Some(folder) = folder {
                 value["folder"] = json!(folder);
             }
@@ -252,6 +262,10 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
         Op::Run { path, size } => {
             let value = json!({"path": path.to_string()});
             (Daemon::Workspaces, "run", sized(value, *size), None)
+        }
+        Op::Rename { path, label } => {
+            let value = json!({"path": path.to_string(), "label": label});
+            (Daemon::Workspaces, "rename", value, None)
         }
         Op::End(path) => (
             Daemon::Workspaces,
@@ -368,8 +382,8 @@ struct Calls {
     mux: mpsc::UnboundedSender<(Op, Request)>,
     /// Workspaces' `send` and `resize`, which answer at once.
     workspaces: mpsc::UnboundedSender<(Op, Request)>,
-    /// Workspaces' `start`, `run` and `end`, which can take seconds, on a
-    /// connection apart, so typing never waits for them.
+    /// Workspaces' `make`, `start`, `run`, `rename` and `end`, which can take
+    /// seconds, on a connection apart, so typing never waits for them.
     processes: mpsc::UnboundedSender<(Op, Request)>,
     held: BTreeMap<Held, AbortHandle>,
     serials: Serials,
@@ -426,9 +440,14 @@ impl Calls {
         let Some(held) = request.holds.clone() else {
             let caller = match (request.daemon, &op) {
                 (Daemon::Mux, _) => &self.mux,
-                (Daemon::Workspaces, Op::Start { .. } | Op::Run { .. } | Op::End(_)) => {
-                    &self.processes
-                }
+                (
+                    Daemon::Workspaces,
+                    Op::Make { .. }
+                    | Op::Start { .. }
+                    | Op::Run { .. }
+                    | Op::Rename { .. }
+                    | Op::End(_),
+                ) => &self.processes,
                 (Daemon::Workspaces, _) => &self.workspaces,
             };
             // The caller ends only with the frontend.

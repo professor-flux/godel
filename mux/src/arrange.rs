@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use wire::Path;
 
 use crate::layout::{Area, cells, fit, groups, members};
+use crate::order::Ordered;
 use crate::view::Refused;
 
 /// A child's share of its split, relative to its siblings.
@@ -121,7 +122,7 @@ pub fn check(tab: &Path, arrangement: &Arrangement) -> Result<(), Refused> {
 /// side. Tops of which only some have children are flattened to stay normal,
 /// each group keeping its three shares, so that tab's rounding differs from
 /// the default's; no tab the levels allow is one.
-pub fn adopt(tab: &Path, processes: &[Path]) -> Arrangement {
+pub fn adopt(tab: &Path, processes: &Ordered) -> Arrangement {
     let groups = groups(&members(tab, processes));
     let alone = if groups.iter().all(|(_, below)| below.is_empty()) {
         Weight::MIN
@@ -145,9 +146,9 @@ pub fn adopt(tab: &Path, processes: &[Path]) -> Arrangement {
 }
 
 /// `arrangement` for the `processes` at or below `tab` as they are now: paths
-/// gone are dropped, and new ones tiled at the end of the root split, in tree
+/// gone are dropped, and new ones tiled at the end of the root split, in label
 /// order. A path hidden or floating is not new.
-pub fn settle(arrangement: &Arrangement, tab: &Path, processes: &[Path]) -> Arrangement {
+pub fn settle(arrangement: &Arrangement, tab: &Path, processes: &Ordered) -> Arrangement {
     let live = members(tab, processes);
     let placed = paths(arrangement);
     let new = live.iter().copied().filter(|path| !placed.contains(path));
