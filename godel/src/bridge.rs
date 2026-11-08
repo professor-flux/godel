@@ -5,9 +5,10 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
 use bridge::{
-    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, is_message, line, resumes,
-    run, settings,
+    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, answer, is_message, line,
+    name, resumes, run, settings, shown,
 };
+use bridge_names_workspaces::WorkspacesNames;
 use bridge_topics_hub::HubTopics;
 use serde_json::Value;
 use wire::{Build, Path};
@@ -99,22 +100,30 @@ fn holds_a_message(path: &std::path::Path) -> bool {
         .any(|line| is_message(&line))
 }
 
-/// Runs the moment on stdin; whatever fails, the agent is left to go on.
+/// Runs the moment on stdin, and names the session after its label at a
+/// moment that can; whatever fails, the agent is left to go on.
 pub async fn hook(build: Build) -> ExitCode {
-    if let Some(session) = session()
-        && let Some(event) = given()
-        && let Some(moment) = Moment::read(&event)
-        && let Some(mut topics) = topics(&session, build)
-        && let Some(told) = run(
-            &mut topics,
-            &session,
-            &moment,
-            Conversation::read(&event).as_ref(),
-        )
-        .await
-    {
+    let (Some(session), Some(event)) = (session(), given()) else {
+        return ExitCode::SUCCESS;
+    };
+    let Some(moment) = Moment::read(&event) else {
+        return ExitCode::SUCCESS;
+    };
+    let conversation = Conversation::read(&event);
+    let told = async {
+        let mut topics = topics(&session, build.clone())?;
+        run(&mut topics, &session, &moment, conversation.as_ref()).await
+    };
+    // Read beside the hub's calls, so the two deadlines overlap.
+    let retitle = async {
+        let socket = socket_path("workspaces").ok()?;
+        let mut names = WorkspacesNames::new(socket, build.clone());
+        name(&mut names, &session, &moment, shown(&event)).await
+    };
+    let (told, retitle) = tokio::join!(told, retitle);
+    if let Some(answer) = answer(told, retitle) {
         // A harness that left has no use for it.
-        let _ = write!(std::io::stdout(), "{told}");
+        let _ = write!(std::io::stdout(), "{answer}");
     }
     ExitCode::SUCCESS
 }

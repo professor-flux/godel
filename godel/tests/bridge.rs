@@ -21,6 +21,8 @@ const MESSAGE: &str = "{\"type\":\"permission-mode\"}\n{\"type\":\"user\",\"mess
 struct Home {
     dir: tempfile::TempDir,
     daemon: Option<Child>,
+    /// A project the test made, ended when the test ends.
+    made: Option<String>,
 }
 
 impl Home {
@@ -38,7 +40,11 @@ impl Home {
                 std::os::unix::fs::symlink(real.join(name), run.join(name)).unwrap();
             }
         }
-        Home { dir, daemon: None }
+        Home {
+            dir,
+            daemon: None,
+            made: None,
+        }
     }
 
     fn command(&self) -> Command {
@@ -172,6 +178,43 @@ impl Home {
         bin
     }
 
+    /// Makes the project `label`, as the user, and gives its path.
+    fn make(&mut self, label: &str) -> String {
+        let folder = self.dir.path().join(label);
+        let folder = folder.to_str().unwrap();
+        let made = self.godel(&["workspaces", "make", label, folder, "--json"]);
+        assert!(made.status.success(), "{made:?}");
+        let project: Value = serde_json::from_slice(&made.stdout).unwrap();
+        let path = project["path"].as_str().unwrap().to_owned();
+        self.made = Some(path.clone());
+        path
+    }
+
+    /// Starts a session labelled `label` in `project`, and gives its path.
+    fn start_session(&self, project: &str, label: &str) -> String {
+        let command = json!({"argv": ["sleep", "600"], "env": []}).to_string();
+        let words = [
+            "workspaces",
+            "start",
+            project,
+            label,
+            &command,
+            r#""Session""#,
+            "--json",
+        ];
+        let started = self.godel(&words);
+        assert!(started.status.success(), "{started:?}");
+        let process: Value = serde_json::from_slice(&started.stdout).unwrap();
+        process["path"].as_str().unwrap().to_owned()
+    }
+
+    /// What the hook prints for `input`, as `session`.
+    fn hook_as(&self, session: &str, input: &Value) -> String {
+        let output = self.verb(Some(session), "hook", input);
+        assert!(output.status.success(), "{output:?}");
+        text(&output)
+    }
+
     fn read(&self, name: &str) -> String {
         std::fs::read_to_string(self.dir.path().join(name)).unwrap()
     }
@@ -190,6 +233,10 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        // A failed test must leave no holder in the user's real slice.
+        if let (Some(_), Some(made)) = (&self.daemon, &self.made) {
+            let _ = self.command().args(["workspaces", "end", made]).output();
+        }
         if let Some(daemon) = &mut self.daemon {
             let _ = daemon.kill();
             let _ = daemon.wait();
@@ -234,6 +281,63 @@ fn moments_reach_the_real_hub() {
     );
     home.moment("SessionEnd");
     assert_eq!(home.latest("status"), json!({"state": "ended"}));
+}
+
+/// The title a hook's output sets, and what it tells the agent.
+fn titled(printed: &str) -> (Value, Value) {
+    let output: Value = serde_json::from_str(printed).unwrap();
+    let specific = &output["hookSpecificOutput"];
+    (
+        specific["sessionTitle"].clone(),
+        specific["additionalContext"].clone(),
+    )
+}
+
+#[test]
+fn a_session_is_named_after_its_label_and_a_rename_reaches_it() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    let (title, told) = titled(&home.hook_as(&session, &start));
+    assert_eq!(title, json!("notes/scribe"));
+    let told = told.as_str().unwrap();
+    assert!(told.contains(&format!("{session}/report")), "{told}");
+
+    let shown = json!({"hook_event_name": "UserPromptSubmit", "session_title": "notes/scribe"});
+    assert_eq!(home.hook_as(&session, &shown), "");
+
+    let renamed = home.godel(&["workspaces", "rename", &session, "editor"]);
+    assert!(renamed.status.success(), "{renamed:?}");
+    let (title, told) = titled(&home.hook_as(&session, &shown));
+    assert_eq!(title, json!("notes/editor"));
+    assert_eq!(told, Value::Null);
+}
+
+#[test]
+fn a_hung_hub_and_workspaces_hold_up_a_start_once() {
+    let home = Home::new();
+    let sockets = home.dir.path().join("run").join("godel");
+    std::fs::create_dir_all(&sockets).unwrap();
+    // Listeners that accept nothing: every call waits out its deadline.
+    let _hub = std::os::unix::net::UnixListener::bind(sockets.join("hub.sock")).unwrap();
+    let _workspaces =
+        std::os::unix::net::UnixListener::bind(sockets.join("workspaces.sock")).unwrap();
+    let began = Instant::now();
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    let told = home.hook_as(SESSION, &start);
+    let took = began.elapsed();
+    assert!(told.contains("/notes/report"), "{told}");
+    let (hub, workspaces) = (
+        bridge_topics_hub::DEADLINE,
+        bridge_names_workspaces::DEADLINE,
+    );
+    // Both waited out a deadline, and not one after the other.
+    assert!(took >= hub.max(workspaces), "{took:?}");
+    let margin = hub.min(workspaces) / 4;
+    assert!(took < hub + workspaces - margin, "{took:?}");
 }
 
 #[test]

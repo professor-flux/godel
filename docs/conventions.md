@@ -41,6 +41,7 @@ mux/adapters/views-hub/             crate mux-views-hub
 mux/adapters/frontend-tui/          crate mux-frontend-tui
 bridge/                       core
 bridge/adapters/topics-hub/          crate bridge-topics-hub
+bridge/adapters/names-workspaces/    crate bridge-names-workspaces
 godel/                        binary: wires cores to adapters; every OS process godel starts runs it
 ```
 
@@ -48,7 +49,7 @@ godel/                        binary: wires cores to adapters; every OS process 
   `<component>-<port>-<adapter>`,** in `<component>/adapters/<port>-<adapter>/`.
   The port is what the core needs or offers (`datastore`, `live`, `clock`,
   `terminal`, `screen`, `scope`, `holders`, `tree`, `ids`, `views`, `topics`,
-  `frontend`, `rpc`);
+  `names`, `frontend`, `rpc`);
   the adapter is what fills it (`sqlite`, `tokio`, `system`, `pty`, `vt100`,
   `systemd`, `macos`, `urandom`, `tui`, `socket`), or the part it reaches, as
   `hub` in `workspaces-tree-hub`. Every core is served by its own

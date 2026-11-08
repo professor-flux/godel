@@ -146,6 +146,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bridge-names-workspaces"
+version = "0.0.0"
+dependencies = [
+ "bridge",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wire",
+ "wire-rpc-socket",
+ "workspaces",
+]
+
+[[package]]
 name = "bridge-topics-hub"
 version = "0.0.0"
 dependencies = [
@@ -617,6 +630,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "bridge",
+ "bridge-names-workspaces",
  "bridge-topics-hub",
  "directories",
  "hub",

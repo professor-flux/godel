@@ -46,7 +46,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
-| bridge | what ties one agent CLI to godel: it records the session's state in the hub and teaches the agent to publish its reports, tasks and memories |
+| bridge | what ties one agent CLI to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, and names the session in the agent after its label |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -101,7 +101,8 @@ placed as the [conventions](conventions.md#crates) say.
 ```
 runtime     godel ─────▶ every part and adapter
 
-layer 3     bridge ────▶ hub
+layer 3     bridge ──┬─▶ workspaces
+                     └─▶ hub
 layer 2     mux ─────┬─▶ workspaces
                      └─▶ hub
 layer 1     workspaces ─▶ hub
@@ -313,6 +314,7 @@ user ── keys ──▶ frontend ──▶ mux ──────────
 user ── godel <part> <call> ──── as / ─────────▶ any part
 agent ── godel <part> <call> ── as its path ───▶ any part, within its reach
 bridge ── moments ────── as the agent's path ──▶ hub
+bridge ── its name ────── as the agent's path ──▶ workspaces
 command ── godel <part> <call> ── as itself ───▶ any part, within its reach
 ```
 
@@ -353,6 +355,7 @@ user ──action──▶ frontend ──▶ workspaces           make projects
 workspaces ──▶ hub                                  keep the tree
 
 agent ──▶ bridge ──▶ hub                            publish its state and usage
+                 └─▶ workspaces                     read its label, to name it
 
 agent, command ──▶ godel ──▶ hub                    publish, subscribe
                          ├─▶ workspaces             start, end, rename, watch
@@ -410,7 +413,7 @@ The rules that span parts, each guarded in the part that keeps it:
 |---|---|
 | nothing kept runs again unasked | workspaces test `a_restart_runs_nothing` (workspaces' share, with a fake tree) |
 | a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); mux test `the_topic_holds_the_view_after_each_call` |
-| a bridge calls only as its agent | bridge test `every_call_is_made_as_godel_path` |
+| a bridge calls only as its agent | bridge tests `every_call_is_made_as_godel_path`, `the_parent_is_watched_as_the_session` |
 | only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
 | nothing is made outside the levels of the tree | workspaces test `levels_are_refused_elsewhere` |
@@ -490,8 +493,8 @@ The rules that span parts, each guarded in the part that keeps it:
   is about n² / 5.6 × 10¹². Default: accepted.
 - **Topics an ended node left carry no label,** so a raw hub reading cannot
   say whose they were. Default: accepted.
-- **A label is godel's alone:** an agent's own name for its session, such as
-  Claude Code's `--name` or Remote Control name, stays as it was started.
+- **An agent's own names for its session** follow the label as far as the
+  [bridge](../bridge/docs/design.md#4-open-assumptions) states.
 - **Sessions an older build kept directly under `/`,** and their processes,
   sit outside the levels until the user ends them
   ([workspaces](../workspaces/docs/design.md) §4).

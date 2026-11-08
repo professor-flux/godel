@@ -1,5 +1,5 @@
 [workspace]
-members = ["bridge", "bridge/adapters/topics-hub", "godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/ids-urandom", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-macos", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty", "workspaces/adapters/tree-hub"]
+members = ["bridge", "bridge/adapters/names-workspaces", "bridge/adapters/topics-hub", "godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/ids-urandom", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-macos", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty", "workspaces/adapters/tree-hub"]
 resolver = "3"
 
 [workspace.package]
@@ -31,6 +31,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 vt100 = "0.18.1"
 bridge = { path = "bridge" }
+bridge-names-workspaces = { path = "bridge/adapters/names-workspaces" }
 bridge-topics-hub = { path = "bridge/adapters/topics-hub" }
 hub = { path = "hub" }
 hub-clock-system = { path = "hub/adapters/clock-system" }

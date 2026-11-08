@@ -1,10 +1,12 @@
 //! The bridge: ties one agent CLI to godel through the hub.
 //!
-//! It records a session's state as the harness reports moments, and tells the
-//! agent what to publish. The contract is `bridge/docs/design.md`.
+//! It records a session's state as the harness reports moments, tells the
+//! agent what to publish, and names the session in the agent after its label.
+//! The contract is `bridge/docs/design.md`.
 
 mod conversation;
 mod moment;
+mod name;
 mod settings;
 mod told;
 
@@ -17,6 +19,7 @@ use wire::{Path, Segment, schema_of};
 
 pub use conversation::{Conversation, is_message, resumes};
 pub use moment::{EVENTS, Moment};
+pub use name::{Named, Retitle, answer, retitle, shown, titles};
 pub use settings::{AUTO_MEMORY_OFF, settings};
 pub use told::{LIMIT, rules};
 
@@ -421,6 +424,31 @@ pub async fn run<T: Topics>(
         }
     }
     step.tell
+}
+
+/// The bridge's reach into workspaces, as the session: what it is called.
+pub trait Names: Send {
+    /// The session's label and its project's; none where workspaces does not
+    /// list the session.
+    fn named(
+        &mut self,
+        session: &Session,
+    ) -> impl Future<Output = Result<Option<Named>, Failed>> + Send;
+}
+
+/// The title `moment` sets, read from `names` only at a moment that can set
+/// one; a call that fails sets none, so the agent goes on as it is named.
+pub async fn name<N: Names>(
+    names: &mut N,
+    session: &Session,
+    moment: &Moment,
+    shown: Option<&str>,
+) -> Option<Retitle> {
+    if !titles(moment) {
+        return None;
+    }
+    let named = names.named(session).await.ok().flatten();
+    retitle(moment, named.as_ref(), shown)
 }
 
 /// Publishes the status line's `usage` and gives the line it shows.

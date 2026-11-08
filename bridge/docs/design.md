@@ -4,13 +4,15 @@ The bridge connects one agent CLI, Claude Code, to godel. It records a session's
 state in the hub as the session runs, and it teaches the agent to publish what
 only the agent knows: its reports, its tasks and its memories. So the hub holds
 what the user needs to come back to a session after a break
-([system design](../../docs/design.md)).
+([system design](../../docs/design.md)). It also names the session in the agent
+after its label in workspaces, so the agent's own lists show what godel shows.
 
 The bridge holds nothing. It runs once for each moment the agent's harness
 reports, reads and writes the hub, and exits. It decides nothing about a process:
-that is workspaces' alone. It never reads the screen. It uses only the hub, over
-wire. Its core is a pure `step`; `bridge-topics-hub` fills its `Topics` port, and `godel`
-drives it.
+that is workspaces' alone. It never reads the screen. It uses the hub, and reads
+workspaces only for the session's name, both over wire. Its core is a pure `step`;
+`bridge-topics-hub` fills its `Topics` port, `bridge-names-workspaces` its `Names`
+port, and `godel` drives it.
 
 ```
 frontend ── start ──▶ workspaces ──▶ godel bridge claude ◀── conversation ──▶ hub
@@ -18,6 +20,7 @@ frontend ── start ──▶ workspaces ──▶ godel bridge claude ◀─�
                                                    resuming the session's conversation
 
 claude ── a moment ──▶ godel bridge hook ── status, turn, conversation ──▶ hub
+       ◀── a title ───────────┴──────────── the session's label ◀── workspaces
        ── a message ─▶ godel bridge line ── usage ─────────▶ hub
        ── its calls ─▶ godel hub <call> ── report, tasks, facts, memory ─▶ hub
 ```
@@ -29,7 +32,8 @@ claude ── a moment ──▶ godel bridge hook ── status, turn, conversa
 ```
 godel bridge claude [arg…]   exec claude with the session's settings, resuming its
                              conversation, passing arg… on
-godel bridge hook            read one moment from stdin; print what the agent is told
+godel bridge hook            read one moment from stdin; print what the agent is told,
+                             and the title it takes
 godel bridge line            read the status line's input from stdin; print the line
 ```
 
@@ -96,8 +100,8 @@ Conversation { id : Text, transcript : Text, resuming : Bool }
 
 | harness event ([hooks](https://code.claude.com/docs/en/hooks.md)) | the bridge |
 |---|---|
-| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, and tells the agent its rules, tasks, last report and memories; after compaction, which can fall mid-turn, it only tells |
-| `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working` |
+| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, tells the agent its rules, tasks, last report and memories, and sets its title; after compaction, which can fall mid-turn, it only tells |
+| `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working`, and sets the title where it changed |
 | `PermissionRequest` | publishes `Waiting` |
 | `PostToolUse`, `PostToolUseFailure` | publishes `Working { worked : true }` |
 | `Stop` | publishes `Done`, with the `Mark` |
@@ -109,6 +113,33 @@ is told again each time. Only the session's own moments count: a moment that
 carries a subagent's `agent_id` is ignored, so background work never moves `status`.
 `UserPromptSubmit` declares the topics too, since a declare of the same shape
 changes nothing, so a lost `SessionStart` does not leave them undeclared.
+
+### The session's name
+
+The agent shows the session's name in `/resume` and in the terminal's title
+([CLI reference](https://code.claude.com/docs/en/cli-reference.md), `--name`), and
+on its prompt bar, as `/rename` does ([hooks](https://code.claude.com/docs/en/hooks.md),
+`sessionTitle`). The bridge sets it from the session's label:
+
+```
+title = <project's label>/<session's label>
+      | <session's label>          for a session at the old level, under /
+```
+
+At `SessionStart`, except after compaction, and at `UserPromptSubmit`, the bridge
+reads the session's label and its project's with a `watch` of the session's
+parent, as the session, up to `Live`. Where the title differs from the hook
+input's `session_title`, which both events carry when the agent has a title, or
+that is absent, the hook prints one JSON object whose `hookSpecificOutput` carries
+`sessionTitle`, and what the agent is told as `additionalContext`
+([hooks](https://code.claude.com/docs/en/hooks.md)). Where it is the same, or
+workspaces does not list the session or does not answer, the hook prints what the
+agent is told as plain text. So a rename in workspaces reaches the agent at its
+next message. The harness takes a `SessionStart` title from a start, resume or
+fork, not from a clear, so a cleared conversation takes it at its next message.
+The label is the name: a `/rename` inside the agent lasts until the next message.
+The workspaces read has its own deadline, beside the hub's, so a moment waits
+for the slower of the two, not for both in turn.
 
 ### What the agent is told
 
@@ -154,6 +185,13 @@ filled in, so the agent declares each topic it names.
 | **What is told fits** | the rules lost to the harness's limit | `the_rules_always_fit` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |
 | **A deleted memory is never told** | stale text returning to the agent | `a_deleted_memory_stays_out` |
+| **The agent is named after the label** | a session the agent lists with no name, or with the name it had before a rename | `a_session_is_named_after_its_label_and_a_rename_reaches_it`, `a_session_is_titled_by_its_project_and_label`, `a_session_is_named_by_its_label_and_its_projects`, `a_session_kept_under_the_root_has_no_project` |
+| **Only a start and a prompt read the name** | a workspaces call at every tool moment | `a_start_and_a_prompt_set_the_title`, `no_other_moment_sets_a_title` |
+| **A title the agent shows is not set again** | a rename written to the transcript at every message | `a_title_the_agent_shows_is_not_set_again`, `the_shown_title_is_read_from_the_hook_input` |
+| **The name is read as the session** | one session reading as another | `the_parent_is_watched_as_the_session` |
+| **A name that cannot be read changes nothing** | a workspaces that is down, hung or does not list the session holding up the moment or changing what is told | `a_session_workspaces_does_not_name_keeps_its_title`, `a_session_workspaces_does_not_list_is_not_named`, `a_watch_that_ends_before_live_fails_the_read`, `an_unknown_event_fails_the_read`, `a_hung_workspaces_ends_the_read`, `no_workspaces_is_a_failed_read`, `with_no_title_the_told_text_is_printed_as_it_is` |
+| **The two reads wait side by side** | a hung hub and workspaces holding a start for both deadlines in turn | `a_hung_hub_and_workspaces_hold_up_a_start_once` |
+| **A title and what is told go out as one object** | the harness reading the output as plain text and dropping the title | `a_title_is_printed_as_one_hook_output_object` |
 
 ## 3. Behaviour
 
@@ -258,6 +296,17 @@ and tells the agent its tasks and last report as they stand.
   hold up that start.
 - **A hung hub delays a session's start by up to the bridge's deadline;** no
   test hangs the hub at `claude`.
+- **A `/rename` inside the agent never reaches workspaces,** since the agent
+  sends no moment for it.
+- **What is told at a start that sets a title rests on the harness taking
+  `sessionTitle`,** since both go out in one object; Claude Code 2.1.319 was seen
+  to take both. A harness that refused the object would start the agent untold.
+- **A title the harness stores changed, cut or trimmed** would never equal the
+  label's, so the bridge would set it again at every message.
+- **A `SessionStart` before workspaces lists the session sets no title,** so the
+  session takes it at its first message.
+- **The Remote Control name has not been seen to follow the title,** so a
+  session started with `--remote-control <name>` may keep that name there.
 - **Arguments that name a conversation in a cluster of short flags,** such as
   `-pc`, are not recognised, so the agent receives both, and its own parsing
   decides; nor are subcommands such as `attach`, which then receive `--resume`
