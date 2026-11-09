@@ -1,12 +1,13 @@
-//! `godel bridge <verb>`: a session's start and its moments.
+//! `godel bridge <verb>`: a session's start and its moments; and `godel
+//! guide`, the page any agent in a session reads.
 
 use std::io::{BufRead as _, Read as _, Write as _};
 use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
 use bridge::{
-    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, answer, is_message, line,
-    name, resumes, run, settings, shown,
+    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, is_message, line, place,
+    resumes, run, said, settings, shown,
 };
 use bridge_names_workspaces::WorkspacesNames;
 use bridge_topics_hub::HubTopics;
@@ -22,6 +23,10 @@ const RECORDS_READ: usize = 1000;
 const BYTES_READ: u64 = 16 << 20;
 /// The exit code of a command that cannot be run.
 const NOT_RUN: u8 = 127;
+/// The exit code of the guide outside a session.
+const OUTSIDE: u8 = 1;
+/// The exit code of a `GODEL_PATH` that is no path.
+const USAGE: u8 = 64;
 
 /// Whether `word` is a verb of the bridge's.
 pub fn asks(word: &str) -> bool {
@@ -37,6 +42,11 @@ fn session() -> Option<Session> {
 fn topics(session: &Session, build: Build) -> Option<HubTopics> {
     let socket = socket_path("hub").ok()?;
     Some(HubTopics::new(socket, build, session))
+}
+
+fn names(build: Build) -> Option<WorkspacesNames> {
+    let socket = socket_path("workspaces").ok()?;
+    Some(WorkspacesNames::new(socket, build))
 }
 
 /// What the harness gave on stdin.
@@ -110,22 +120,60 @@ pub async fn hook(build: Build) -> ExitCode {
         return ExitCode::SUCCESS;
     };
     let conversation = Conversation::read(&event);
-    let told = async {
+    let held = async {
         let mut topics = topics(&session, build.clone())?;
         run(&mut topics, &session, &moment, conversation.as_ref()).await
     };
     // Read beside the hub's calls, so the two deadlines overlap.
-    let retitle = async {
-        let socket = socket_path("workspaces").ok()?;
-        let mut names = WorkspacesNames::new(socket, build.clone());
-        name(&mut names, &session, &moment, shown(&event)).await
+    let place = async {
+        let mut names = names(build.clone())?;
+        place(&mut names, &session, &moment).await
     };
-    let (told, retitle) = tokio::join!(told, retitle);
-    if let Some(answer) = answer(told, retitle) {
+    let (held, place) = tokio::join!(held, place);
+    let said = said(
+        &session,
+        &moment,
+        held.as_ref(),
+        place.as_ref(),
+        shown(&event),
+    );
+    if let Some(answer) = said {
         // A harness that left has no use for it.
         let _ = write!(std::io::stdout(), "{answer}");
     }
     ExitCode::SUCCESS
+}
+
+/// Prints the guide's page, read as the session `GODEL_PATH` names: 0 when it
+/// prints, 1 outside a session, 64 where `GODEL_PATH` is no path.
+pub async fn guide(build: Build) -> ExitCode {
+    let Some(path) = std::env::var_os("GODEL_PATH") else {
+        return outside();
+    };
+    let Some(path) = path.to_str().and_then(|text| Path::parse(text).ok()) else {
+        eprintln!("GODEL_PATH {path:?} is not a path");
+        return ExitCode::from(USAGE);
+    };
+    let Some(session) = Session::new(path) else {
+        return outside();
+    };
+    // The hub's deadline starts first, so the two reads end within one.
+    let page = match (topics(&session, build.clone()), names(build)) {
+        (Some(mut topics), Some(mut names)) => {
+            bridge::guide(&mut names, &mut topics, &session).await
+        }
+        _ => bridge::page(&session, None, &Default::default()),
+    };
+    // A reader that left has what it wanted.
+    let _ = write!(std::io::stdout(), "{page}");
+    ExitCode::SUCCESS
+}
+
+fn outside() -> ExitCode {
+    eprintln!(
+        "godel guide is meant to run inside a godel session, where GODEL_PATH names it; see godel --help"
+    );
+    ExitCode::from(OUTSIDE)
 }
 
 /// Publishes the usage on stdin and prints the status line.

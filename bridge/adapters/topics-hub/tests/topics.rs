@@ -234,7 +234,11 @@ async fn a_hung_hub_ends_the_moment() {
         "{:?}",
         began.elapsed()
     );
-    assert!(told.is_some_and(|text| text.contains("/notes/report")));
+    assert_eq!(
+        told,
+        Some(bridge::Held::default()),
+        "told, with nothing held"
+    );
 }
 
 #[tokio::test]
@@ -243,7 +247,11 @@ async fn no_hub_still_tells_the_rules() {
     let session = session();
     let mut topics = HubTopics::new(dir.path().join("none.sock"), Build(BUILD.into()), &session);
     let told = run(&mut topics, &session, &Moment::Started, None).await;
-    assert!(told.is_some_and(|text| text.contains("/notes/report")));
+    assert_eq!(
+        told,
+        Some(bridge::Held::default()),
+        "told, with nothing held"
+    );
 }
 
 #[tokio::test]

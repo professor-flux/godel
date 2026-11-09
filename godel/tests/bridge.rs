@@ -294,7 +294,10 @@ fn moments_reach_the_real_hub() {
     let mut home = Home::new();
     home.start();
     let told = home.moment("SessionStart");
-    assert!(text(&told).contains("/notes/report"), "{told:?}");
+    assert!(
+        text(&told).contains("You run in godel as /notes."),
+        "{told:?}"
+    );
     assert_eq!(home.latest("status"), json!({"state": "idle"}));
 
     home.moment("UserPromptSubmit");
@@ -345,7 +348,10 @@ fn a_session_is_named_after_its_label_and_a_rename_reaches_it() {
     let (title, told) = titled(&home.hook_as(&session, &start));
     assert_eq!(title, json!("notes/scribe"));
     let told = told.as_str().unwrap();
-    assert!(told.contains(&format!("{session}/report")), "{told}");
+    assert!(
+        told.contains(&format!("as notes/scribe ({session}).")),
+        "{told}"
+    );
 
     let shown = json!({"hook_event_name": "UserPromptSubmit", "session_title": "notes/scribe"});
     assert_eq!(home.hook_as(&session, &shown), "");
@@ -370,7 +376,7 @@ fn a_hung_hub_and_workspaces_hold_up_a_start_once() {
     let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
     let told = home.hook_as(SESSION, &start);
     let took = began.elapsed();
-    assert!(told.contains("/notes/report"), "{told}");
+    assert!(told.contains("You run in godel as /notes."), "{told}");
     let (hub, workspaces) = (
         bridge_topics_hub::DEADLINE,
         bridge_names_workspaces::DEADLINE,
@@ -440,7 +446,10 @@ fn a_backgrounded_session_still_acts_as_itself() {
     // A background job keeps the settings, but not the session's environment.
     let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
     let told = home.shell(&hook, None, &start);
-    assert!(text(&told).contains("/notes/report"), "{told:?}");
+    assert!(
+        text(&told).contains("You run in godel as /notes."),
+        "{told:?}"
+    );
     assert_eq!(home.latest("status"), json!({"state": "idle"}));
 
     let usage = json!({"cost": {"total_cost_usd": 0.5}});
@@ -501,7 +510,10 @@ fn a_failed_call_still_exits_zero() {
     let home = Home::new();
     let began = Instant::now();
     let told = home.moment("SessionStart");
-    assert!(text(&told).contains("/notes/report"), "{told:?}");
+    assert!(
+        text(&told).contains("You run in godel as /notes."),
+        "{told:?}"
+    );
     home.moment("Stop");
     assert!(began.elapsed() < Duration::from_secs(5));
     let line = home.verb(Some(SESSION), "line", &json!({}));
@@ -650,4 +662,88 @@ fn a_transcript_that_is_no_file_starts_fresh_at_once() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(home.given(), ["--model", "x"]);
+}
+
+/// `godel guide`, run as `session`, or outside any session.
+fn guide(home: &Home, session: Option<&str>) -> Output {
+    let mut command = home.command();
+    command.arg("guide");
+    if let Some(session) = session {
+        command.env("GODEL_PATH", session);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn godel_guide_works_inside_a_session() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let scribe = home.start_session(&project, "scribe");
+    let editor = home.start_session(&project, "editor");
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    home.hook_as(&editor, &start);
+    // A session in another project is out of reach, and never listed.
+    let other = home.godel(&["workspaces", "make", "other", "/tmp", "--json"]);
+    let other: Value = serde_json::from_slice(&other.stdout).unwrap();
+    let other = other["path"].as_str().unwrap().to_owned();
+    let stranger = home.start_session(&other, "stranger");
+
+    let output = guide(&home, Some(&scribe));
+    let _ = home.godel(&["workspaces", "end", &other]);
+    assert!(output.status.success(), "{output:?}");
+    let page = text(&output);
+    assert!(page.lines().count() <= 40, "{page}");
+    let line = |needle: &str| {
+        page.lines()
+            .find(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle:?} in:\n{page}"))
+            .to_owned()
+    };
+    assert!(line("  project ").contains("notes"), "{page}");
+    assert!(line("  you ").contains("scribe"), "{page}");
+    assert!(line("  you ").contains(&scribe), "{page}");
+    let nearby = line("editor");
+    assert!(
+        nearby.contains(&editor) && nearby.contains("idle"),
+        "{page}"
+    );
+    let report = format!("godel hub publish {scribe}/report '");
+    assert!(page.contains(&report), "{page}");
+    assert!(!page.contains("stranger"), "{page}");
+    assert!(!page.contains(&stranger), "{page}");
+}
+
+#[test]
+fn godel_guide_outside_a_session_says_so() {
+    let home = Home::new();
+    let output = guide(&home, None);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("inside a godel session"), "{said}");
+    // The user, at `/`, is in no session either.
+    let user = guide(&home, Some("/"));
+    assert_eq!(user.status.code(), Some(1), "{user:?}");
+    assert!(user.stdout.is_empty(), "{user:?}");
+    let bad = guide(&home, Some("not a path"));
+    assert_eq!(bad.status.code(), Some(64), "{bad:?}");
+}
+
+#[test]
+fn godel_guide_without_a_daemon_still_teaches() {
+    let home = Home::new();
+    let output = guide(&home, Some(SESSION));
+    assert!(output.status.success(), "{output:?}");
+    let page = text(&output);
+    assert!(page.contains("godel hub publish /notes/report '"), "{page}");
+}
+
+#[test]
+fn godel_help_names_the_guide() {
+    let home = Home::new();
+    let help = text(&home.godel(&["--help"]));
+    assert!(help.contains("godel guide"), "{help}");
+    // The bridge's verbs are its harness's.
+    assert!(!help.contains("godel bridge"), "{help}");
 }

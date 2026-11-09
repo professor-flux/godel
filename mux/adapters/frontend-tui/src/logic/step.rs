@@ -24,7 +24,7 @@ use super::model::{
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
-const PARTS: [&str; 8] = [
+const PARTS: [&str; 9] = [
     "hub",
     "workspaces",
     "mux",
@@ -32,6 +32,7 @@ const PARTS: [&str; 8] = [
     "daemon",
     "board",
     "install",
+    "guide",
     "view",
 ];
 /// The first wait before a lost stream is made again, in milliseconds.

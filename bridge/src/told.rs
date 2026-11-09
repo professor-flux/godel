@@ -1,33 +1,30 @@
-//! What the agent is told when a session starts.
+//! What the agent is told when a session starts: who it is, its rules, and
+//! where to learn the rest. Every hub call is in the guide, so the start stays
+//! short.
 
-use crate::{Held, Memory, Session};
+use crate::{Held, Memory, Named, Session};
 
 /// The most a hook's text holds before the harness moves it to a file.
 pub const LIMIT: usize = 10_000;
 
-/// The agent's rules, with the session's path filled in.
-pub fn rules(session: &Session) -> String {
+/// Who the session is: `<project>/<label> (<path>)`, or the path alone where
+/// workspaces gave no name.
+fn who(session: &Session, named: Option<&Named>) -> String {
+    match named {
+        Some(named) => format!("{} ({session})", named.title()),
+        None => session.to_string(),
+    }
+}
+
+/// The agent's rules: who it is, its two habits, a secret's rule, and the guide.
+pub fn rules(session: &Session, named: Option<&Named>) -> String {
     format!(
-        r#"You run in a godel session. Your space in the hub is {session}. Use these commands from your shell.
-
-After a turn of real work, before you end it, publish a report. needs_you is what the user must do, or empty:
-  godel hub publish {session}/report '{{"summary":"...","produced":"...","checks":"...","needs_you":"..."}}'
-
-Keep your task list current, whole on each publish; a state is todo, doing, blocked or done:
-  godel hub publish {session}/tasks '{{"tasks":[{{"title":"...","state":"todo"}}]}}'
-
-When the user asks for the same thing twice, make it a fact and keep it current:
-  godel hub declare {session}/facts/<name> '{{"kind":"State","shape":{{"type":"object"}}}}'
-  godel hub publish {session}/facts/<name> '{{...}}'
-
-Publish what lasts as a memory, one topic each:
-  godel hub declare {session}/memory/<name> '{{"kind":"State","shape":{{"type":"object"}}}}'
-  godel hub publish {session}/memory/<name> '{{"title":"...","text":"..."}}'
-
-Delete a memory that is stale or repeated:
-  godel hub publish {session}/memory/<name> '{{"deleted":true}}'
-
-Never publish a secret."#
+        "You run in godel as {}.
+After a turn of real work, before you end it, publish a report.
+Keep your task list current, and publish it whole each time.
+Never publish a secret.
+Run `godel guide` before you use the hub: it shows who is nearby, what you may touch, and how to publish.",
+        who(session, named)
     )
 }
 
@@ -43,8 +40,8 @@ fn add(told: &mut String, text: &str) -> bool {
 
 /// The rules, then the tasks and last report, then every memory if they fit,
 /// and otherwise as many memories' topics and titles as do.
-pub fn told(session: &Session, held: &Held) -> String {
-    let mut told = rules(session);
+pub fn told(session: &Session, named: Option<&Named>, held: &Held) -> String {
+    let mut told = rules(session, named);
     if let Some(entry) = &held.tasks {
         add(&mut told, &format!("Your tasks: {}", entry.value));
     }
@@ -71,7 +68,7 @@ pub fn told(session: &Session, held: &Held) -> String {
     }
     add(
         &mut told,
-        "Your memories, by title; read one with godel hub latest <topic>:",
+        "Your memories, by title. To read one: godel hub latest TOPIC",
     );
     for (topic, title, _) in &memories {
         let line = format!("- {topic}: {title}");

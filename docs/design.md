@@ -46,7 +46,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
-| bridge | what ties one agent CLI to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, and names the session in the agent after its label |
+| bridge | what ties one agent CLI to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -134,7 +134,7 @@ godel daemon        hub, workspaces and mux in one process, each part with
   └─ holder         one per process, with its terminal and screen, each in a scope of its own
 godel               the user's frontend: a driving mux adapter that draws
 godel view <name>   the view `main`, or the one named; no view takes a
-                    part's name, `daemon`, `board`, `install` or `view`,
+                    part's name, `daemon`, `board`, `install`, `guide` or `view`,
                     so a view's name never reads as one of godel's words
                     (guard: `a_view_named_as_a_part_is_refused`); any
                     other first word is a usage error, so every word
@@ -142,9 +142,15 @@ godel view <name>   the view `main`, or the one named; no view takes a
                     view's name (guard: `a_bare_word_is_no_view`)
 godel install       installs this binary's daemon as the user's service
                     and starts it again; run again to upgrade
+godel guide         inside a session, the bridge's one page for its agent
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start and its moments, each a process that exits
 ```
+
+**What an agent learns** is the [bridge](../bridge/docs/design.md#what-the-agent-is-told)'s:
+a short start text, `godel guide`, and `--help` on each call. `godel --help`
+lists godel's commands after the parts, all but the bridge's verbs, which are
+its harness's (guard: `godel_help_names_the_guide`).
 
 `godel daemon` is one user service, started again if it stops. Its parts start
 in dependency order, keep their own sockets and meet only over wire, so a part
@@ -154,7 +160,8 @@ process, so every process keeps running (invariant 1). A second daemon refuses a
 socket that answers and takes over one that does not (guards:
 `a_second_daemon_leaves_the_first_alone`,
 `a_process_and_its_view_outlive_the_daemon`). The bridge runs once for each moment
-its agent's harness reports, and is not in the daemon.
+its agent's harness reports, and once for each `godel guide`, and is not in the
+daemon.
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to
@@ -315,6 +322,7 @@ user ── godel <part> <call> ──── as / ─────────▶
 agent ── godel <part> <call> ── as its path ───▶ any part, within its reach
 bridge ── moments ────── as the agent's path ──▶ hub
 bridge ── its name ────── as the agent's path ──▶ workspaces
+agent ── godel guide ──── as its path ─────────▶ workspaces, hub, within its reach
 command ── godel <part> <call> ── as itself ───▶ any part, within its reach
 ```
 
@@ -325,7 +333,9 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
   `exit_codes_are_as_wire_says`). The frontend refuses to start where it is set, so it always calls as
   `/`. The bridge calls as `GODEL_PATH` too, and does nothing where it is not
   set; each hook's command sets the session's own, so a hook run outside the
-  session's environment still calls as the session. An agent that loses the
+  session's environment still calls as the session. `godel guide` calls as
+  `GODEL_PATH` and refuses where it is not set or `/`, since it describes a session
+  (guard: `godel_guide_outside_a_session_says_so`). An agent that loses the
   path calls as the user (*Open assumptions*).
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
@@ -359,6 +369,7 @@ workspaces ──▶ hub                                  keep the tree
 
 agent ──▶ bridge ──▶ hub                            publish its state and usage
                  └─▶ workspaces                     read its label, to name it
+agent ──▶ godel guide ──▶ workspaces, hub           read its place and its siblings' status
 
 agent, command ──▶ godel ──▶ hub                    publish, subscribe
                          ├─▶ workspaces             start, end, rename, watch

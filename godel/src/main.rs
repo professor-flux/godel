@@ -61,6 +61,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
             runtime.block_on(daemon::run(build))?;
         }
         [word] if word == "install" => return Ok(install(&runtime, build)),
+        [word] if word == "guide" => return Ok(runtime.block_on(bridge::guide(build))),
         [word, ..] if command::asks(word) => {
             return Ok(runtime.block_on(command::run(words, build)));
         }
@@ -75,7 +76,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, name] if word == "view" => view(&runtime, name, build)?,
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel daemon | godel install | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel daemon | godel install | godel guide | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }

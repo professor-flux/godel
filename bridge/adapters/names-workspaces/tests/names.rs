@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bridge::{Named, Names as _, Session};
+use bridge::{Named, Names as _, Place, Session, Sibling};
 use bridge_names_workspaces::{DEADLINE, WorkspacesNames};
 use serde_json::{Map, Value, json};
 use tokio::net::UnixListener;
@@ -113,14 +113,24 @@ fn project(path: &str, label: &str) -> Value {
 }
 
 fn process(path: &str, label: &str) -> Value {
+    node(path, label, "Session", json!("Running"))
+}
+
+fn node(path: &str, label: &str, kind: &str, status: Value) -> Value {
     json!({"Changed": {
         "path": path,
         "label": label,
         "command": {"argv": ["godel", "bridge", "claude"], "env": []},
-        "status": "Running",
-        "kind": "Session",
-        "folder": "/tmp",
+        "status": status,
+        "kind": kind,
+        "folder": format!("/work{path}"),
     }})
+}
+
+/// What workspaces names the session, as the hook reads it.
+async fn named(stand: &Stand, at: &str) -> Result<Option<Named>, bridge::Failed> {
+    let place = stand.names().place(&session(at)).await?;
+    Ok(place.map(|place| place.named))
 }
 
 #[tokio::test]
@@ -133,7 +143,7 @@ async fn a_session_is_named_by_its_label_and_its_projects() {
         process("/p1/s1", "renamed after Live"),
     ])
     .await;
-    let named = stand.names().named(&session("/p1/s1")).await.unwrap();
+    let named = named(&stand, "/p1/s1").await.unwrap();
     assert_eq!(
         named,
         Some(Named {
@@ -144,9 +154,52 @@ async fn a_session_is_named_by_its_label_and_its_projects() {
 }
 
 #[tokio::test]
+async fn a_session_is_placed_with_its_folder_and_the_sessions_beside_it() {
+    let stand = Stand::start(vec![
+        project("/p1", "godel"),
+        process("/p1/s0", "church-mux"),
+        process("/p1/s1", "main"),
+        node("/p1/s2", "docs", "Session", json!({"Exited": {"Exit": 0}})),
+        node("/p1/s3", "kept", "Session", json!("Saved")),
+        node("/p1/d0", "board", "Plain", json!("Running")),
+        process("/p1/s0/x", "below a sibling"),
+        process("/p1/s1/y", "below itself"),
+        process("/p1/s9", "gone"),
+        json!({"Ended": "/p1/s9"}),
+        json!("Live"),
+    ])
+    .await;
+    let place = stand.names().place(&session("/p1/s1")).await.unwrap();
+    let Some(Place {
+        named,
+        folder,
+        mut siblings,
+    }) = place
+    else {
+        panic!("placed");
+    };
+    assert_eq!(named.label, "main");
+    assert_eq!(folder, "/work/p1/s1");
+    siblings.sort_by(|a, b| a.label.cmp(&b.label));
+    let sibling = |at: &str, label: &str, running: bool| Sibling {
+        session: session(at),
+        label: label.into(),
+        running,
+    };
+    assert_eq!(
+        siblings,
+        [
+            sibling("/p1/s0", "church-mux", true),
+            sibling("/p1/s2", "docs", false),
+            sibling("/p1/s3", "kept", false),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_parent_is_watched_as_the_session() {
     let stand = Stand::start(vec![json!("Live")]).await;
-    let _ = stand.names().named(&session("/p1/s1")).await;
+    let _ = named(&stand, "/p1/s1").await;
     assert_eq!(
         stand.seen.lock().unwrap().watches,
         [("/p1/s1".to_owned(), "/p1".to_owned())]
@@ -161,7 +214,7 @@ async fn a_session_kept_under_the_root_has_no_project() {
         json!("Live"),
     ])
     .await;
-    let named = stand.names().named(&session("/godel")).await.unwrap();
+    let named = named(&stand, "/godel").await.unwrap();
     assert_eq!(
         named,
         Some(Named {
@@ -180,20 +233,20 @@ async fn a_session_workspaces_does_not_list_is_not_named() {
         json!("Live"),
     ])
     .await;
-    assert_eq!(stand.names().named(&session("/p1/s1")).await, Ok(None));
-    assert_eq!(stand.names().named(&session("/p1/s9")).await, Ok(None));
+    assert_eq!(named(&stand, "/p1/s1").await, Ok(None));
+    assert_eq!(named(&stand, "/p1/s9").await, Ok(None));
 }
 
 #[tokio::test]
 async fn a_watch_that_ends_before_live_fails_the_read() {
     let stand = Stand::start(vec![process("/p1/s1", "main")]).await;
-    assert!(stand.names().named(&session("/p1/s1")).await.is_err());
+    assert!(named(&stand, "/p1/s1").await.is_err());
 }
 
 #[tokio::test]
 async fn an_unknown_event_fails_the_read() {
     let stand = Stand::start(vec![json!({"Moved": "/p1"}), json!("Live")]).await;
-    assert!(stand.names().named(&session("/p1/s1")).await.is_err());
+    assert!(named(&stand, "/p1/s1").await.is_err());
 }
 
 #[tokio::test]
@@ -203,7 +256,7 @@ async fn a_hung_workspaces_ends_the_read() {
     let began = Instant::now();
     let mut names = stand.names();
     let session = session("/p1/s1");
-    let read = names.named(&session);
+    let read = names.place(&session);
     let named = tokio::time::timeout(DEADLINE + Duration::from_secs(1), read).await;
     assert!(named.expect("the read ends at its deadline").is_err());
     assert!(began.elapsed() >= DEADLINE);
@@ -213,5 +266,5 @@ async fn a_hung_workspaces_ends_the_read() {
 async fn no_workspaces_is_a_failed_read() {
     let dir = tempfile::tempdir().unwrap();
     let mut names = WorkspacesNames::new(dir.path().join("none.sock"), Build(BUILD.into()));
-    assert!(names.named(&session("/p1/s1")).await.is_err());
+    assert!(names.place(&session("/p1/s1")).await.is_err());
 }

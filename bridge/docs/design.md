@@ -6,13 +6,16 @@ only the agent knows: its reports, its tasks and its memories. So the hub holds
 what the user needs to come back to a session after a break
 ([system design](../../docs/design.md)). It also names the session in the agent
 after its label in workspaces, so the agent's own lists show what godel shows.
+And it writes the guide, the one page `godel guide` prints for any agent in a
+session, whatever its CLI.
 
 The bridge holds nothing. It runs once for each moment the agent's harness
-reports, reads and writes the hub, and exits. It decides nothing about a process:
-that is workspaces' alone. It never reads the screen. It uses the hub, and reads
-workspaces only for the session's name, both over wire. Its core is a pure `step`;
-`bridge-topics-hub` fills its `Topics` port, `bridge-names-workspaces` its `Names`
-port, and `godel` drives it.
+reports, reads and writes the hub, and exits; and once for each `godel guide`,
+which reads workspaces and the hub and writes nothing. It decides nothing about
+a process: that is workspaces' alone. It never reads the screen. It uses the
+hub, and reads workspaces only for where the session is placed, both over
+wire. Its core is a pure `step`; `bridge-topics-hub` fills its `Topics` port,
+`bridge-names-workspaces` its `Names` port, and `godel` drives it.
 
 ```
 frontend ── start ──▶ workspaces ──▶ godel bridge claude ◀── conversation ──▶ hub
@@ -23,6 +26,7 @@ claude ── a moment ──▶ godel bridge hook ── status, turn, conversa
        ◀── a title ───────────┴──────────── the session's label ◀── workspaces
        ── a message ─▶ godel bridge line ── usage ─────────▶ hub
        ── its calls ─▶ godel hub <call> ── report, tasks, facts, memory ─▶ hub
+agent  ── godel guide ◀── its place ◀── workspaces; its siblings' status ◀── hub
 ```
 
 ## 1. Contract
@@ -35,6 +39,7 @@ godel bridge claude [arg…]   exec claude with the session's settings, resuming
 godel bridge hook            read one moment from stdin; print what the agent is told,
                              and the title it takes
 godel bridge line            read the status line's input from stdin; print the line
+godel guide                  print the guide's page for the session GODEL_PATH names
 ```
 
 `claude` is the command a new session runs, so a kept session starts the same
@@ -113,7 +118,7 @@ Conversation { id : Text, transcript : Text, resuming : Bool }
 
 | harness event ([hooks](https://code.claude.com/docs/en/hooks.md)) | the bridge |
 |---|---|
-| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, tells the agent its rules, tasks, last report and memories, and sets its title; after compaction, which can fall mid-turn, it only tells |
+| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, tells the agent who it is, its rules, tasks, last report and memories, and sets its title; after compaction, which can fall mid-turn, it only tells |
 | `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working`, and sets the title where it changed |
 | `PermissionRequest` | publishes `Waiting` |
 | `PostToolUse`, `PostToolUseFailure` | publishes `Working { worked : true }` |
@@ -139,9 +144,10 @@ title = <project's label>/<session's label>
       | <session's label>          for a session at the old level, under /
 ```
 
-At `SessionStart`, except after compaction, and at `UserPromptSubmit`, the bridge
-reads the session's label and its project's with a `watch` of the session's
-parent, as the session, up to `Live`. Where the title differs from the hook
+At `SessionStart` and at `UserPromptSubmit`, the bridge reads the session's
+label and its project's with a `watch` of the session's parent, as the session,
+up to `Live`. After compaction the name only goes into what the agent is told,
+and sets no title. Where the title differs from the hook
 input's `session_title`, which both events carry when the agent has a title, or
 that is absent, the hook prints one JSON object whose `hookSpecificOutput` carries
 `sessionTitle`, and what the agent is told as `additionalContext`
@@ -156,18 +162,71 @@ for the slower of the two, not for both in turn.
 
 ### What the agent is told
 
-The agent's rules are text the bridge prints at `SessionStart`:
+What the agent learns comes in three layers, and no instruction is in two of
+them:
 
-- publish a report before ending a turn of real work;
-- keep `tasks` current;
-- when the user asks for the same thing twice, make it a fact and keep it
-  current;
-- publish what lasts as a memory, one topic each, declaring it first; publish
-  `Deleted` over what is stale or repeated;
-- never store a secret.
+| layer | when | holds |
+|---|---|---|
+| the start text | printed at `SessionStart`, so in the agent's context all session | who it is, its rules, and where to learn the rest |
+| `godel guide` | when the agent runs it, read live | where it is, who is nearby, what it may do, what to publish and how |
+| `--help` on each call | when the agent asks | every call's full detail |
 
-The text gives the exact `godel hub` calls and shapes, with the session's path
-filled in, so the agent declares each topic it names.
+The start text is five lines, then the tasks, last report and memories, as
+data:
+
+```
+You run in godel as <project>/<label> (<session>).   or <session> alone, unnamed
+After a turn of real work, before you end it, publish a report.
+Keep your task list current, and publish it whole each time.
+Never publish a secret.
+Run `godel guide` before you use the hub: …
+```
+
+Its rules show no `godel hub` call; the guide holds those. Only a list of
+memories cut short to fit says how to read one, with `godel hub latest`. The
+name is read as for the title, so a session workspaces does not name is told
+its path alone.
+
+### The guide
+
+`godel guide` prints one page of at most 40 lines for the session `GODEL_PATH`
+names, read as that session each time it runs:
+
+- where it is: its project's label and path, its own label and path, its folder;
+- who is nearby: the other sessions in its parent, each with its label, path and
+  what it is doing, and the call that reads one's last report;
+- what it may do: read at or below its parent, change only below itself;
+- what to publish, `report`, `tasks`, `memory` and `facts`, each with when to use
+  it and the exact `godel hub` calls, so the agent declares each topic it
+  names. Each call is a line of its own with nothing after it, and carries the
+  session's path, quoted for a shell where it needs it.
+- where to find more: `godel hub --help`, `godel workspaces --help`.
+
+What the agent fills in is a bare word, `NAME` or `SESSION_PATH`, as is the
+start text's `TOPIC`, and the values are left as `...`, so a call pasted
+unfilled holds no shell redirect.
+
+It reads the same `watch` of the parent as the title, then, from the hub, the
+`status` of each sibling it lists that runs. It lists at most 8 siblings,
+running ones first, then by label, and counts the rest, with how many of them
+run:
+
+```
+doing = stopped                          its process does not run
+      | running                          it runs, and the hub holds no status
+      | idle | working | waiting for the user | done | done, with no report
+      | failed | ended                   its Status
+```
+
+A part that does not answer is left out: without workspaces the page shows
+the path and no labels or siblings, and without the hub each running sibling
+reads `running`. Outside a session, where `GODEL_PATH` is unset or `/`, it says
+it is meant to run inside one and exits 1; a `GODEL_PATH` that is no path exits
+64. The page names no agent CLI, so it serves any agent that runs in a session;
+what is Claude Code's alone, the hooks and the status line, stays in
+`godel bridge`. Its text is the bridge core's, since it teaches the bridge's
+own topics and reads both parts below it, and the runtime holds no part's
+rules.
 
 ## 2. Guarantees
 
@@ -197,13 +256,24 @@ filled in, so the agent declares each topic it names.
 | **Settings name every moment** | a moment the table lists never reaching the bridge | `settings_name_every_moment` |
 | **Built-in memory is off in the agent `claude` starts** | two sources of memory | `claude_runs_without_auto_memory` |
 | **What is told fits** | the rules lost to the harness's limit | `the_rules_always_fit` |
+| **The start's rules are short and show no hub call** | instructions that crowd the agent's context all session | `the_start_rules_are_short_and_show_no_hub_call` |
+| **The start's one call holds no shell redirect** | the memories' read call, pasted unfilled, writing a stray file | `the_rules_always_fit` |
+| **The start text says who the agent is** | an agent that does not know its project or label | `the_start_names_the_session_by_its_labels_and_path`, `what_is_told_names_the_session_even_where_its_title_is_shown`, `a_session_is_named_after_its_label_and_a_rename_reaches_it` |
+| **The start sends the agent to the guide** | the guide never found | `the_start_sends_the_agent_to_the_guide`, `godel_help_names_the_guide` |
+| **Nothing is said in both the start and the guide** | two copies that drift | `nothing_is_said_in_both_the_start_and_the_guide`, which finds a sentence repeated word for word, not one reworded |
+| **The guide is one page** | a guide too long to read, however many sessions are nearby | `the_guide_fits_one_page_however_many_are_nearby`, `godel_guide_works_inside_a_session` |
+| **The guide is read live** | a page that shows an old label or misses a sibling | `the_guide_shows_where_you_are_and_who_is_nearby`, `a_session_is_placed_with_its_folder_and_the_sessions_beside_it`, `godel_guide_works_inside_a_session` |
+| **The guide's calls are the caller's** | an agent publishing to a path that is not its own, or one the shell splits, or a call line with more after it, or one whose placeholder a shell reads as a redirect | `the_guides_commands_use_the_callers_path`, `a_path_the_shell_would_split_is_quoted`, `the_guide_gives_the_reach_rule_at_the_real_paths`, `each_call_line_is_only_the_call`, `no_call_in_the_guide_holds_a_shell_redirect` |
+| **The guide reads as the session, within its reach** | a guide that reads above the session or as the user | `the_guide_reads_its_place_and_the_shown_sessions_status_only`, `the_parent_is_watched_as_the_session`, `godel_guide_works_inside_a_session` |
+| **The guide names no agent CLI** | a page that serves only one agent | `the_guide_is_agent_neutral` |
+| **The guide teaches without the daemon, and only inside a session** | an agent left with nothing when a part is down, a page that claims to be live with nothing read, or a page printed for no session | `the_guide_without_workspaces_still_teaches`, `a_page_with_nothing_read_claims_nothing_live`, `a_guide_workspaces_cannot_place_reads_no_hub`, `godel_guide_without_a_daemon_still_teaches`, `godel_guide_outside_a_session_says_so` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |
 | **A deleted memory is never told** | stale text returning to the agent | `a_deleted_memory_stays_out` |
 | **The agent is named after the label** | a session the agent lists with no name, or with the name it had before a rename | `a_session_is_named_after_its_label_and_a_rename_reaches_it`, `a_session_is_titled_by_its_project_and_label`, `a_session_is_named_by_its_label_and_its_projects`, `a_session_kept_under_the_root_has_no_project` |
-| **Only a start and a prompt read the name** | a workspaces call at every tool moment | `a_start_and_a_prompt_set_the_title`, `no_other_moment_sets_a_title` |
+| **Only a start, a compaction and a prompt read the name** | a workspaces call at every tool moment | `a_start_a_compaction_and_a_prompt_read_the_name`, `a_start_and_a_prompt_set_the_title`, `no_other_moment_sets_a_title` |
 | **A title the agent shows is not set again** | a rename written to the transcript at every message | `a_title_the_agent_shows_is_not_set_again`, `the_shown_title_is_read_from_the_hook_input` |
 | **The name is read as the session** | one session reading as another | `the_parent_is_watched_as_the_session` |
-| **A name that cannot be read changes nothing** | a workspaces that is down, hung or does not list the session holding up the moment or changing what is told | `a_session_workspaces_does_not_name_keeps_its_title`, `a_session_workspaces_does_not_list_is_not_named`, `a_watch_that_ends_before_live_fails_the_read`, `an_unknown_event_fails_the_read`, `a_hung_workspaces_ends_the_read`, `no_workspaces_is_a_failed_read`, `with_no_title_the_told_text_is_printed_as_it_is` |
+| **A name that cannot be read only leaves the labels out: the title stays, and the agent is told its path** | a workspaces that is down, hung or does not list the session holding up the moment, changing the title, or leaving the agent untold | `a_session_workspaces_does_not_name_keeps_its_title`, `a_session_workspaces_does_not_list_is_not_named`, `a_watch_that_ends_before_live_fails_the_read`, `an_unknown_event_fails_the_read`, `a_hung_workspaces_ends_the_read`, `no_workspaces_is_a_failed_read`, `with_no_title_the_told_text_is_printed_as_it_is`, `what_is_told_names_the_session_even_where_its_title_is_shown` |
 | **The two reads wait side by side** | a hung hub and workspaces holding a start for both deadlines in turn | `a_hung_hub_and_workspaces_hold_up_a_start_once` |
 | **A title and what is told go out as one object** | the harness reading the output as plain text and dropping the title | `a_title_is_printed_as_one_hook_output_object` |
 
@@ -235,9 +305,10 @@ hub holds, and no model runs.
 its next start.** A hook runs the new `godel`, so
 until the daemon restarts its calls find no daemon of that build and do nothing.
 After it, the session's topics keep their declared shapes until `UserPromptSubmit`
-declares the new ones, and an agent told the old rules gets `Mismatch` until it
-is told again. The bridge treats a status, memory or conversation it does not know as none,
-and tells the agent its tasks and last report as they stand.
+declares the new ones, and an agent that read the old guide gets `Mismatch`
+until it runs the guide again. The bridge treats a status, memory or
+conversation it does not know as none, and tells the agent its tasks and last
+report as they stand.
 
 ## 4. Open assumptions
 
@@ -347,8 +418,20 @@ and tells the agent its tasks and last report as they stand.
 - **Nothing draws a session's topics yet,** so they read through `godel hub latest`.
 - **A folder the harness does not trust, or `disableAllHooks`, silences the bridge.**
 - **A status line the user set is replaced** inside a session.
-- **The agent reporting, and noticing a repeated question, rest on its following
-  what it is told.** Only a missing report after tool use is marked.
+- **The agent reporting rests on its following what it is told.** Only a
+  missing report after tool use is marked.
+- **Memories, and facts for a repeated question, rest on the agent running the
+  guide,** since only the guide says when to publish them and how; the start
+  text tells it to.
+- **The guide waits about one deadline however slow workspaces and the hub
+  are.** A workspaces that does not answer leaves the hub unread; one that
+  answers late leaves the hub what is left of its deadline, since `HubTopics`
+  is made first, so a running sibling can then read `running`. No test hangs
+  either for the guide, as `a_hung_hub_and_workspaces_hold_up_a_start_once`
+  does for a start.
+- **A folder or path that holds a newline adds lines to the guide.** A folder
+  is any absolute path, so one can at any time; a path can only where an older
+  build kept it, since workspaces draws ids of a-z0-9.
 - **The kept memories are the session's.** A new session starts without another's.
 - **`StopFailure` has not been seen firing;** the rest of the moments, the
   session's path reaching hooks and the agent's commands, `--settings` keeping a

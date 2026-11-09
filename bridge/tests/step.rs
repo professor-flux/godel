@@ -1,7 +1,7 @@
 //! The bridge's rules, at the core's seam.
 
 use bridge::{
-    EVENTS, Entry, Held, LIMIT, Mark, Memory, Moment, Session, Status, Step, Usage, rules,
+    EVENTS, Entry, Held, LIMIT, Mark, Memory, Moment, Named, Session, Status, Step, Usage, rules,
     settings, step,
 };
 use serde_json::{Value, json};
@@ -166,7 +166,7 @@ fn an_unknown_value_reads_as_none() {
 fn compaction_only_tells() {
     let step = step(&session(), &Moment::Compacted, &Held::default());
     assert!(step.publish.is_empty());
-    assert!(step.tell.is_some());
+    assert!(step.tell);
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn only_a_session_start_tells() {
         },
     ] {
         let step = step(&session(), &moment, &Held::default());
-        assert_eq!(step.tell, None, "{moment:?}");
+        assert!(!step.tell, "{moment:?}");
     }
 }
 
@@ -276,15 +276,34 @@ fn the_settings_carry_the_session_as_one_word() {
 }
 
 #[test]
-fn the_rules_name_the_session() {
-    let rules = rules(&session());
-    assert!(rules.contains("godel hub publish /notes/report '{\"summary\""));
-    assert!(rules.contains("/notes/memory/<name> '{\"deleted\":true}'"));
-    assert!(!rules.contains("{{"), "{rules}");
+fn the_start_names_the_session_by_its_labels_and_path() {
+    let named = Named {
+        label: "main".into(),
+        project: Some("godel".into()),
+    };
+    let named = rules_of(Some(&named));
+    assert!(
+        named.starts_with("You run in godel as godel/main (/notes)."),
+        "{named}"
+    );
+    let unnamed = rules_of(None);
+    assert!(
+        unnamed.starts_with("You run in godel as /notes."),
+        "{unnamed}"
+    );
+}
+
+fn rules_of(named: Option<&Named>) -> String {
+    rules(&session(), named)
+}
+
+#[test]
+fn the_start_sends_the_agent_to_the_guide() {
+    assert!(rules_of(None).contains("`godel guide`"));
 }
 
 fn told(held: &Held) -> String {
-    step(&session(), &Moment::Started, held).tell.expect("told")
+    bridge::told(&session(), None, held)
 }
 
 fn memory(name: &str, value: Value) -> (Path, Value) {
@@ -341,9 +360,13 @@ fn the_rules_always_fit() {
     };
     let told = told(&held);
     assert!(told.chars().count() <= LIMIT, "{}", told.chars().count());
-    assert!(told.starts_with(&rules(&session())));
+    assert!(told.starts_with(&rules_of(None)));
     assert!(told.contains("/notes/memory/m0: t"), "the titles follow");
-    assert!(told.contains("godel hub latest <topic>"));
+    assert!(told.contains("godel hub latest TOPIC"), "{told}");
+    // Pasted unfilled, a placeholder in `<` and `>` is a shell redirect.
+    for line in told.lines().filter(|line| line.contains("godel hub ")) {
+        assert!(!line.contains(['<', '>']), "{line}");
+    }
 }
 
 #[test]
@@ -385,4 +408,20 @@ fn usage_without_limits_leaves_them_out() {
 #[test]
 fn the_root_is_no_session() {
     assert_eq!(Session::new(Path::root()), None);
+}
+
+/// The most lines the start text's fixed part may take before the tasks,
+/// last report and memories.
+const START_LINES: usize = 5;
+/// The most characters the start text's fixed part may take, for a session
+/// at `/notes` that workspaces does not name.
+const START_CHARS: usize = 320;
+
+#[test]
+fn the_start_rules_are_short_and_show_no_hub_call() {
+    let told = told(&Held::default());
+    assert!(told.lines().count() <= START_LINES, "{told}");
+    let chars = told.chars().count();
+    assert!(chars <= START_CHARS, "{chars}: {told}");
+    assert!(!told.contains("godel hub"), "{told}");
 }

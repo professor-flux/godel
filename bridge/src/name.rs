@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::Moment;
+use crate::{Moment, Session};
 
 /// What workspaces calls the session: its own label, and its project's where
 /// it sits in one.
@@ -24,6 +24,29 @@ impl Named {
             None => self.label.clone(),
         }
     }
+}
+
+/// Where workspaces places the session: what it is called, its folder, and
+/// the sessions beside it, in the same parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The session's label and its project's.
+    pub named: Named,
+    /// Where the session starts.
+    pub folder: String,
+    /// The other sessions in the same parent, in no order.
+    pub siblings: Vec<Sibling>,
+}
+
+/// A session beside this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sibling {
+    /// Its path.
+    pub session: Session,
+    /// Its label.
+    pub label: String,
+    /// Whether its process runs.
+    pub running: bool,
 }
 
 /// A title for the agent to take, at the hook event that can set it.
@@ -49,9 +72,15 @@ fn titling(moment: &Moment) -> Option<&'static str> {
     }
 }
 
-/// Whether `moment` can set the agent's title, so the session's name is read.
+/// Whether `moment` can set the agent's title.
 pub fn titles(moment: &Moment) -> bool {
     titling(moment).is_some()
+}
+
+/// Whether `moment` reads the session's name: to set the title, or to say
+/// who the agent is in what it is told.
+pub fn reads_name(moment: &Moment) -> bool {
+    titles(moment) || matches!(moment, Moment::Compacted)
 }
 
 /// The title the agent shows now, as the hook's input gives it.

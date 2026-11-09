@@ -2,14 +2,17 @@
 //!
 //! It records a session's state as the harness reports moments, tells the
 //! agent what to publish, and names the session in the agent after its label.
+//! It also writes the guide any agent in a session reads, `godel guide`.
 //! The contract is `bridge/docs/design.md`.
 
 mod conversation;
+mod guide;
 mod moment;
 mod name;
 mod settings;
 mod told;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 
 use schemars::JsonSchema;
@@ -18,10 +21,11 @@ use serde_json::{Value, json};
 use wire::{Path, Segment, schema_of};
 
 pub use conversation::{Conversation, is_message, resumes};
+pub use guide::page;
 pub use moment::{EVENTS, Moment};
-pub use name::{Named, Retitle, answer, retitle, shown, titles};
+pub use name::{Named, Place, Retitle, Sibling, answer, reads_name, retitle, shown, titles};
 pub use settings::{AUTO_MEMORY_OFF, settings};
-pub use told::{LIMIT, rules};
+pub use told::{LIMIT, rules, told};
 
 /// A session's path, which the bridge's topics sit under.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,8 +266,9 @@ impl Held {
 pub struct Step {
     /// What to publish, in order.
     pub publish: Vec<(Path, Value)>,
-    /// What the agent is told.
-    pub tell: Option<String>,
+    /// Whether the agent is told its rules and what the hub holds: the text
+    /// also needs the session's name, read beside the hub, so `told` makes it.
+    pub tell: bool,
 }
 
 /// The bridge's own topics and the schema each is declared with.
@@ -304,30 +309,30 @@ pub fn step(session: &Session, moment: &Moment, held: &Held) -> Step {
         (session.topic("status"), value)
     };
     let (publish, tell) = match moment {
-        Moment::Started => (vec![status(Status::Idle)], Some(told::told(session, held))),
-        Moment::Compacted => (Vec::new(), Some(told::told(session, held))),
+        Moment::Started => (vec![status(Status::Idle)], true),
+        Moment::Compacted => (Vec::new(), true),
         Moment::Prompted => (
             vec![
                 (session.topic("turn"), json!({})),
                 status(Status::Working { worked: false }),
             ],
-            None,
+            false,
         ),
         Moment::Asked { tool } => (
             vec![status(Status::Waiting {
                 waiting_on: tool.clone(),
                 worked: held.worked(),
             })],
-            None,
+            false,
         ),
-        Moment::Ran => (vec![status(Status::Working { worked: true })], None),
+        Moment::Ran => (vec![status(Status::Working { worked: true })], false),
         Moment::Stopped => {
             let owed = held.worked() && !held.reported();
             let report = if owed { Mark::Missing } else { Mark::Ok };
-            (vec![status(Status::Done { report })], None)
+            (vec![status(Status::Done { report })], false)
         }
-        Moment::Stumbled => (vec![status(Status::Failed)], None),
-        Moment::Ended => (vec![status(Status::Ended)], None),
+        Moment::Stumbled => (vec![status(Status::Failed)], false),
+        Moment::Ended => (vec![status(Status::Ended)], false),
     };
     Step { publish, tell }
 }
@@ -398,15 +403,15 @@ async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> 
     held
 }
 
-/// Runs `moment`, in `conversation`, and gives what the agent is told. A call
-/// that fails is left behind, so the agent is told what it can be whatever the
-/// hub does.
+/// Runs `moment`, in `conversation`, and gives what the hub holds where the
+/// moment tells the agent. A call that fails is left behind, so the agent is
+/// told what it can be whatever the hub does.
 pub async fn run<T: Topics>(
     topics: &mut T,
     session: &Session,
     moment: &Moment,
     conversation: Option<&Conversation>,
-) -> Option<String> {
+) -> Option<Held> {
     if matches!(moment, Moment::Started | Moment::Prompted) {
         // A refused declare leaves the others; the deadline bounds a hub
         // that does not answer.
@@ -423,32 +428,69 @@ pub async fn run<T: Topics>(
             break;
         }
     }
-    step.tell
+    step.tell.then_some(held)
 }
 
-/// The bridge's reach into workspaces, as the session: what it is called.
+/// The bridge's reach into workspaces, as the session: where it is placed.
 pub trait Names: Send {
-    /// The session's label and its project's; none where workspaces does not
-    /// list the session.
-    fn named(
+    /// The session's label, its project's, its folder and the sessions beside
+    /// it; none where workspaces does not list the session.
+    fn place(
         &mut self,
         session: &Session,
-    ) -> impl Future<Output = Result<Option<Named>, Failed>> + Send;
+    ) -> impl Future<Output = Result<Option<Place>, Failed>> + Send;
 }
 
-/// The title `moment` sets, read from `names` only at a moment that can set
-/// one; a call that fails sets none, so the agent goes on as it is named.
-pub async fn name<N: Names>(
-    names: &mut N,
-    session: &Session,
-    moment: &Moment,
-    shown: Option<&str>,
-) -> Option<Retitle> {
-    if !titles(moment) {
+/// Where workspaces places the session, read from `names` only at a moment
+/// that reads the name; a call that fails gives none, so the agent goes on as
+/// it is named.
+pub async fn place<N: Names>(names: &mut N, session: &Session, moment: &Moment) -> Option<Place> {
+    if !reads_name(moment) {
         return None;
     }
-    let named = names.named(session).await.ok().flatten();
-    retitle(moment, named.as_ref(), shown)
+    names.place(session).await.ok().flatten()
+}
+
+/// What the hook prints for `moment`: what the agent is told, where `held`
+/// is what the hub holds for a moment that tells, and the title it takes.
+pub fn said(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+    shown: Option<&str>,
+) -> Option<String> {
+    let named = place.map(|place| &place.named);
+    let told = held.map(|held| told(session, named, held));
+    answer(told, retitle(moment, named, shown))
+}
+
+/// The guide's page for `session`, read as the session: its place from
+/// workspaces, then the status of each sibling the page lists that runs,
+/// from the hub. A read that fails leaves its part out.
+pub async fn guide<N: Names, T: Topics>(
+    names: &mut N,
+    topics: &mut T,
+    session: &Session,
+) -> String {
+    let place = names.place(session).await.ok().flatten();
+    let mut statuses = BTreeMap::new();
+    if let Some(place) = &place {
+        for sibling in guide::shown(place) {
+            if !sibling.running {
+                continue;
+            }
+            let held = topics.latest(&sibling.session.topic("status")).await;
+            let status = held
+                .ok()
+                .flatten()
+                .and_then(|entry| serde_json::from_value::<Status>(entry.value).ok());
+            if let Some(status) = status {
+                statuses.insert(sibling.session.path().clone(), status);
+            }
+        }
+    }
+    page(session, place.as_ref(), &statuses)
 }
 
 /// Publishes the status line's `usage` and gives the line it shows.

@@ -17,6 +17,16 @@ const USAGE: u8 = 64;
 /// The parts a call can reach.
 const PARTS: [&str; 3] = ["hub", "workspaces", "mux"];
 
+/// godel's own commands, which top-level help lists after the parts.
+const COMMANDS: &str = "
+commands:
+  godel               open the view main
+  godel view <name>   open the view of that name
+  godel guide         inside a session: where you are, who is nearby, and how to publish
+  godel install       install this binary's daemon as your service, or upgrade it
+  godel daemon        run the daemon; the service does this
+";
+
 /// Whether `word` opens a call or asks for help, not a view.
 pub fn asks(word: &str) -> bool {
     word == "--help" || PARTS.contains(&word)
@@ -42,8 +52,10 @@ pub async fn run(words: &[String], build: Build) -> ExitCode {
         .and_then(|parts| parts.read(words).map_err(|e| e.to_string()));
     ExitCode::from(match (read, caller()) {
         (Ok(Words::Help(text)), _) => {
+            // The parts' help, and at the top godel's own commands.
+            let own = if words.len() == 1 { COMMANDS } else { "" };
             // A reader that left has what it wanted.
-            let _ = writeln!(std::io::stdout(), "{text}");
+            let _ = writeln!(std::io::stdout(), "{text}{own}");
             DONE
         }
         (Err(usage), _) | (_, Err(usage)) => {

@@ -1,6 +1,8 @@
 //! The session's name in the agent, at the core's seam.
 
-use bridge::{Failed, Moment, Named, Names, Session, answer, name, retitle, shown};
+use bridge::{
+    Entry, Failed, Held, Moment, Named, Names, Place, Session, answer, place, retitle, said, shown,
+};
 use serde_json::{Value, json};
 use wire::Path;
 
@@ -15,21 +17,29 @@ fn session() -> Session {
     Session::new(Path::parse("/p1/s1").expect("a path")).expect("a session")
 }
 
+fn placed(named: Named) -> Place {
+    Place {
+        named,
+        folder: "/tmp".into(),
+        siblings: Vec::new(),
+    }
+}
+
 /// A stand-in for workspaces, counting its calls.
 struct Given {
-    named: Result<Option<Named>, Failed>,
+    place: Result<Option<Place>, Failed>,
     calls: usize,
 }
 
 impl Names for Given {
-    async fn named(&mut self, _: &Session) -> Result<Option<Named>, Failed> {
+    async fn place(&mut self, _: &Session) -> Result<Option<Place>, Failed> {
         self.calls += 1;
-        self.named.clone()
+        self.place.clone()
     }
 }
 
-fn given(named: Result<Option<Named>, Failed>) -> Given {
-    Given { named, calls: 0 }
+fn given(place: Result<Option<Place>, Failed>) -> Given {
+    Given { place, calls: 0 }
 }
 
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -65,8 +75,8 @@ fn a_start_and_a_prompt_set_the_title() {
 #[test]
 fn no_other_moment_sets_a_title() {
     let name = named(Some("godel"), "main");
+    assert_eq!(retitle(&Moment::Compacted, Some(&name), None), None);
     let others = [
-        Moment::Compacted,
         Moment::Asked {
             tool: "Bash".into(),
         },
@@ -77,18 +87,86 @@ fn no_other_moment_sets_a_title() {
     ];
     for moment in others {
         assert_eq!(retitle(&moment, Some(&name), None), None, "{moment:?}");
-        let mut names = given(Ok(Some(name.clone())));
-        assert_eq!(block_on(name_of(&mut names, &moment, None)), None);
+        let mut names = given(Ok(Some(placed(name.clone()))));
+        assert_eq!(block_on(place_of(&mut names, &moment)), None);
         assert_eq!(names.calls, 0, "{moment:?} reads no name");
     }
 }
 
-async fn name_of(
-    names: &mut Given,
-    moment: &Moment,
-    shown: Option<&str>,
-) -> Option<bridge::Retitle> {
-    name(names, &session(), moment, shown).await
+#[test]
+fn a_start_a_compaction_and_a_prompt_read_the_name() {
+    let name = placed(named(Some("godel"), "main"));
+    for moment in [Moment::Started, Moment::Compacted, Moment::Prompted] {
+        let mut names = given(Ok(Some(name.clone())));
+        assert_eq!(block_on(place_of(&mut names, &moment)), Some(name.clone()));
+        assert_eq!(names.calls, 1, "{moment:?}");
+    }
+}
+
+async fn place_of(names: &mut Given, moment: &Moment) -> Option<Place> {
+    place(names, &session(), moment).await
+}
+
+#[test]
+fn what_is_told_names_the_session_even_where_its_title_is_shown() {
+    let place = placed(named(Some("godel"), "main"));
+    let held = Held {
+        tasks: Some(Entry {
+            seq: 1,
+            value: json!({"tasks": []}),
+        }),
+        ..Held::default()
+    };
+    let shown = Some("godel/main");
+    let told = said(
+        &session(),
+        &Moment::Started,
+        Some(&held),
+        Some(&place),
+        shown,
+    );
+    let told = told.expect("told");
+    assert!(
+        told.starts_with("You run in godel as godel/main (/p1/s1)."),
+        "{told}"
+    );
+    assert!(told.contains("Your tasks"), "{told}");
+    let unnamed = said(&session(), &Moment::Started, Some(&held), None, None);
+    assert!(
+        unnamed
+            .expect("told")
+            .starts_with("You run in godel as /p1/s1.")
+    );
+}
+
+#[test]
+fn a_start_both_tells_and_titles() {
+    let place = placed(named(Some("godel"), "main"));
+    let held = Held::default();
+    let both = said(
+        &session(),
+        &Moment::Started,
+        Some(&held),
+        Some(&place),
+        None,
+    );
+    let both = printed(both);
+    let specific = &both["hookSpecificOutput"];
+    assert_eq!(specific["sessionTitle"], json!("godel/main"));
+    let told = specific["additionalContext"].as_str().expect("told");
+    assert!(told.starts_with("You run in godel as godel/main"), "{told}");
+    // A prompt titles, and tells nothing.
+    let prompt = printed(said(
+        &session(),
+        &Moment::Prompted,
+        None,
+        Some(&place),
+        None,
+    ));
+    assert_eq!(
+        prompt["hookSpecificOutput"]["additionalContext"],
+        Value::Null
+    );
 }
 
 #[test]
@@ -107,7 +185,7 @@ fn a_session_workspaces_does_not_name_keeps_its_title() {
     assert_eq!(retitle(&Moment::Started, None, None), None);
     for result in [Ok(None), Err(Failed("down".into()))] {
         let mut names = given(result);
-        assert_eq!(block_on(name_of(&mut names, &Moment::Started, None)), None);
+        assert_eq!(block_on(place_of(&mut names, &Moment::Started)), None);
         assert_eq!(names.calls, 1);
     }
 }

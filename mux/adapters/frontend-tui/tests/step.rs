@@ -211,6 +211,7 @@ fn a_view_named_as_a_part_is_refused() {
         "daemon",
         "board",
         "install",
+        "guide",
         "view",
     ] {
         assert!(start(part, false, TERM, opened()).is_err(), "{part}");
