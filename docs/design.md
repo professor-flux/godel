@@ -323,7 +323,10 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
   and as `/` only where it is not set; a value that is not a path is a usage
   error (guards: `a_command_calls_as_godel_path`,
   `exit_codes_are_as_wire_says`). The frontend refuses to start where it is set, so it always calls as
-  `/`. The bridge calls as `GODEL_PATH` too, and does nothing where it is not set.
+  `/`. The bridge calls as `GODEL_PATH` too, and does nothing where it is not
+  set; each hook's command sets the session's own, so a hook run outside the
+  session's environment still calls as the session. An agent that loses the
+  path calls as the user (*Open assumptions*).
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
 - **A project bounds its sessions,** as invariant 4 gives with no rule of its
@@ -413,7 +416,7 @@ The rules that span parts, each guarded in the part that keeps it:
 |---|---|
 | nothing kept runs again unasked | workspaces test `a_restart_runs_nothing` (workspaces' share, with a fake tree) |
 | a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); mux test `the_topic_holds_the_view_after_each_call` |
-| a bridge calls only as its agent | bridge tests `every_call_is_made_as_godel_path`, `the_parent_is_watched_as_the_session` |
+| a bridge calls only as its agent | bridge tests `every_call_is_made_as_godel_path`, `the_parent_is_watched_as_the_session`, `a_hook_calls_as_the_session_its_settings_name` |
 | only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
 | nothing is made outside the levels of the tree | workspaces test `levels_are_refused_elsewhere` |
@@ -503,9 +506,12 @@ The rules that span parts, each guarded in the part that keeps it:
   (`late_attach_sees_current_screen`), and the frontend draws each pane from the
   screen its attach begins with (`mux-frontend-tui` `tests/draw.rs`
   `the_example_tab`), but no test runs a frontend against a real workspaces.
-- **A process that clears the path workspaces gave it calls as the user,** and so
+- **A process that loses the path workspaces gave it calls as the user,** and so
   can overwrite or redeclare the state a part keeps, such as `/workspaces`, which
-  that part then reads back as it was left.
+  that part then reads back as it was left. It loses it by clearing it, or by
+  running in a background job Claude Code moves a session to, whose environment
+  is the user's terminal's ([bridge](../bridge/docs/design.md), *Open
+  assumptions*).
 - **A process has one size,** so frontends showing it at different sizes share it:
   the one that resized it last sets it, and the others cut or pad it.
 - **A kept start holds the command's environment,** and so whatever secrets it was

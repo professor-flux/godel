@@ -51,9 +51,22 @@ transcript is gone, is no plain file or holds no message, or where the hub does 
 agent starts a new conversation; nor where arg… name one themselves with
 `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--from-pr`, `--teleport`
 or `--cloud`, so the agent runs that one. `hook` and `line` are
-what those settings name. Where `GODEL_PATH` is not set, `hook` and `line` do
-nothing, and `claude` execs the agent unchanged. A `claude` that cannot be run
-exits 127, as any command workspaces cannot run does.
+what those settings name, each with the session's path set in its own command:
+
+```
+GODEL_PATH=<session> <godel> bridge hook
+GODEL_PATH=<session> <godel> bridge line
+```
+
+The path and the program are each quoted as one word for `sh -c`, which runs a
+hook's command given with no `args` or `shell` on macOS and Linux
+([hooks](https://code.claude.com/docs/en/hooks.md)). So a hook acts as its
+session wherever the settings go, even in a background job the agent moves the
+conversation to, which runs in the environment of the user's terminal. A
+`GODEL_PATH` that environment holds does not override the command's own. Where
+`GODEL_PATH` is not set, `hook` and `line` do nothing, and `claude` execs the
+agent unchanged. A `claude` that cannot be run exits 127, as any command
+workspaces cannot run does.
 
 ### A session's topics
 
@@ -161,6 +174,7 @@ filled in, so the agent declares each topic it names.
 | property | failure it prevents | guard |
 |---|---|---|
 | **The bridge calls only as its agent** | one session writing as another | `HubTopics` is made only from a `Session`, read from `GODEL_PATH`; `every_call_is_made_as_godel_path`, `moments_reach_the_real_hub` |
+| **A hook acts as its session wherever its settings go** | a session moved to a background job publishing nothing and taking no title, or calling as a session its environment names | `a_backgrounded_session_still_acts_as_itself`, `a_backgrounded_session_is_still_named`, `a_hook_calls_as_the_session_its_settings_name`, `the_settings_carry_the_session_as_one_word` |
 | **Outside godel the bridge does nothing** | plain `claude` publishing as the user | `no_godel_path_publishes_nothing` |
 | **A moment never stops the agent** | a hub that is down, a failed call or a failed start holding up or breaking the session | `a_failed_call_still_exits_zero`, `a_moment_never_exits_2` |
 | **A status is what the moment says** | a state worked out from the screen | `every_moment_gives_its_status` |
@@ -181,7 +195,7 @@ filled in, so the agent declares each topic it names.
 | **The conversation never holds up the status** | a refused conversation publish leaving `status` unmoved | `a_conversation_is_kept_after_the_status` |
 | **`claude` runs the agent** | a session that does not start, or starts changed outside godel | `claude_execs_the_agent`, `a_missing_claude_exits_127` |
 | **Settings name every moment** | a moment the table lists never reaching the bridge | `settings_name_every_moment` |
-| **Built-in memory is off** | two sources of memory | `claude_runs_without_auto_memory` |
+| **Built-in memory is off in the agent `claude` starts** | two sources of memory | `claude_runs_without_auto_memory` |
 | **What is told fits** | the rules lost to the harness's limit | `the_rules_always_fit` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |
 | **A deleted memory is never told** | stale text returning to the agent | `a_deleted_memory_stays_out` |
@@ -312,9 +326,24 @@ and tells the agent its tasks and last report as they stand.
   decides; nor are subcommands such as `attach`, which then receive `--resume`
   and spend the mark. The frontend starts sessions without arguments; a
   command the user gives may hold any.
-- **A process the agent starts that inherits the session's settings and
-  `GODEL_PATH`, and fires moments without `agent_id`,** would move the session's
-  status and conversation as its own; none has been seen.
+- **A process the agent starts that inherits the session's settings, which
+  carry its path, and fires moments without `agent_id`,** would move the
+  session's status and conversation as its own. A background job running the
+  session's own conversation does, as it should; no other has been seen.
+- **A background job finds the daemon from the environment of the user's
+  terminal, not the session's,** so its moments reach the daemon only where
+  every process of the user finds the same runtime directory
+  ([design](../../docs/design.md), *Open assumptions*); elsewhere they do
+  nothing.
+- **In a background job only the hook and status line commands carry the
+  session.** The agent's own `godel` calls there have no `GODEL_PATH`, so they
+  call as the user ([design](../../docs/design.md), *Open assumptions*), and its
+  built-in memory is on again, since `claude` sets
+  `CLAUDE_CODE_DISABLE_AUTO_MEMORY` only in the environment it execs the agent
+  with.
+- **The status line's shell is not named by the harness**
+  ([status line](https://code.claude.com/docs/en/statusline.md)); its command is
+  quoted for a POSIX shell, as a hook's is for `sh -c`.
 - **Nothing draws a session's topics yet,** so they read through `godel hub latest`.
 - **A folder the harness does not trust, or `disableAllHooks`, silences the bridge.**
 - **A status line the user set is replaced** inside a session.
@@ -327,7 +356,10 @@ and tells the agent its tasks and last report as they stand.
   restart were seen with real Claude Code, started by the frontend's keys. A
   conversation kept and resumed, keeping its id, was seen with real Claude Code
   run by `godel bridge claude -p`; a resume of an interactive session reopened
-  from the frontend has not been seen.
+  from the frontend has not been seen. A session moved to a background job was
+  seen with Claude Code 2.1.319 to keep its settings and lose `GODEL_PATH`; its
+  commands carrying the path have been run as `sh -c` runs them, not yet in a
+  real background job.
 - **The hub's store is not encrypted,** so a secret an agent publishes would sit
   in it; the rule against that is only text.
 

@@ -48,7 +48,11 @@ impl Home {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_godel"));
+        self.environment(Command::new(env!("CARGO_BIN_EXE_godel")))
+    }
+
+    /// `command` in the test's own environment, outside any session.
+    fn environment(&self, mut command: Command) -> Command {
         command
             .env("XDG_RUNTIME_DIR", self.dir.path().join("run"))
             .env("HOME", self.dir.path().join("home"))
@@ -169,8 +173,9 @@ impl Home {
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("claude");
         let out = self.dir.path().display();
+        // `printf`, as `sh`'s `echo` may read a backslash as an escape.
         let body = format!(
-            "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done > {out}/args\n\
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {out}/args\n\
              echo \"${{CLAUDE_CODE_DISABLE_AUTO_MEMORY:-on}}\" > {out}/memory\n"
         );
         std::fs::write(&script, body).unwrap();
@@ -228,6 +233,42 @@ impl Home {
             command.env("GODEL_PATH", session);
         }
         command.output().unwrap()
+    }
+
+    /// The `SessionStart` hook's command and the status line's, as
+    /// `bridge claude` wrote them into the settings it gave the agent.
+    fn written(&self) -> (String, String) {
+        let args = self.read("args");
+        let args: Vec<_> = args.lines().collect();
+        assert_eq!(args[0], "--settings");
+        let settings: Value = serde_json::from_str(args[1]).unwrap();
+        let command = |value: &Value| value.as_str().unwrap().to_owned();
+        (
+            command(&settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]),
+            command(&settings["statusLine"]["command"]),
+        )
+    }
+
+    /// Runs `line` as the harness runs a hook's command, with `sh -c`, and
+    /// `input` on stdin. Its environment is the test's, as a background job's
+    /// is the user's terminal's, holding `inherited` as `GODEL_PATH`, or none.
+    fn shell(&self, line: &str, inherited: Option<&str>, input: &Value) -> Output {
+        let mut command = self.environment(Command::new("sh"));
+        command
+            .args(["-c", line])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(inherited) = inherited {
+            command.env("GODEL_PATH", inherited);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output
     }
 }
 
@@ -386,6 +427,73 @@ fn no_godel_path_publishes_nothing() {
     assert!(output.stdout.is_empty(), "{output:?}");
     let refused = home.godel(&["hub", "latest", "/status"]);
     assert!(!refused.status.success(), "{refused:?}");
+}
+
+#[test]
+fn a_backgrounded_session_still_acts_as_itself() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    assert!(home.claude(&bin, Some(SESSION)).status.success());
+    let (hook, status_line) = home.written();
+
+    // A background job keeps the settings, but not the session's environment.
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    let told = home.shell(&hook, None, &start);
+    assert!(text(&told).contains("/notes/report"), "{told:?}");
+    assert_eq!(home.latest("status"), json!({"state": "idle"}));
+
+    let usage = json!({"cost": {"total_cost_usd": 0.5}});
+    let line = home.shell(&status_line, None, &usage);
+    assert!(text(&line).starts_with("/notes"), "{line:?}");
+    assert_eq!(home.latest("usage")["cost_usd"], json!(0.5));
+}
+
+#[test]
+fn a_hook_calls_as_the_session_its_settings_name() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    // A path the shell would split, expand, substitute or end a quote at, if
+    // unquoted.
+    let session = "/it's a $HOME/`x`\n\\";
+    assert!(home.claude(&bin, Some(session)).status.success());
+    let (hook, status_line) = home.written();
+
+    // The environment names another session, as the agent's daemon would
+    // if a session started it; the settings' own path wins.
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    home.shell(&hook, Some(SESSION), &start);
+    let usage = json!({"cost": {"total_cost_usd": 0.5}});
+    home.shell(&status_line, Some(SESSION), &usage);
+    let latest = |name: &str| {
+        let topic = format!("{session}/{name}");
+        let read = home.godel(&["hub", "latest", &topic, "--json"]);
+        assert!(read.status.success(), "{read:?}");
+        let entry: Value = serde_json::from_slice(&read.stdout).unwrap();
+        entry["value"].clone()
+    };
+    assert_eq!(latest("status"), json!({"state": "idle"}));
+    assert_eq!(latest("usage")["cost_usd"], json!(0.5));
+    for name in ["status", "usage"] {
+        let other = home.godel(&["hub", "latest", &format!("{SESSION}/{name}")]);
+        assert!(!other.status.success(), "{other:?}");
+    }
+}
+
+#[test]
+fn a_backgrounded_session_is_still_named() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    assert!(home.claude(&bin, Some(&session)).status.success());
+    let (hook, _) = home.written();
+
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
+    let (title, _) = titled(&text(&home.shell(&hook, None, &start)));
+    assert_eq!(title, json!("notes/scribe"));
 }
 
 #[test]

@@ -225,7 +225,7 @@ fn a_failed_tool_counts_as_run() {
 
 #[test]
 fn settings_name_every_moment() {
-    let settings = settings("/opt/my godel");
+    let settings = settings("/opt/my godel", &session());
     let moments = [
         "SessionStart",
         "UserPromptSubmit",
@@ -238,15 +238,41 @@ fn settings_name_every_moment() {
     ];
     for event in moments {
         let hook = &settings["hooks"][event][0]["hooks"][0];
-        assert_eq!(hook["command"], "'/opt/my godel' bridge hook", "{event}");
+        assert_eq!(
+            hook["command"], "GODEL_PATH=/notes '/opt/my godel' bridge hook",
+            "{event}"
+        );
         assert!(hook["timeout"].as_u64().is_some_and(|t| t > 2), "{event}");
     }
     let count = settings["hooks"].as_object().map(|h| h.len());
     assert_eq!(count, Some(moments.len()));
     assert_eq!(
         settings["statusLine"]["command"],
-        "'/opt/my godel' bridge line"
+        "GODEL_PATH=/notes '/opt/my godel' bridge line"
     );
+}
+
+#[test]
+fn the_settings_carry_the_session_as_one_word() {
+    let path = "/it's a $HOME/`x`\\";
+    let session = Session::new(Path::parse(path).expect("a path")).expect("a session");
+    let settings = settings("/opt/my godel", &session);
+    let commands = [
+        (&settings["hooks"]["Stop"][0]["hooks"][0]["command"], "hook"),
+        (&settings["statusLine"]["command"], "line"),
+    ];
+    for (command, verb) in commands {
+        let command = command.as_str().expect("a command");
+        // A quoted name would make the shell run it, not assign it.
+        assert!(command.starts_with("GODEL_PATH="), "{command}");
+        let words = shell_words::split(command).expect("words");
+        let assigned = format!("GODEL_PATH={path}");
+        assert_eq!(
+            words,
+            [assigned.as_str(), "/opt/my godel", "bridge", verb],
+            "{command}"
+        );
+    }
 }
 
 #[test]

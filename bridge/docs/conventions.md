@@ -27,4 +27,4 @@ agent.
 | the hub | through wire's client, as the caller `GODEL_PATH`, within one deadline for the moment or the start | the bridge has the session's reach and no more, and a stuck hub cannot hold up the agent |
 | workspaces | read through wire's client, as the caller `GODEL_PATH`, only at a moment that can set the title, beside the hub's calls, within a deadline of its own that overlaps the hub's | the name costs no call at a tool's moment, and a moment never waits out both deadlines in turn |
 | a failed call | is left behind, the moment exits 0, and the agent is still told what it can be | a hook's failure must not reach the agent |
-| harness settings | passed inline by `godel bridge claude` with `--settings`, each hook with a short `timeout` | one binary; no file to install, and plain `claude` stays untouched |
+| harness settings | passed inline by `godel bridge claude` with `--settings`, each hook with a short `timeout`, and each command setting the session's `GODEL_PATH` itself | one binary; no file to install, plain `claude` stays untouched, and a hook acts as its session in whatever environment runs it |

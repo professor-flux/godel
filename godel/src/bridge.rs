@@ -56,7 +56,7 @@ pub async fn claude(args: &[String], build: Build) -> ExitCode {
         let program = program.to_string_lossy();
         agent
             .arg("--settings")
-            .arg(settings(&program).to_string())
+            .arg(settings(&program, &session).to_string())
             .env(AUTO_MEMORY_OFF.0, AUTO_MEMORY_OFF.1);
         let kept = conversation(&session, build).await;
         agent.args(resumes(args, kept.as_ref()));
