@@ -108,9 +108,14 @@ pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, 
             "  Read anything at or below {parent}: your project and every session in it."
         ));
     }
+    // A session in a project also controls its project's plain processes.
+    let more = if parent.is_root() { "." } else { "," };
     line(&format!(
-        "  Change only what is below {session}: your own topics, and processes you start."
+        "  Change only what is below {session}: your own topics, and processes you start{more}"
     ));
+    if !parent.is_root() {
+        line("  and start, run, rename or end your project's plain processes.");
+    }
     line("");
     line("What to publish, from your shell");
     line("  report, when a turn of real work ends; needs_you is what the user must do, or empty:");

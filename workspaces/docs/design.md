@@ -60,6 +60,7 @@ Kept    = [Project { path, label, folder }
 | holder | the OS process that holds one running process's terminal (§3 *Holding*) |
 | claim | a path is claimed from a start or run's first step until its process runs, from an end's until it is done, or while a dead holder is cleaned up; a claimed path's label is claimed with it |
 | reach | what the access rule lets a caller touch (§3 *Access*) |
+| tool | a plain process directly in a project, in the reach of each session there (§3 *Access*) |
 | `[T]⁺` | a list of at least one `T` |
 | `Command` | the process's arguments, and the variables added to its environment |
 | `Size?` | a size, or none for 24 rows by 80 columns |
@@ -81,7 +82,7 @@ Kept    = [Project { path, label, folder }
 | `Unknown` | nothing at the path; for `attach`, `send`, `resize` or `rename`, a process a start, run or cleanup has claimed; for `end`, nothing at or below it |
 | `NotRunning` | a send or resize to a process that is not running, or an attach to a saved one |
 | `NotReading` | a send that would take the process's unread input past its limit |
-| `Failed` | not a refusal: workspaces could not complete the call. A start or run fails on, among others, a folder that cannot be made, a scope that cannot be started or stopped, a holder that does not answer in time, or a kept tree it needs and has not read (§3 *Keeping*); a make or start, on ids it cannot draw. What it did first stays done: a failed start or run may leave its folder, and an end that fails part-way leaves removed what it removed and its path ending, so starts there are refused `Ending`, or `NotHere` below a parent already removed; an end waiting on it fails with it, and a repeat end finishes it |
+| `Failed` | not a refusal: workspaces could not complete the call. A start, run, rename or end fails on, among others, a folder that cannot be made, a scope that cannot be started or stopped, a holder that does not answer in time, or a kept tree it needs and has not read (§3 *Keeping*); a make or start, on ids it cannot draw. What it did first stays done: a failed start or run may leave its folder, and an end that fails part-way leaves removed what it removed and its path ending, so starts there are refused `Ending`, or `NotHere` below a parent already removed; an end waiting on it fails with it, and a repeat end finishes it |
 
 - **A make or start makes a new node,** at a path drawn below its parent, and
   answers it with that path. A path never changes once made, and no call
@@ -153,7 +154,7 @@ module, or an adapter's test named by its crate.
 | **A rename keeps the path** | A rename changes the label alone: the process keeps running at its path, its viewers stay attached, and watchers and the kept tree see the new label. Serves the system rule *a rename changes only the label*. | `a_rename_keeps_the_path` |
 | **One process per path** | Runs racing on one path give one process; the others are refused `Exists`. Only one daemon runs at a time. Serves invariant 5. | `concurrent_runs_give_one`, `one_daemon_at_a_time` |
 | **Siblings' labels differ** | Makes or starts racing with one label below one parent give one node; the others are refused `Taken`, as is a rename to a sibling's label. A label is trimmed, and one empty, longer than 64 characters, or holding a control character or one that shows nothing or reorders the text, so that two labels it alone sets apart look alike (`is_unseen`), never reaches a call; the zero-width joiner and non-joiner stay, since scripts and emoji need them. Siblings' labels may still meet in the cases §4 names. | `concurrent_same_label_starts_give_one`, `concurrent_same_label_makes_give_one`, `a_rename_to_a_siblings_label_is_taken`, `tests::a_label_is_trimmed_and_bounded`, `tests::a_label_holds_nothing_unseen` |
-| **Access follows the tree** | Every call is checked against the access rule before it touches anything, and a refused call changes nothing. Serves invariant 4. | `access` |
+| **Access follows the tree** | Every call is checked against the access rule before it touches anything, and a refused call changes nothing. Serves invariant 4. | `access`, `a_session_controls_its_projects_plain_processes` |
 | **Only the tree's levels exist** | A start the levels do not allow is refused `NotHere`, and starts nothing; a session of the old level is shown, run and ended, but nothing new starts in it; a project is never run, attached, sent input or resized. | `levels_are_refused_elsewhere`, `an_old_level_session_holds_nothing_new`, `a_project_is_no_process`, `a_start_below_a_session_being_run_is_refused` |
 | **A process runs in its folder** | A session runs in the folder its start gave, or its project's; a plain process in its parent's, or the root directly under `/`; a run uses the folder kept. | `process_runs_in_its_folder`, `a_run_keeps_its_folder` |
 | **A run can change the command** | A run given a command runs it, and keeps it in place of the old, which a later run without one then runs. | `run_takes_a_new_command` |
@@ -196,22 +197,36 @@ the user `/`, since only the user writes a topic of one segment.
 the [system design](../../docs/design.md#workspaces) says. The user reaches
 every node with every call; no node is ever at `/`, which a make or start
 names only as the parent of what it makes, and an attach or watch as where
-it looks.
+it looks. A session `c` in a project `w` reaches `w`'s tools too.
 
 ```
 control : make           reaches what it makes directly under `/`, so c
                            must be `/`
           start            reaches what it makes below the parent it is
-                           given: that parent must be at or below c
-          run, end, rename reach a path below c
+                           given: that parent must be at or below c, or
+                           be w, for a session starting a plain process
+          run, end, rename reach a path below c, or for a session, a
+                           tool of w
 view    : attach, watch    reach a path at or below w
 input   : send, resize     reach c itself
 ```
 
-A process controls only what is below itself, and nothing types into a
-process but the process itself and the user; the
+A process controls what is below itself, and a session also its project's
+tools, so it can start a project's board or any shared tool, which outlives
+it. Nothing else widens: no other session, nothing in another project or
+directly under `/`, nothing for a process that is not a session in a
+project, and no input, since nothing types into a process but the process
+itself and the user; the
 [system design](../../docs/design.md#reach)'s project table follows
-(`access::tests::what_is_made_is_controlled_by_the_caller`, `access`).
+(`access::tests::what_is_made_is_controlled_by_the_caller`,
+`access::tests::a_session_controls_its_projects_plain_processes`, `access`,
+`a_session_controls_its_projects_plain_processes`). The rule takes a
+node's kind from the kept tree, never from the plain kind a holder found
+before the read shows (`daemon::tests::what_the_tree_knows_of_a_node`). A
+call the paths, and the kind a start asks for, alone put out of reach is
+refused whatever the tree knows,
+and one with a node the tree knows to be of another kind is refused even
+while another is unread (`access::tests::an_unread_kind_the_rule_needs_fails`).
 
 A call is checked in this order, and the first failure is its refusal; a make
 or start draws its id once its reach is checked, and checks the rest after:
@@ -219,10 +234,10 @@ or start draws its id once its reach is checked, and checks the rest after:
 | call | checks |
 |---|---|
 | `make` | `OutOfReach`, `Taken` |
-| `start` | `OutOfReach`, `NotHere` by its parent and folder, unless the tree is unread and that needs it, which fails (§3 *Keeping*), `Ending`, `Taken` |
-| `run` | `OutOfReach`, `Ending`, `Unknown`, `NotHere`, `Exists` |
-| `rename` | `OutOfReach`, `Unknown`, then a failure while the tree is unread or if the holder cannot be read, `Taken` |
-| `end` | `OutOfReach`, `Unknown` |
+| `start` | `OutOfReach`, unless a session's reach in its project needs the kind of the session or its project, the tree is unread and no node it needs is known to be of another kind, which fails; `NotHere` by its parent and folder, unless the tree is unread and that needs it, which fails (§3 *Keeping*), `Ending`, `Taken` |
+| `run` | `OutOfReach`, failing as `start`'s does, the tool's kind counting too, `Ending`, `Unknown`, `NotHere`, `Exists` |
+| `rename` | `OutOfReach`, failing as `start`'s does, the tool's kind counting too, `Unknown`, then a failure while the tree is unread or if the holder cannot be read, `Taken` |
+| `end` | `OutOfReach`, failing as `start`'s does, the tool's kind counting too, `Unknown` |
 | `attach` | `OutOfReach`, `Unknown`, `NotHere`, `NotRunning` |
 | `send` | `OutOfReach`, `Unknown`, `NotHere`, `NotRunning`, `NotReading` |
 | `resize` | `OutOfReach`, `Unknown`, `NotHere`, `NotRunning` |
@@ -304,7 +319,11 @@ sibling's label, or the node's own, may be in the tree alone
 (`a_found_session_takes_its_kind_from_the_tree`,
 `a_found_session_that_dies_before_the_read_stays_a_session`,
 `a_start_before_the_read_runs`). A make, or a plain start directly under `/`, runs, its id
-and label checked against what the daemon knows (`a_start_before_the_read_runs`).
+and label checked against what the daemon knows (`a_start_before_the_read_runs`). A
+session's call on its project's tools fails while the kind of the session,
+its project or the tool is in the tree alone and none it needs is known to
+be of another kind, which refuses
+(`a_session_controls_its_projects_tools_once_the_tree_is_read`).
 A start below anything else that is not a project made since fails, since the
 kind and folder of its parent are in the tree alone
 (`a_start_below_a_session_before_the_read_fails`). An end removes what holders hold
@@ -393,8 +412,8 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   its last segment, until the tree is read,** then `Changed` gives its label,
   kind and folder
   (`a_found_session_takes_its_kind_from_the_tree`, `a_found_session_that_dies_before_the_read_stays_a_session`, `kept::tests::a_found_holder_takes_its_label_kind_and_folder_from_the_tree`). Until then a run or rename of it fails (`a_found_process_under_a_newer_tree_is_not_run`). If
-  the tree is in a shape this build does not know, it stays so. Default:
-  accepted.
+  the tree is in a shape this build does not know, it stays so, and a
+  session's calls on it as its project's tool fail. Default: accepted.
 - **A start below a session that is claimed is refused even if it stays a session,**
   since it may not be one once that settles. Only a run's has a guard
   (`a_start_below_a_session_being_run_is_refused`); a start's and a cleanup's do
@@ -406,7 +425,13 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   one made winning at that path. Default: accepted.
 - **A holder found with nothing in the tree shows plain in the root,** even below a
   session, as one started in an outage before a daemon restart does; a run starts
-  it there.
+  it there, and directly in a project, it is a tool in its sessions' reach.
+  Default: accepted; unguarded.
+- **A new tool is out of its sessions' reach until its start settles,** since
+  nothing is kept for a new process until then. Default: a run, end or rename
+  of it by a session is refused `OutOfReach`
+  (`daemon::tests::what_the_tree_knows_of_a_node`,
+  `access::tests::a_session_controls_its_projects_plain_processes`).
 - **A told end cut short leaves what was not told,** so a process can stay held
   below a session that has gone, until it is ended.
 - **A caller's path is taken as given.** A process can name any path, so

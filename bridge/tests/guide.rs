@@ -196,8 +196,11 @@ fn the_guide_gives_the_reach_rule_at_the_real_paths() {
     let new = page(&session(), Some(&place(Vec::new())), &BTreeMap::new());
     assert!(line_of(&new, "Read").contains("at or below /p1:"), "{new}");
     assert!(line_of(&new, "Change").contains("below /p1/s1:"), "{new}");
+    let tools = "and start, run, rename or end your project's plain processes.";
+    assert!(new.contains(tools), "{new}");
     let old = page(&session_at("/godel"), None, &BTreeMap::new());
     assert!(line_of(&old, "Read").contains("at or below /."), "{old}");
+    assert!(!old.contains(tools), "{old}");
 }
 
 #[test]

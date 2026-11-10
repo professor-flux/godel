@@ -517,6 +517,11 @@ impl Failed {
     pub fn because(what: &str, error: impl std::fmt::Display) -> Failed {
         Failed(format!("{what}: {error}"))
     }
+
+    /// A call that needs what only the kept tree, not yet read, can give.
+    pub(crate) fn unread() -> Failed {
+        Failed("the kept tree is not yet read".to_owned())
+    }
 }
 
 /// Why a call did not happen.

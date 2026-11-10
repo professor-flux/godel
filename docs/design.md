@@ -339,19 +339,25 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
   path calls as the user (*Open assumptions*).
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
-- **A project bounds its sessions,** as invariant 4 gives with no rule of its
-  own, since a caller reads at and below its parent and controls only below
-  itself:
+- **A project bounds its sessions,** as invariant 4 gives, since a caller reads
+  at and below its parent and controls below itself, with one widening: a
+  session in a project also controls the plain processes directly in it, so a
+  session can start a project's board or other shared tool, which outlives it:
 
   | caller | reads | writes and controls |
   |---|---|---|
   | `/` | everything | everything |
   | a process directly under `/` | everything | below itself |
-  | a session in project P, or a process directly in P | P | below itself |
+  | a session in project P | P | below itself; controls also the plain processes directly in P |
+  | a process directly in P | P | below itself |
   | a process in session S | S | below itself |
 
-  So only the user makes projects and starts sessions in them, and a session
-  never starts, ends or renames a sibling, nor itself.
+  Controls here is workspaces' start, run, rename and end; it never covers
+  input, which only a process itself and the user send. So only the user makes
+  projects and starts sessions in them, and a session never starts, ends or
+  renames a sibling session, nor itself, nor anything in another project. The
+  hub's rule is not widened: a session publishes only below itself, though a
+  tool it starts publishes as the tool (*Open assumptions*).
 - **Focus is the frontend's alone,** and only the user moves it, or a process, a
   tab or the layout leaving it. Agents may open, close and arrange a view's tabs
   within their reach.
@@ -403,7 +409,8 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
    data before it receives data in that shape.**
 4. **Access follows the workspaces tree**: a process reads at and below its own
    workspace, writes only what is placed under itself, and acts only within its
-   reach. The user reaches everything.
+   reach; a session's reach also holds the plain processes directly in its
+   project (*Reach*). The user reaches everything.
 5. **One decision, one place.** Whether a process exists, runs or ends is decided by
    workspaces alone.
 6. **Cores are pure.** A part's core makes no effect and reads no fact except
@@ -414,7 +421,7 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 | 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; godel test `a_process_and_its_view_outlive_the_daemon` |
 | 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
-| 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access` |
+| 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access`; workspaces test `a_session_controls_its_projects_plain_processes` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_runs_give_one`; frontend test `only_end_ends_a_process` (the mux's share) |
 | 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), bridge test `bridge_core_is_pure` (the bridge), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); each checks that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
@@ -501,7 +508,10 @@ The rules that span parts, each guarded in the part that keeps it:
 - **One daemon at a time rests on the service starting one:** two started at once
   can race for the sockets.
 - **Sessions in one project read each other's topics,** as the project's board
-  does. They can neither write to nor control one another.
+  does. They can neither write to nor control one another, but each acts
+  through the project's tools: a tool a session starts or runs with any
+  command publishes as itself, below its own path, and a session may end or
+  rename a tool a sibling started. Default: accepted; access is a guardrail.
 - **A drawn id can match the path of an ended node,** whose topics the hub
   keeps, and the new node then inherits them; over n nodes ever made the chance
   is about n² / 5.6 × 10¹². Default: accepted.

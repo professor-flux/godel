@@ -195,7 +195,8 @@ names, read as that session each time it runs:
 - where it is: its project's label and path, its own label and path, its folder;
 - who is nearby: the other sessions in its parent, each with its label, path and
   what it is doing, and the call that reads one's last report;
-- what it may do: read at or below its parent, change only below itself;
+- what it may do: read at or below its parent, change only below itself, and
+  in a project, start, run, rename or end its project's plain processes;
 - what to publish, `report`, `tasks`, `memory` and `facts`, each with when to use
   it and the exact `godel hub` calls, so the agent declares each topic it
   names. Each call is a line of its own with nothing after it, and carries the

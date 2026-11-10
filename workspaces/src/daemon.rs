@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use wire::{Bytes, Path};
 
-use crate::access::{Reach, check, check_made};
+use crate::access::{Kinds, Known, Reach, check, check_control, check_make, check_start};
 use crate::calls::{self, Info, Out, ResizeParams, RunParams, SendParams, WireProcess};
 use crate::kept::{self, Keeping, Node, Record, Shelf, Step};
 use crate::ports::{
@@ -254,6 +254,29 @@ struct Watcher {
     fail: Option<oneshot::Sender<Failed>>,
 }
 
+/// A node's kind as the tree keeps it, never as a holder found before the
+/// read shows it, which is plain in the root until the read places it.
+/// A kind once known never changes, so what a call checks under one lock
+/// still holds when it acts under the next.
+impl Kinds for State {
+    fn known(&self, path: &Path) -> Known {
+        if let Some(Entry::Project(_)) = self.entries.get(path) {
+            return Known::Project;
+        }
+        if self.keeping.unplaced(path) {
+            return Known::Unread;
+        }
+        match (self.keeping.kept(path), self.entries.get(path)) {
+            (Some(record), _) => Known::Process(record.kind),
+            (None, _) if self.keeping.is_read() => Known::Nothing,
+            // A start under way keeps nothing until it settles; a holder
+            // that cannot be read takes what the tree keeps for it.
+            (None, Some(Entry::Claimed(..))) => Known::Nothing,
+            (None, _) => Known::Unread,
+        }
+    }
+}
+
 impl State {
     /// A number no other generation or end has.
     fn fresh(&mut self) -> u64 {
@@ -282,7 +305,7 @@ impl State {
         if self.keeping.is_read() {
             Refused::Unknown.into()
         } else {
-            Error::Failed(Failed("the kept tree is not yet read".to_owned()))
+            Failed::unread().into()
         }
     }
 
@@ -506,7 +529,7 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
         label: Label,
         folder: Folder,
     ) -> Result<Project, Error> {
-        check_made(caller, &Path::root())?;
+        check_make(caller)?;
         let shelf = Shelf { label, folder };
         let (project, written) = loop_drawn(&self.inner, &Path::root(), |state, path| {
             if state.taken(&Path::root(), &shelf.label, None) {
@@ -541,7 +564,7 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
         folder: Option<Folder>,
         size: Option<Size>,
     ) -> Result<Process, Error> {
-        check_made(caller, parent)?;
+        check_start(caller, parent, kind, &*self.inner.state())?;
         let inner = self.inner.clone();
         let asked = Asked {
             parent: parent.clone(),
@@ -566,7 +589,7 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
         command: Option<Command>,
         size: Option<Size>,
     ) -> Result<Process, Error> {
-        check(Reach::Control, caller, path)?;
+        check_control(caller, path, &*self.inner.state())?;
         let (inner, path) = (self.inner.clone(), path.clone());
         let run = inner.run_again(path, command, size.unwrap_or_default());
         // In the background, so a caller that goes leaves no claim behind.
@@ -577,7 +600,7 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
     /// Labels what is at `path` `label`, a project or a process, changing
     /// nothing else.
     pub async fn rename(&self, caller: &Caller, path: &Path, label: Label) -> Result<(), Error> {
-        check(Reach::Control, caller, path)?;
+        check_control(caller, path, &*self.inner.state())?;
         let written = {
             let mut state = self.inner.state();
             let state = &mut *state;
@@ -625,7 +648,7 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
 
     /// Ends every node at or below `path`, processes and projects alike.
     pub async fn end(&self, caller: &Caller, path: &Path) -> Result<(), Error> {
-        check(Reach::Control, caller, path)?;
+        check_control(caller, path, &*self.inner.state())?;
         let ended = self.inner.tasks.run(self.inner.clone().end(path.clone()));
         ended.await.unwrap_or_else(|| Err(stopped()))
     }
@@ -1624,5 +1647,47 @@ mod tests {
         assert!(!state.is_made(&p("/a/c")));
         assert!(!state.is_made(&p("/a/b/c")));
         assert!(state.ending(&p("/a/b/c")));
+    }
+
+    /// What the tree knows of a node: a project, a process's kept kind
+    /// once it is placed, nothing at a start under way, and until the read,
+    /// what it alone may keep.
+    #[test]
+    fn what_the_tree_knows_of_a_node() {
+        let mut state = State::default();
+        let root = Folder::parse("/tmp").unwrap();
+        let shelf = Shelf {
+            label: Label::parse("p").unwrap(),
+            folder: root.clone(),
+        };
+        let record = |kind| Record {
+            label: Label::parse("r").unwrap(),
+            command: Command::new("cat"),
+            kind,
+            folder: root.clone(),
+        };
+        state.entries.insert(p("/p"), Entry::Project(shelf));
+        state.keeping.keep(&p("/p/b"), &record(Kind::Plain));
+        state.keeping.found(&p("/p/s"));
+        state.keeping.keep(&p("/p/s"), &record(Kind::Session));
+        let claimed = Entry::Claimed(None, Label::parse("c").unwrap());
+        state.entries.insert(p("/p/c"), claimed);
+        let unreadable = Held {
+            id: Slot::of(std::path::Path::new("/run"), &p("/p/o")),
+            generation: 0,
+            reading: None,
+        };
+        state.entries.insert(p("/p/o"), Entry::Held(unreadable));
+        assert_eq!(state.known(&p("/p")), Known::Project);
+        assert_eq!(state.known(&p("/p/b")), Known::Process(Kind::Plain));
+        assert_eq!(state.known(&p("/p/s")), Known::Unread);
+        assert_eq!(state.known(&p("/p/c")), Known::Nothing);
+        assert_eq!(state.known(&p("/p/z")), Known::Unread);
+        assert_eq!(state.known(&p("/p/o")), Known::Unread);
+        state.keeping.read(None, &root);
+        assert_eq!(state.known(&p("/p/s")), Known::Process(Kind::Session));
+        assert_eq!(state.known(&p("/p/c")), Known::Nothing);
+        assert_eq!(state.known(&p("/p/z")), Known::Nothing);
+        assert_eq!(state.known(&p("/p/o")), Known::Nothing);
     }
 }
