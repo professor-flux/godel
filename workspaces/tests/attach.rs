@@ -3,9 +3,11 @@
 
 mod support;
 
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use support::*;
+use wire::Path;
 use workspaces::calls::fault;
 use workspaces::{Error, Output, Refused, Status};
 
@@ -42,21 +44,119 @@ async fn late_attach_sees_current_screen() {
     check(&View::attach(&ws, &user(), &path).await);
 }
 
-/// The screen's text, then everything after it, as lines.
-fn lines(seen: &Seen, screen: &str, cursor_col: u16) -> Vec<String> {
-    let after = seen.after.replace('\r', "");
-    let mut text = screen.to_owned();
-    if cursor_col == 0 && !text.is_empty() {
-        text.push('\n');
-    }
-    text.push_str(&after);
-    text.lines()
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// An attach as [`attach_has_no_gap`] checks it: the text of its screen
+/// and the column of its cursor, then every byte after the screen, as text.
+/// The screen is read before anything after it, so the two never overlap.
+/// It parses no screen past the first: the test holds many attaches at
+/// once, in the daemon's own process as no viewer is, and a screen kept
+/// for each takes the turns the daemon needs to answer the next attach.
+struct Tail {
+    screen: String,
+    col: u16,
+    read: Arc<Mutex<Read>>,
+    reader: tokio::task::JoinHandle<()>,
 }
 
-#[tokio::test]
+/// What a [`Tail`] has read past its screen.
+#[derive(Default)]
+struct Read {
+    after: String,
+    /// Why the stream gave no more bytes, if it did not.
+    end: Option<String>,
+}
+
+#[allow(clippy::unwrap_used)] // test code: a failed read is a failed test
+impl Tail {
+    async fn attach(ws: &Ws, path: &Path) -> Tail {
+        let mut stream = ws.stream(&user(), "attach", path).await.unwrap();
+        let first = tokio::time::timeout(WAIT, stream.next()).await.unwrap();
+        let screen = match first.map(item::<Output>) {
+            Some(Ok(Output::Screen(size, bytes))) => {
+                let mut screen = vt100::Parser::new(size.rows(), size.cols(), 0);
+                screen.process(&bytes);
+                screen
+            }
+            other => panic!("an attach began with {other:?}"),
+        };
+        let read = Arc::new(Mutex::new(Read::default()));
+        let reader = tokio::spawn({
+            let read = read.clone();
+            async move {
+                loop {
+                    let output = stream.next().await.map(item::<Output>);
+                    let mut read = read.lock().unwrap();
+                    match output {
+                        Some(Ok(Output::Bytes(bytes))) => {
+                            read.after.push_str(&String::from_utf8_lossy(&bytes));
+                        }
+                        other => {
+                            read.end = Some(format!("{other:?}"));
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        Tail {
+            screen: screen.screen().contents(),
+            col: screen.screen().cursor_position().1,
+            read,
+            reader,
+        }
+    }
+
+    /// The screen's text, then everything after it, as lines.
+    fn lines(&self) -> Vec<String> {
+        self.lines_with(&self.read.lock().unwrap().after)
+    }
+
+    fn lines_with(&self, after: &str) -> Vec<String> {
+        let mut text = self.screen.clone();
+        if self.col == 0 && !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&after.replace('\r', ""));
+        text.lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Waits until the last line read is `last`.
+    async fn until_last(&self, last: &str) {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            {
+                let read = self.read.lock().unwrap();
+                let lines = self.lines_with(&read.after);
+                let (count, at) = (lines.len(), lines.last());
+                if at.map(String::as_str) == Some(last) {
+                    return;
+                }
+                if let Some(end) = &read.end {
+                    panic!(
+                        "the stream gave no more bytes after {count} lines, the last {at:?}: {end}"
+                    );
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out after {count} lines, the last {at:?}"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+}
+
+impl Drop for Tail {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
+}
+
+/// On threads, as the daemon runs in use, so the attaches it holds do not
+/// keep it waiting for its turn on one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn attach_has_no_gap() {
     let fx = Fixture::new();
     let ws = fx.open().await;
@@ -73,26 +173,24 @@ async fn attach_has_no_gap() {
         .unwrap()
         .path;
 
-    let mut views = Vec::new();
+    let mut tails = Vec::new();
     for _ in 0..80 {
-        let view = View::attach(&ws, &user(), &path).await;
-        let screen = view.contents();
-        let col = view.seen().screen.screen().cursor_position().1;
-        views.push((view, screen, col));
+        let tail = Tail::attach(&ws, &path).await;
+        tails.push(tail);
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     let mut mid_run = 0;
-    for (view, screen, col) in &views {
-        let done = |seen: &Seen| lines(seen, screen, *col).last() == Some(&last.to_string());
-        view.until(done).await;
-        let numbers: Vec<u32> = lines(&view.seen(), screen, *col)
+    for tail in &tails {
+        tail.until_last(&last.to_string()).await;
+        let numbers: Vec<u32> = tail
+            .lines()
             .iter()
             .map(|l| l.parse().unwrap_or_else(|_| panic!("not a number: {l:?}")))
             .collect();
         for pair in numbers.windows(2) {
             assert_eq!(pair[1], pair[0] + 1, "a gap or a repeat at {pair:?}");
         }
-        if !view.seen().after.is_empty() && !screen.trim().is_empty() {
+        if !tail.read.lock().unwrap().after.is_empty() && !tail.screen.trim().is_empty() {
             mid_run += 1;
         }
     }

@@ -7,11 +7,14 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(20);
+/// The exit code of a call that found no daemon to reach.
+const NO_DAEMON: i32 = 3;
 const SESSION: &str = "/notes";
 const C1: &str = "0c72da8c-b336-4d38-9d45-ecde1d4decd9";
 const C2: &str = "327b94c6-121f-4f79-bf09-7122a237c2e2";
@@ -77,8 +80,31 @@ impl Home {
             && !String::from_utf8_lossy(&self.godel(&["hub", "latest", "/none"]).stderr)
                 .contains("never declared")
         {
+            self.still_running();
             assert!(Instant::now() < deadline, "the daemon never answered");
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // Workspaces listens only once it has opened, after the hub: a call
+        // to it in between finds no daemon. Any answer, even a refusal of
+        // this rename of nothing, says it listens.
+        while self
+            .godel(&["workspaces", "rename", "/none", "x"])
+            .status
+            .code()
+            == Some(NO_DAEMON)
+        {
+            self.still_running();
+            assert!(Instant::now() < deadline, "workspaces never answered");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Fails the test if the daemon has exited.
+    fn still_running(&mut self) {
+        if let Some(daemon) = &mut self.daemon
+            && let Ok(Some(status)) = daemon.try_wait()
+        {
+            panic!("the daemon exited, {status}");
         }
     }
 
@@ -363,28 +389,65 @@ fn a_session_is_named_after_its_label_and_a_rename_reaches_it() {
     assert_eq!(told, Value::Null);
 }
 
+/// A socket that takes every connection and answers none, so each call on
+/// it waits out its deadline; it notes when the first connection came.
+struct Silent(Arc<Mutex<Option<Instant>>>);
+
+impl Silent {
+    fn bind(path: &Path) -> Silent {
+        let listener = std::os::unix::net::UnixListener::bind(path).unwrap();
+        let first = Arc::new(Mutex::new(None));
+        let noted = first.clone();
+        std::thread::spawn(move || {
+            // Held, not dropped: a closed connection would answer at once.
+            let mut held = Vec::new();
+            for connection in listener.incoming() {
+                let Ok(connection) = connection else { continue };
+                noted.lock().unwrap().get_or_insert_with(Instant::now);
+                held.push(connection);
+            }
+        });
+        Silent(first)
+    }
+
+    fn first(&self) -> Option<Instant> {
+        *self.0.lock().unwrap()
+    }
+}
+
 #[test]
 fn a_hung_hub_and_workspaces_hold_up_a_start_once() {
     let home = Home::new();
     let sockets = home.dir.path().join("run").join("godel");
     std::fs::create_dir_all(&sockets).unwrap();
-    // Listeners that accept nothing: every call waits out its deadline.
-    let _hub = std::os::unix::net::UnixListener::bind(sockets.join("hub.sock")).unwrap();
-    let _workspaces =
-        std::os::unix::net::UnixListener::bind(sockets.join("workspaces.sock")).unwrap();
+    let hub_socket = Silent::bind(&sockets.join("hub.sock"));
+    let workspaces_socket = Silent::bind(&sockets.join("workspaces.sock"));
     let began = Instant::now();
     let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
     let told = home.hook_as(SESSION, &start);
-    let took = began.elapsed();
+    let ended = Instant::now();
     assert!(told.contains("You run in godel as /notes."), "{told}");
     let (hub, workspaces) = (
         bridge_topics_hub::DEADLINE,
         bridge_names_workspaces::DEADLINE,
     );
-    // Both waited out a deadline, and not one after the other.
+    // The start waited out a deadline.
+    let took = ended - began;
     assert!(took >= hub.max(workspaces), "{took:?}");
+    // And not one after the other, timed from the first call: the hook's
+    // launch, which a loaded machine stretches, starts neither deadline.
+    let called = |socket: &Silent, name| {
+        socket
+            .first()
+            .unwrap_or_else(|| panic!("{name} was not called"))
+    };
+    let first = called(&hub_socket, "the hub").min(called(&workspaces_socket, "workspaces"));
+    let held = ended - first;
     let margin = hub.min(workspaces) / 4;
-    assert!(took < hub + workspaces - margin, "{took:?}");
+    assert!(
+        held < hub + workspaces - margin,
+        "{held:?} from the first call, {took:?} in all"
+    );
 }
 
 #[test]
