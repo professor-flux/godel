@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hub::{
-    Change, Current, Datastore, Entry, Failure, Held, Kind, Path, Schema, Seq, Span, Topic, Version,
+    Change, Current, Datastore, Entry, Failure, Held, Kind, Path, Schema, Seq, Span, Standing,
+    Topic, Version,
 };
 
 /// What a [`Memory`] holds.
@@ -15,8 +16,42 @@ struct Rows {
     head: u64,
     /// Every version of a topic, oldest first.
     versions: BTreeMap<Topic, Vec<Current>>,
-    /// A state's one entry or a series' entries, in `Seq` order.
+    /// A series' entries, or a state's present one and those of its
+    /// removed lives, in `Seq` order.
     entries: BTreeMap<Topic, Vec<Entry>>,
+    /// Every removal of a topic, oldest first.
+    removals: BTreeMap<Topic, Vec<Seq>>,
+}
+
+impl Rows {
+    /// The `Seq` of the topic's last removal, `0` if none: its present is
+    /// what was saved after.
+    fn since(&self, topic: &Topic) -> Seq {
+        self.removals
+            .get(topic)
+            .and_then(|all| all.last().copied())
+            .unwrap_or(Seq(0))
+    }
+
+    /// The topic's present versions, oldest first.
+    fn present_versions(&self, topic: &Topic) -> impl Iterator<Item = &Current> {
+        let since = self.since(topic);
+        self.versions
+            .get(topic)
+            .into_iter()
+            .flatten()
+            .filter(move |c| c.seq > since)
+    }
+
+    /// The topic's present entries, in `Seq` order.
+    fn present_entries(&self, topic: &Topic) -> impl Iterator<Item = &Entry> {
+        let since = self.since(topic);
+        self.entries
+            .get(topic)
+            .into_iter()
+            .flatten()
+            .filter(move |e| e.seq > since)
+    }
 }
 
 /// The dials that make a [`Memory`] fail; clones share them.
@@ -94,38 +129,49 @@ impl Datastore for Memory {
         Ok(Seq(self.rows()?.head))
     }
 
-    fn current(&self, topic: &Topic) -> Result<Option<Current>, Failure> {
-        Ok(self
-            .rows()?
+    fn current(&self, topic: &Topic) -> Result<Option<Standing>, Failure> {
+        let rows = self.rows()?;
+        let since = rows.since(topic);
+        Ok(rows
             .versions
             .get(topic)
-            .and_then(|all| all.last().cloned()))
+            .and_then(|all| all.last())
+            .map(|c| {
+                if c.seq > since {
+                    Standing::Present(c.clone())
+                } else {
+                    Standing::Removed(c.clone())
+                }
+            }))
     }
 
     fn version(&self, topic: &Topic, version: Version) -> Result<Option<Schema>, Failure> {
-        Ok(self.rows()?.versions.get(topic).and_then(|all| {
-            all.iter()
-                .find(|c| c.version == version)
-                .map(|c| c.schema.clone())
-        }))
+        Ok(self
+            .rows()?
+            .present_versions(topic)
+            .find(|c| c.version == version)
+            .map(|c| c.schema.clone()))
     }
 
     fn latest(&self, topic: &Topic) -> Result<Option<Entry>, Failure> {
-        Ok(self
-            .rows()?
-            .entries
-            .get(topic)
-            .and_then(|all| all.last().cloned()))
+        Ok(self.rows()?.present_entries(topic).last().cloned())
     }
 
     fn range(&self, topic: &Topic, span: Span) -> Result<Vec<Entry>, Failure> {
         Ok(self
             .rows()?
-            .entries
-            .get(topic)
-            .into_iter()
-            .flatten()
+            .present_entries(topic)
             .filter(|e| span.from <= e.time && e.time < span.to)
+            .cloned()
+            .collect())
+    }
+
+    fn topics(&self, path: &Path) -> Result<Vec<Topic>, Failure> {
+        let rows = self.rows()?;
+        Ok(rows
+            .versions
+            .keys()
+            .filter(|t| t.is_at_or_below(path) && rows.present_versions(t).next().is_some())
             .cloned()
             .collect())
     }
@@ -134,16 +180,25 @@ impl Datastore for Memory {
         let rows = self.rows()?;
         let mut held = Held::default();
         for (topic, all) in rows.versions.iter().filter(|(t, _)| t.is_at_or_below(path)) {
-            held.versions
-                .extend(all.iter().map(|c| (topic.clone(), c.clone())));
+            held.versions.extend(
+                rows.present_versions(topic)
+                    .map(|c| (topic.clone(), c.clone())),
+            );
             let state = all.last().is_some_and(|c| c.schema.kind == Kind::State);
-            for entry in rows.entries.get(topic).into_iter().flatten() {
+            for entry in rows.present_entries(topic) {
                 let kept = match after {
                     Some(after) => entry.seq > after,
                     None => state,
                 };
                 if kept {
                     held.entries.push((topic.clone(), entry.clone()));
+                }
+            }
+            if let Some(after) = after {
+                for seq in rows.removals.get(topic).into_iter().flatten() {
+                    if *seq > after {
+                        held.removals.push((topic.clone(), *seq));
+                    }
                 }
             }
         }
@@ -165,8 +220,19 @@ impl Datastore for Memory {
             }
             Change::Replace(topic, entry) => {
                 let seq = entry.seq;
-                rows.entries.insert(topic, vec![entry]);
+                let since = rows.since(&topic);
+                let all = rows.entries.entry(topic).or_default();
+                all.retain(|e| e.seq <= since);
+                all.push(entry);
                 seq
+            }
+            Change::Remove(removals) => {
+                let mut last = Seq(rows.head);
+                for (topic, seq) in removals {
+                    rows.removals.entry(topic).or_default().push(seq);
+                    last = seq;
+                }
+                last
             }
         };
         rows.head = seq.0;

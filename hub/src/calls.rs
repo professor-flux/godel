@@ -19,7 +19,7 @@ pub enum Answered<R> {
     Stream(R),
 }
 
-/// The six calls, in contract order.
+/// The seven calls, in contract order.
 pub fn describe() -> Describe {
     let topic = "the topic";
     let subscribe = Call::new("subscribe", "Events of every topic at or below a path.")
@@ -44,6 +44,9 @@ pub fn describe() -> Describe {
         .param::<Topic>("topic", topic)
         .param::<Value>("value", "the value")
         .returns::<Entry>(),
+        Call::new("remove", "Remove every topic at or below a path.")
+            .param::<Path>("path", "the path")
+            .returns::<Vec<Topic>>(),
         Call::new("schema", "The schema of one version of a topic.")
             .param::<Topic>("topic", topic)
             .param::<Version>("version", "the version")
@@ -73,6 +76,11 @@ struct Declare {
 struct Publish {
     topic: Topic,
     value: Value,
+}
+
+#[derive(Deserialize)]
+struct Remove {
+    path: Path,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +128,10 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
             "publish" => {
                 let p: Publish = decode(params)?;
                 json(self.publish(caller, &p.topic, p.value)?)
+            }
+            "remove" => {
+                let p: Remove = decode(params)?;
+                json(self.remove(caller, &p.path)?)
             }
             "schema" => {
                 let p: SchemaOf = decode(params)?;

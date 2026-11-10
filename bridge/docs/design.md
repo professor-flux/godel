@@ -373,9 +373,9 @@ report as they stand.
 - **A session's conversation is kept at its start or its next message,** so one
   closed before either starts fresh.
 - **A session whose path an ended one had inherits its topics,** since a topic
-  is never removed, and so continues that session's conversation, in whatever
-  folder it starts, as `--resume <id>` looks in every project from Claude Code
-  2.1.223 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md)).
+  stays until it is removed, and so continues that session's conversation, in
+  whatever folder it starts, as `--resume <id>` looks in every project from
+  Claude Code 2.1.223 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md)).
   Workspaces draws each path, so this needs a drawn id that matches an ended
   one's ([design](../../docs/design.md), *Open assumptions*).
 - **A transcript swapped for a pipe between its check and its open** could still

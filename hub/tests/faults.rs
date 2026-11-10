@@ -22,7 +22,7 @@ fn faults_map_as_the_contract_says() {
         (
             Refused::Undeclared,
             "Undeclared",
-            "a call on a topic, or a version of it, never declared",
+            "a call on a topic, or a version of it, never declared, or removed",
         ),
         (
             Refused::KindFixed,

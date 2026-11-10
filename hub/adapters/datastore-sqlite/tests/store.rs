@@ -4,7 +4,9 @@
 
 use std::num::NonZeroU64;
 
-use hub::{Change, Current, Datastore, Entry, Held, Kind, Path, Schema, Seq, Span, Time, Version};
+use hub::{
+    Change, Current, Datastore, Entry, Held, Kind, Path, Schema, Seq, Span, Standing, Time, Version,
+};
 use hub_datastore_sqlite::Sqlite;
 use serde_json::json;
 
@@ -16,8 +18,22 @@ fn state() -> Path {
     Path::parse("/w/p/state").unwrap()
 }
 
+fn gone() -> Path {
+    Path::parse("/w/p/gone").unwrap()
+}
+
 fn v1() -> Version {
     Version(NonZeroU64::MIN)
+}
+
+/// How many rows each table of the file holds: versions, entries, removals.
+fn rows(file: &std::path::Path) -> [i64; 3] {
+    let plain = rusqlite::Connection::open(file).unwrap();
+    ["versions", "entries", "removals"].map(|table| {
+        plain
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    })
 }
 
 fn declare(topic: &Path, seq: u64, kind: Kind) -> Change {
@@ -46,9 +62,10 @@ fn entry(seq: u64, value: i64) -> Entry {
 /// Everything the store answers, through every read it has.
 type Seen = (
     Seq,
-    [Option<Current>; 2],
+    [Option<Standing>; 3],
     [Option<Entry>; 2],
     Vec<Entry>,
+    Vec<Path>,
     Held,
     Held,
 );
@@ -63,12 +80,14 @@ fn seen(store: &Sqlite) -> Seen {
         [
             store.current(&series()).unwrap(),
             store.current(&state()).unwrap(),
+            store.current(&gone()).unwrap(),
         ],
         [
             store.latest(&series()).unwrap(),
             store.latest(&state()).unwrap(),
         ],
         store.range(&series(), span).unwrap(),
+        store.topics(&Path::root()).unwrap(),
         store.held(&Path::root(), None).unwrap(),
         store.held(&Path::root(), Some(Seq(0))).unwrap(),
     )
@@ -81,6 +100,8 @@ fn filled(store: &mut Sqlite) {
     store.save(Change::Append(series(), entry(4, 2))).unwrap();
     store.save(Change::Replace(state(), entry(5, 7))).unwrap();
     store.save(Change::Replace(state(), entry(6, 8))).unwrap();
+    store.save(declare(&gone(), 7, Kind::State)).unwrap();
+    store.save(Change::Remove(vec![(gone(), Seq(8))])).unwrap();
 }
 
 #[test]
@@ -94,12 +115,19 @@ fn saved_survives_reopen() {
     };
     let mut store = Sqlite::open(&file).unwrap();
     assert_eq!(seen(&store), before);
-    assert_eq!(store.head().unwrap(), Seq(6));
+    assert_eq!(store.head().unwrap(), Seq(8));
     assert_eq!(store.latest(&state()).unwrap(), Some(entry(6, 8)));
     assert_eq!(store.held(&Path::root(), None).unwrap().entries.len(), 1);
+    assert!(matches!(
+        store.current(&gone()).unwrap(),
+        Some(Standing::Removed(_))
+    ));
+    assert_eq!(store.topics(&Path::root()).unwrap().len(), 2);
+    let resumed = store.held(&Path::root(), Some(Seq(0))).unwrap();
+    assert_eq!(resumed.removals, vec![(gone(), Seq(8))]);
 
-    store.save(Change::Append(series(), entry(7, 3))).unwrap();
-    assert!(store.head().unwrap() > Seq(6));
+    store.save(Change::Append(series(), entry(9, 3))).unwrap();
+    assert!(store.head().unwrap() > Seq(8));
 }
 
 #[test]
@@ -123,9 +151,67 @@ fn the_file_refuses_edits() {
             .is_err()
     );
     assert!(plain.execute("DELETE FROM versions", []).is_err());
+    assert!(plain.execute("UPDATE removals SET seq = 99", []).is_err());
+    assert!(plain.execute("DELETE FROM removals", []).is_err());
     drop(plain);
 
     assert_eq!(seen(&store), before);
+}
+
+#[test]
+fn a_removal_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("hub.db");
+    let mut store = Sqlite::open(&file).unwrap();
+    filled(&mut store);
+    let [versions, entries, removals] = rows(&file);
+
+    store
+        .save(Change::Remove(vec![(state(), Seq(9)), (series(), Seq(10))]))
+        .unwrap();
+    assert_eq!(rows(&file), [versions, entries, removals + 2]);
+    assert!(matches!(
+        store.current(&state()).unwrap(),
+        Some(Standing::Removed(_))
+    ));
+    assert_eq!(store.latest(&series()).unwrap(), None);
+    assert!(store.topics(&Path::root()).unwrap().is_empty());
+
+    // A fresh start's entry replaces only its own present.
+    let v2 = Version(NonZeroU64::new(2).unwrap());
+    let fresh = Current {
+        seq: Seq(11),
+        version: v2,
+        schema: Schema {
+            kind: Kind::State,
+            shape: json!({}),
+        },
+    };
+    store.save(Change::Declare(state(), fresh.clone())).unwrap();
+    let new = Entry {
+        version: v2,
+        ..entry(12, 5)
+    };
+    store.save(Change::Replace(state(), new.clone())).unwrap();
+    store
+        .save(Change::Replace(
+            state(),
+            Entry {
+                seq: Seq(13),
+                ..new
+            },
+        ))
+        .unwrap();
+    assert_eq!(rows(&file), [versions + 1, entries + 1, removals + 2]);
+    assert_eq!(
+        store.current(&state()).unwrap(),
+        Some(Standing::Present(fresh))
+    );
+    assert_eq!(
+        store.latest(&state()).unwrap().map(|e| e.seq),
+        Some(Seq(13))
+    );
+    assert_eq!(store.version(&state(), v1()).unwrap(), None);
 }
 
 #[test]

@@ -77,6 +77,9 @@ impl HubTopics {
                 Event::Published { topic, entry } => {
                     held.insert(topic.to_string(), (topic, entry.value));
                 }
+                Event::Removed { topic, .. } => {
+                    held.remove(&topic.to_string());
+                }
                 Event::Declared { .. } => {}
                 Event::Live(_) => break,
             }

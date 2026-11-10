@@ -13,7 +13,9 @@ use std::num::NonZeroU64;
 
 pub use calls::{Answered, describe};
 pub use hub::{Hub, Subscription};
-pub use ports::{Change, Clock, Current, Datastore, Failure, Heard, Held, Listener, Live};
+pub use ports::{
+    Change, Clock, Current, Datastore, Failure, Heard, Held, Listener, Live, Standing,
+};
 pub use serde_json::Value;
 pub use wire::Path;
 
@@ -35,15 +37,16 @@ pub enum Kind {
     Series,
 }
 
-/// One declared shape of a topic, numbered from 1.
+/// One declared shape of a topic, numbered from 1 at its path's first
+/// declare.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(transparent)]
 pub struct Version(pub NonZeroU64);
 
-/// The number the hub gives each `Declared` and `Published`; it only rises,
-/// may skip, and no two events share one.
+/// The number the hub gives each `Declared`, `Published` and `Removed`; it
+/// only rises, may skip, and no two events share one.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -109,6 +112,13 @@ pub enum Event {
         /// The entry.
         entry: Entry,
     },
+    /// A topic was removed: no call shows it, nor anything it held.
+    Removed {
+        /// The event number.
+        seq: Seq,
+        /// The topic.
+        topic: Topic,
+    },
     /// Everything held up to this `Seq`, the hub's last when the subscription
     /// began, has been sent; what follows happens as it happens.
     Live(Seq),
@@ -118,7 +128,7 @@ impl Event {
     /// The event's number; `Live` has none of its own.
     pub fn seq(&self) -> Option<Seq> {
         match self {
-            Event::Declared { seq, .. } => Some(*seq),
+            Event::Declared { seq, .. } | Event::Removed { seq, .. } => Some(*seq),
             Event::Published { entry, .. } => Some(entry.seq),
             Event::Live(_) => None,
         }
@@ -127,7 +137,9 @@ impl Event {
     /// The topic the event is about; `Live` has none.
     pub fn topic(&self) -> Option<&Topic> {
         match self {
-            Event::Declared { topic, .. } | Event::Published { topic, .. } => Some(topic),
+            Event::Declared { topic, .. }
+            | Event::Published { topic, .. }
+            | Event::Removed { topic, .. } => Some(topic),
             Event::Live(_) => None,
         }
     }
@@ -148,8 +160,8 @@ pub enum Refused {
     /// The access rule does not let the caller touch the topic or path.
     #[error("the access rule does not let the caller touch the topic or path")]
     OutOfReach,
-    /// A call on a topic, or a version of it, never declared.
-    #[error("a call on a topic, or a version of it, never declared")]
+    /// A call on a topic, or a version of it, never declared, or removed.
+    #[error("a call on a topic, or a version of it, never declared, or removed")]
     Undeclared,
     /// A declare that changes the topic's kind.
     #[error("a declare that changes the topic's kind")]

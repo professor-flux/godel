@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::view::view;
 use crate::{
     Caller, Change, Clock, Current, Datastore, End, Entry, Error, Event, Heard, Kind, Listener,
-    Live, Path, Refused, Schema, Seq, Span, Topic, Value, Version, failed, shape,
+    Live, Path, Refused, Schema, Seq, Span, Standing, Topic, Value, Version, failed, shape,
 };
 
 /// The shared store, on a datastore `S`, a live port `L` and a clock `C`.
@@ -60,6 +60,23 @@ fn writes(caller: &Caller, topic: &Topic) -> Result<(), Refused> {
     }
 }
 
+/// The topic's current version, unless it was never declared or is removed.
+fn present(standing: Option<Standing>) -> Result<Current, Refused> {
+    match standing {
+        Some(Standing::Present(current)) => Ok(current),
+        None | Some(Standing::Removed(_)) => Err(Refused::Undeclared),
+    }
+}
+
+/// The version after `version`.
+fn next_version(version: Version) -> Result<Version, Error> {
+    version
+        .0
+        .checked_add(1)
+        .map(Version)
+        .ok_or_else(|| failed("versions ran out"))
+}
+
 /// The `Seq` after `head`.
 fn next_seq(head: Seq) -> Result<Seq, Error> {
     head.0
@@ -99,20 +116,22 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
                 shape::check(&schema.shape)?;
                 Version(NonZeroU64::MIN)
             }
-            Some(current) => {
-                if current.schema.kind != schema.kind {
-                    return Err(Refused::KindFixed.into());
-                }
+            Some(Standing::Present(last) | Standing::Removed(last))
+                if last.schema.kind != schema.kind =>
+            {
+                return Err(Refused::KindFixed.into());
+            }
+            Some(Standing::Present(current)) => {
                 shape::check(&schema.shape)?;
                 if current.schema.shape == schema.shape {
                     return Ok(current.version);
                 }
-                let next = current
-                    .version
-                    .0
-                    .checked_add(1)
-                    .ok_or_else(|| failed("versions ran out"))?;
-                Version(next)
+                next_version(current.version)?
+            }
+            // A fresh topic, under the version after its path's last.
+            Some(Standing::Removed(last)) => {
+                shape::check(&schema.shape)?;
+                next_version(last.version)?
             }
         };
         let seq = next_seq(head)?;
@@ -138,7 +157,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         let mut inner = self.lock();
         let current = inner.store.current(topic)?;
         let head = inner.store.head()?;
-        let current = current.ok_or(Refused::Undeclared)?;
+        let current = present(current)?;
         if !shape::fits(&current.schema.shape, &value)? {
             return Err(Refused::Mismatch.into());
         }
@@ -163,6 +182,30 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         Ok(entry)
     }
 
+    /// Removes every topic at or below `path`, and answers them, in path
+    /// order: no call shows them again, and each subscriber hears `Removed`.
+    pub fn remove(&self, caller: &Caller, path: &Path) -> Result<Vec<Topic>, Error> {
+        writes(caller, path)?;
+        let mut inner = self.lock();
+        let mut topics = inner.store.topics(path)?;
+        let head = inner.store.head()?;
+        if topics.is_empty() {
+            return Ok(topics);
+        }
+        topics.sort();
+        let mut seq = head;
+        let mut removals = Vec::with_capacity(topics.len());
+        for topic in &topics {
+            seq = next_seq(seq)?;
+            removals.push((topic.clone(), seq));
+        }
+        inner.store.save(Change::Remove(removals.clone()))?;
+        for (topic, seq) in removals {
+            inner.live.send(Event::Removed { seq, topic });
+        }
+        Ok(topics)
+    }
+
     /// The schema of one version of a topic.
     pub fn schema(
         &self,
@@ -182,7 +225,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
     pub fn latest(&self, caller: &Caller, topic: &Topic) -> Result<Option<Entry>, Error> {
         reads(caller, topic)?;
         let inner = self.lock();
-        inner.store.current(topic)?.ok_or(Refused::Undeclared)?;
+        present(inner.store.current(topic)?)?;
         Ok(inner.store.latest(topic)?)
     }
 
@@ -190,7 +233,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
     pub fn range(&self, caller: &Caller, topic: &Topic, span: Span) -> Result<Vec<Entry>, Error> {
         reads(caller, topic)?;
         let inner = self.lock();
-        let current = inner.store.current(topic)?.ok_or(Refused::Undeclared)?;
+        let current = present(inner.store.current(topic)?)?;
         if current.schema.kind == Kind::State {
             return Err(Refused::WrongKind.into());
         }

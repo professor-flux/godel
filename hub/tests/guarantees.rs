@@ -208,6 +208,179 @@ fn nothing_is_edited<S: Fresh>(ops: Vec<Op>) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+async fn a_removed_topic_is_gone<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
+    let c = p("/w/p");
+    let (a, b, k) = (p("/w/p/a"), p("/w/p/a/b"), p("/w/p/c"));
+    hub.declare(&c, &a, state(int())).unwrap();
+    hub.publish(&c, &a, json!(1)).unwrap();
+    hub.declare(&c, &b, series(int())).unwrap();
+    hub.publish(&c, &b, json!(2)).unwrap();
+    hub.declare(&c, &k, state(int())).unwrap();
+    // A neighbour whose text starts like the removed path, but is not below it.
+    let ab = p("/w/p/ab");
+    hub.declare(&c, &ab, state(int())).unwrap();
+    let mut wide = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let (_, at) = until_live_at(&mut wide).await;
+    let mut narrow = hub.subscribe(&c, &b, None).unwrap();
+    until_live(&mut narrow).await;
+
+    assert_eq!(hub.remove(&c, &a).unwrap(), vec![a.clone(), b.clone()]);
+
+    // Every live subscriber at or above a removed topic hears its Removed.
+    let heard = take(&mut wide, 2).await;
+    let topics: Vec<_> = heard.iter().filter_map(Event::topic).cloned().collect();
+    assert_eq!(topics, vec![a.clone(), b.clone()]);
+    assert!(
+        heard.iter().all(|e| matches!(e, Event::Removed { .. })),
+        "{heard:?}"
+    );
+    assert_rising(&heard);
+    let gone = heard.last().and_then(Event::seq).unwrap();
+    assert!(matches!(
+        &take(&mut narrow, 1).await[..],
+        [Event::Removed { topic, .. }] if *topic == b
+    ));
+
+    // No call shows them, nor any version or entry of theirs.
+    for t in [&a, &b] {
+        assert_eq!(refused(hub.latest(&c, t)), Refused::Undeclared, "{t}");
+        assert_eq!(refused(hub.schema(&c, t, v(1))), Refused::Undeclared);
+        assert_eq!(refused(hub.publish(&c, t, json!(3))), Refused::Undeclared);
+    }
+    assert_eq!(refused(hub.range(&c, &b, ALL_TIME)), Refused::Undeclared);
+    let mut fresh = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let view = until_live(&mut fresh).await;
+    let shown: Vec<_> = view.iter().filter_map(Event::topic).cloned().collect();
+    assert_eq!(shown, vec![k.clone(), ab.clone()], "{view:?}");
+    hub.latest(&c, &ab).unwrap();
+
+    // A resume from before the removal hears each Removed, and nothing else
+    // of the removed topics; one from after hears none.
+    let mut resumed = hub.subscribe(&c, &p("/w"), Some(at)).unwrap();
+    let got = until_live(&mut resumed).await;
+    let of_removed: Vec<_> = got
+        .iter()
+        .filter(|e| e.topic() == Some(&a) || e.topic() == Some(&b))
+        .cloned()
+        .collect();
+    assert_eq!(of_removed, heard);
+    let mut after = hub.subscribe(&c, &p("/w"), Some(gone)).unwrap();
+    let got = until_live(&mut after).await;
+    assert!(
+        got.iter()
+            .all(|e| e.topic() == Some(&k) || e.topic() == Some(&ab)),
+        "{got:?}"
+    );
+    let mut from_zero = hub.subscribe(&c, &p("/w"), Some(Seq(0))).unwrap();
+    let got = until_live(&mut from_zero).await;
+    assert!(
+        got.iter()
+            .filter(|e| e.topic() != Some(&k) && e.topic() != Some(&ab))
+            .all(|e| matches!(e, Event::Removed { .. })),
+        "{got:?}"
+    );
+
+    // Removing what is gone, or nothing, answers none and sends nothing.
+    let held = dump(&hub).await;
+    assert!(hub.remove(&c, &a).unwrap().is_empty());
+    assert!(hub.remove(&c, &p("/w/p/none")).unwrap().is_empty());
+    assert!(quiet(&mut wide).await);
+    assert_eq!(dump(&hub).await, held);
+}
+
+async fn a_removed_path_starts_fresh<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
+    let c = p("/w/p");
+    for (topic, kind, other) in [
+        ("/w/p/t", Kind::State, Kind::Series),
+        ("/w/p/s", Kind::Series, Kind::State),
+    ] {
+        let t = p(topic);
+        let schema = |shape| Schema { kind, shape };
+        hub.declare(&c, &t, schema(int())).unwrap();
+        hub.publish(&c, &t, json!(1)).unwrap();
+        hub.declare(&c, &t, schema(json!({}))).unwrap();
+        hub.publish(&c, &t, json!(2)).unwrap();
+        hub.remove(&c, &t).unwrap();
+        let mut live = hub.subscribe(&c, &t, None).unwrap();
+        let (none, removed_at) = until_live_at(&mut live).await;
+        assert!(none.is_empty(), "{none:?}");
+
+        // The kind its path's first declare fixed still holds.
+        assert_eq!(
+            refused(hub.declare(
+                &c,
+                &t,
+                Schema {
+                    kind: other,
+                    shape: int()
+                }
+            )),
+            Refused::KindFixed
+        );
+        // The shape it had is a new version, after the path's last.
+        assert_eq!(hub.declare(&c, &t, schema(json!({}))).unwrap(), v(3));
+        assert!(matches!(
+            &take(&mut live, 1).await[..],
+            [Event::Declared { version, .. }] if *version == v(3)
+        ));
+        assert_eq!(hub.latest(&c, &t).unwrap(), None);
+        for old in [1, 2] {
+            assert_eq!(refused(hub.schema(&c, &t, v(old))), Refused::Undeclared);
+        }
+        assert_eq!(hub.schema(&c, &t, v(3)).unwrap(), schema(json!({})));
+        if kind == Kind::Series {
+            assert!(hub.range(&c, &t, ALL_TIME).unwrap().is_empty());
+        }
+        let entry = hub.publish(&c, &t, json!(3)).unwrap();
+        assert_eq!(entry.version, v(3));
+        assert_eq!(hub.latest(&c, &t).unwrap(), Some(entry.clone()));
+        if kind == Kind::Series {
+            assert_eq!(hub.range(&c, &t, ALL_TIME).unwrap(), vec![entry.clone()]);
+        }
+
+        // A fresh view and a resume from the removal show the new life only;
+        // a resume from before the removal hears it before the new Declared.
+        for after in [None, Some(Seq(0)), Some(removed_at)] {
+            let mut sub = hub.subscribe(&c, &t, after).unwrap();
+            let got = until_live(&mut sub).await;
+            assert_schema_first(&got);
+            let removed = got.iter().position(|e| matches!(e, Event::Removed { .. }));
+            let declared = got.iter().position(|e| matches!(e, Event::Declared { .. }));
+            if after == Some(Seq(0)) {
+                assert!(removed.is_some() && removed < declared, "{got:?}");
+            } else {
+                assert_eq!(removed, None, "{after:?}: {got:?}");
+            }
+            // A fresh view carries a state's entry, not a series'.
+            let shown = match (after, kind) {
+                (None, Kind::Series) => vec![],
+                _ => vec![entry.clone()],
+            };
+            assert_eq!(published(&got, &t), shown, "{after:?}");
+            assert!(
+                got.iter().all(|e| match e {
+                    Event::Declared { version, .. } => *version == v(3),
+                    _ => true,
+                }),
+                "{after:?}: {got:?}"
+            );
+        }
+
+        // Removed again, it is gone again, and comes back under the next.
+        assert_eq!(hub.remove(&c, &t).unwrap(), vec![t.clone()]);
+        assert!(matches!(
+            &take(&mut live, 2).await[..],
+            [Event::Published { .. }, Event::Removed { .. }]
+        ));
+        assert_eq!(refused(hub.latest(&c, &t)), Refused::Undeclared);
+        assert_eq!(refused(hub.schema(&c, &t, v(3))), Refused::Undeclared);
+        assert_eq!(hub.declare(&c, &t, schema(json!({}))).unwrap(), v(4));
+        assert_eq!(hub.latest(&c, &t).unwrap(), None);
+    }
+}
+
 async fn access<S: Fresh>() {
     let (_keep, hub) = fresh_hub::<S>();
     let root = Path::root();
@@ -250,6 +423,11 @@ async fn access<S: Fresh>() {
         );
     }
     assert_eq!(refused(hub.declare(&root, &root, state(int()))), out);
+    for path in ["/w/p", "/w/q/t", "/w/q", "/w/pq/t", "/w", "/"] {
+        assert_eq!(refused(hub.remove(&c, &p(path))), out, "remove {path}");
+    }
+    assert_eq!(refused(hub.remove(&root, &root)), out);
+    assert!(hub.remove(&c, &p("/w/p/none")).unwrap().is_empty());
     // A sibling's topic is readable but not writable.
     assert_eq!(refused(hub.publish(&c, &p("/w/q/t"), json!(2))), out);
     for topic in ["/v/q/t", "/wx/q/t"] {
@@ -366,6 +544,9 @@ async fn one_order<S: Fresh>() {
                         hub.declare(&c, &t, series(json!({ "minimum": 0 })))
                             .unwrap();
                         hub.declare(&c, &t, series(int())).unwrap();
+                        let r = c.child(Segment::new("r").unwrap());
+                        hub.declare(&c, &r, state(int())).unwrap();
+                        hub.remove(&c, &r).unwrap();
                     }
                 }
                 seqs
@@ -595,6 +776,10 @@ async fn publish_never_waits_on_a_slow_subscriber<S: Fresh>() {
 
 both!(schema_first);
 
+both!(a_removed_topic_is_gone);
+
+both!(a_removed_path_starts_fresh);
+
 both!(access);
 
 both!(every_value_fits_its_version);
@@ -672,11 +857,13 @@ mod a_failed_port_changes_nothing {
         switch.fail_after(0);
         failed(hub.publish(&Path::root(), &p("/a/t"), json!(1)));
         failed(hub.declare(&Path::root(), &p("/a/u"), series(int())));
+        failed(hub.remove(&Path::root(), &p("/a")));
         switch.restore();
         nothing_changed_then_works(&hub, &mut sub, head).await;
     }
 
-    /// `publish` reads the topic and the head, then saves: the third call.
+    /// `publish` and `declare` read the topic and the head, then save: the
+    /// third call.
     #[tokio::test]
     async fn memory_store_fails_the_save() {
         let memory = Memory::new();
@@ -686,6 +873,11 @@ mod a_failed_port_changes_nothing {
         failed(hub.publish(&Path::root(), &p("/a/t"), json!(1)));
         switch.fail_after(2);
         failed(hub.declare(&Path::root(), &p("/a/u"), series(int())));
+        // `remove` reads the topics and the head, then saves.
+        for after in [1, 2] {
+            switch.fail_after(after);
+            failed(hub.remove(&Path::root(), &p("/a")));
+        }
         switch.restore();
         assert_eq!(
             refused(hub.latest(&Path::root(), &p("/a/u"))),

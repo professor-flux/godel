@@ -35,6 +35,14 @@ fn values_have_wire_shapes() {
         json!({"Published": {"topic": "/a/t", "entry":
             {"seq": 7, "time": -5, "version": 2, "value": {"n": 1}}}})
     );
+    let removed = Event::Removed {
+        seq: Seq(4),
+        topic: wire::Path::parse("/a/t").unwrap(),
+    };
+    assert_eq!(
+        to_value(&removed).unwrap(),
+        json!({"Removed": {"seq": 4, "topic": "/a/t"}})
+    );
     assert!(from_value::<Version>(json!(0)).is_err());
 
     round_trips(Kind::Series);
@@ -52,6 +60,7 @@ fn values_have_wire_shapes() {
     });
     round_trips(published);
     round_trips(Event::Live(Seq(0)));
+    round_trips(removed);
     round_trips(Event::Declared {
         seq: Seq(4),
         topic: wire::Path::root(),

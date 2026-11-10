@@ -277,10 +277,10 @@ and its path never changes. A rename changes only the label. Siblings' labels
 differ, but for the cases [workspaces](../workspaces/docs/design.md) §4
 names. Paths are what every part keys by: hub topics, views, the kept tree,
 `GODEL_PATH` and the bridge's kept conversation, so a rename touches none of
-them. And since the
-hub removes no topic, a path made from a name would let a new node given an
-ended one's name inherit its topics, conversation included; a drawn id is a
-path no kept node has, once workspaces has read the kept tree
+them. And since a node's topics stay in the hub until they are removed, a
+path made from a name would let a new node given an ended one's name inherit
+its topics, conversation included; a drawn id is a path no kept node has,
+once workspaces has read the kept tree
 ([workspaces](../workspaces/docs/design.md) §4). The user reads labels,
 through the frontend and through watches, while a raw hub path reads as ids.
 
@@ -420,7 +420,7 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 |---|---|---|
 | 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; godel test `a_process_and_its_view_outlive_the_daemon` |
 | 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
-| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited` |
+| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited`, `a_removed_path_starts_fresh`; `hub-datastore-sqlite` test `a_removal_deletes_nothing` |
 | 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access`; workspaces test `a_session_controls_its_projects_plain_processes` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_runs_give_one`; frontend test `only_end_ends_a_process` (the mux's share) |
 | 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), bridge test `bridge_core_is_pure` (the bridge), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); each checks that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
@@ -513,8 +513,8 @@ The rules that span parts, each guarded in the part that keeps it:
   command publishes as itself, below its own path, and a session may end or
   rename a tool a sibling started. Default: accepted; access is a guardrail.
 - **A drawn id can match the path of an ended node,** whose topics the hub
-  keeps, and the new node then inherits them; over n nodes ever made the chance
-  is about n² / 5.6 × 10¹². Default: accepted.
+  keeps until they are removed, and the new node then inherits them; over n
+  nodes ever made the chance is about n² / 5.6 × 10¹². Default: accepted.
 - **Topics an ended node left carry no label,** so a raw hub reading cannot
   say whose they were. Default: accepted.
 - **An agent's own names for its session** follow the label as far as the

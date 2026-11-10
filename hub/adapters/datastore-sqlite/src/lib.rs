@@ -6,13 +6,15 @@ use std::num::NonZeroU64;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use hub::{
-    Change, Current, Datastore, Entry, Failure, Held, Kind, Path, Schema, Seq, Span, Time, Topic,
-    Value, Version,
+    Change, Current, Datastore, Entry, Failure, Held, Kind, Path, Schema, Seq, Span, Standing,
+    Time, Topic, Value, Version,
 };
 
 /// `head` holds the last `Seq` saved; it is never derived from the rows,
-/// since a state's replaced entry is deleted. The triggers refuse any edit:
-/// no version changes or goes, no entry changes, and no series entry goes.
+/// since a state's replaced entry is deleted. A removal is a row of its own,
+/// and a topic's present is its rows after its last. The triggers refuse any
+/// edit: no version or removal changes or goes, no entry changes, and no
+/// series entry goes.
 const TABLES: &str = "
 CREATE TABLE IF NOT EXISTS head (
     id INTEGER PRIMARY KEY CHECK (id = 0),
@@ -35,6 +37,11 @@ CREATE TABLE IF NOT EXISTS entries (
     value TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS entries_by_time ON entries (topic, time);
+CREATE TABLE IF NOT EXISTS removals (
+    seq INTEGER PRIMARY KEY,
+    topic TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS removals_by_topic ON removals (topic, seq);
 CREATE TRIGGER IF NOT EXISTS versions_never_change BEFORE UPDATE ON versions
     BEGIN SELECT RAISE(ABORT, 'a version is never edited'); END;
 CREATE TRIGGER IF NOT EXISTS versions_never_go BEFORE DELETE ON versions
@@ -44,7 +51,23 @@ CREATE TRIGGER IF NOT EXISTS entries_never_change BEFORE UPDATE ON entries
 CREATE TRIGGER IF NOT EXISTS series_entries_never_go BEFORE DELETE ON entries
     WHEN EXISTS (SELECT 1 FROM versions WHERE topic = OLD.topic AND kind = 'series')
     BEGIN SELECT RAISE(ABORT, 'a series entry is never removed'); END;
+CREATE TRIGGER IF NOT EXISTS removals_never_change BEFORE UPDATE ON removals
+    BEGIN SELECT RAISE(ABORT, 'a removal is never edited'); END;
+CREATE TRIGGER IF NOT EXISTS removals_never_go BEFORE DELETE ON removals
+    BEGIN SELECT RAISE(ABORT, 'a removal is never removed'); END;
 ";
+
+/// The `Seq` of the last removal of the topic `$topic` names, `0` if none;
+/// a topic's present is what was saved after it.
+macro_rules! since {
+    ($topic:literal) => {
+        concat!(
+            "COALESCE((SELECT MAX(r.seq) FROM removals r WHERE r.topic = ",
+            $topic,
+            "), 0)"
+        )
+    };
+}
 
 /// A topic at or below `?1`, whose subtree prefix is `?2`; segments hold no
 /// `/`, so a text prefix ending in `/` compares by whole segments.
@@ -99,25 +122,39 @@ impl Datastore for Sqlite {
             .map_err(failed)
     }
 
-    fn current(&self, topic: &Topic) -> Result<Option<Current>, Failure> {
-        self.conn
+    fn current(&self, topic: &Topic) -> Result<Option<Standing>, Failure> {
+        let row = self
+            .conn
             .query_row(
-                "SELECT seq, version, kind, shape FROM versions WHERE topic = ?1
-                 ORDER BY version DESC LIMIT 1",
+                concat!(
+                    "SELECT seq, version, kind, shape, ",
+                    since!("?1"),
+                    " FROM versions WHERE topic = ?1 ORDER BY version DESC LIMIT 1"
+                ),
                 [topic.to_string()],
-                raw_version,
+                |r| Ok((raw_version(r)?, r.get::<_, u64>(4)?)),
             )
             .optional()
-            .map_err(failed)?
-            .map(current_of)
-            .transpose()
+            .map_err(failed)?;
+        let Some((raw, since)) = row else {
+            return Ok(None);
+        };
+        let current = current_of(raw)?;
+        Ok(Some(if current.seq.0 > since {
+            Standing::Present(current)
+        } else {
+            Standing::Removed(current)
+        }))
     }
 
     fn version(&self, topic: &Topic, version: Version) -> Result<Option<Schema>, Failure> {
         let row = self
             .conn
             .query_row(
-                "SELECT kind, shape FROM versions WHERE topic = ?1 AND version = ?2",
+                concat!(
+                    "SELECT kind, shape FROM versions WHERE topic = ?1 AND version = ?2 AND seq > ",
+                    since!("?1")
+                ),
                 params![topic.to_string(), version.0.get()],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
@@ -130,8 +167,11 @@ impl Datastore for Sqlite {
     fn latest(&self, topic: &Topic) -> Result<Option<Entry>, Failure> {
         self.conn
             .query_row(
-                "SELECT seq, time, version, value FROM entries WHERE topic = ?1
-                 ORDER BY seq DESC LIMIT 1",
+                concat!(
+                    "SELECT seq, time, version, value FROM entries WHERE topic = ?1 AND seq > ",
+                    since!("?1"),
+                    " ORDER BY seq DESC LIMIT 1"
+                ),
                 [topic.to_string()],
                 raw_entry,
             )
@@ -144,10 +184,12 @@ impl Datastore for Sqlite {
     fn range(&self, topic: &Topic, span: Span) -> Result<Vec<Entry>, Failure> {
         let mut stmt = self
             .conn
-            .prepare(
+            .prepare(concat!(
                 "SELECT seq, time, version, value FROM entries
-                 WHERE topic = ?1 AND time >= ?2 AND time < ?3 ORDER BY seq",
-            )
+                 WHERE topic = ?1 AND time >= ?2 AND time < ?3 AND seq > ",
+                since!("?1"),
+                " ORDER BY seq"
+            ))
             .map_err(failed)?;
         let rows = stmt
             .query_map(
@@ -158,23 +200,37 @@ impl Datastore for Sqlite {
         rows.map(|r| entry_of(r.map_err(failed)?)).collect()
     }
 
+    fn topics(&self, path: &Path) -> Result<Vec<Topic>, Failure> {
+        let (at, prefix) = subtree(path);
+        let topics = format!(
+            "SELECT DISTINCT topic FROM versions WHERE {IN_SUBTREE} AND seq > {}",
+            since!("versions.topic")
+        );
+        let mut stmt = self.conn.prepare(&topics).map_err(failed)?;
+        let rows = stmt
+            .query_map(params![at, prefix], |r| r.get::<_, String>(0))
+            .map_err(failed)?;
+        rows.map(|r| topic_of(&r.map_err(failed)?)).collect()
+    }
+
     fn held(&self, path: &Path, after: Option<Seq>) -> Result<Held, Failure> {
-        let at = path.to_string();
-        let prefix = if path.segments().is_empty() {
-            at.clone()
-        } else {
-            format!("{at}/")
-        };
+        let (at, prefix) = subtree(path);
         // Which entries are held; `?3` is `after`.
         let which = match after {
             Some(_) => "seq > ?3",
             None => "?3 IS NULL AND topic IN (SELECT topic FROM versions WHERE kind = 'state')",
         };
-        let versions =
-            format!("SELECT topic, seq, version, kind, shape FROM versions WHERE {IN_SUBTREE}");
-        let entries = format!(
-            "SELECT topic, seq, time, version, value FROM entries WHERE {IN_SUBTREE} AND {which}"
+        let versions = format!(
+            "SELECT topic, seq, version, kind, shape FROM versions WHERE {IN_SUBTREE} AND seq > {}",
+            since!("versions.topic")
         );
+        let entries = format!(
+            "SELECT topic, seq, time, version, value FROM entries
+             WHERE {IN_SUBTREE} AND {which} AND seq > {}",
+            since!("entries.topic")
+        );
+        let removals =
+            format!("SELECT topic, seq FROM removals WHERE {IN_SUBTREE} AND seq > ?3 ORDER BY seq");
         let mut held = Held::default();
 
         let mut stmt = self.conn.prepare(&versions).map_err(failed)?;
@@ -198,6 +254,19 @@ impl Datastore for Sqlite {
             let (topic, raw) = row.map_err(failed)?;
             held.entries.push((topic_of(&topic)?, entry_of(raw)?));
         }
+
+        if let Some(after) = after {
+            let mut stmt = self.conn.prepare(&removals).map_err(failed)?;
+            let rows = stmt
+                .query_map(params![at, prefix, after.0], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, u64>(1)?))
+                })
+                .map_err(failed)?;
+            for row in rows {
+                let (topic, seq) = row.map_err(failed)?;
+                held.removals.push((topic_of(&topic)?, Seq(seq)));
+            }
+        }
         Ok(held)
     }
 
@@ -213,16 +282,48 @@ impl Datastore for Sqlite {
                 entry.seq
             }
             Change::Replace(topic, entry) => {
-                tx.execute("DELETE FROM entries WHERE topic = ?1", [topic.to_string()])
-                    .map_err(failed)?;
+                tx.execute(
+                    concat!(
+                        "DELETE FROM entries WHERE topic = ?1 AND seq > ",
+                        since!("?1")
+                    ),
+                    [topic.to_string()],
+                )
+                .map_err(failed)?;
                 add_entry(&tx, topic, entry)?;
                 entry.seq
+            }
+            Change::Remove(removals) => {
+                let mut last = None;
+                for (topic, seq) in removals {
+                    tx.execute(
+                        "INSERT INTO removals (seq, topic) VALUES (?1, ?2)",
+                        params![seq.0, topic.to_string()],
+                    )
+                    .map_err(failed)?;
+                    last = Some(*seq);
+                }
+                match last {
+                    Some(seq) => seq,
+                    None => return Ok(()),
+                }
             }
         };
         tx.execute("UPDATE head SET seq = ?1", [seq.0])
             .map_err(failed)?;
         tx.commit().map_err(failed)
     }
+}
+
+/// A path as text, and the prefix every topic below it starts with.
+fn subtree(path: &Path) -> (String, String) {
+    let at = path.to_string();
+    let prefix = if path.segments().is_empty() {
+        at.clone()
+    } else {
+        format!("{at}/")
+    };
+    (at, prefix)
 }
 
 fn add_version(tx: &Transaction<'_>, topic: &Topic, current: &Current) -> Result<(), Failure> {

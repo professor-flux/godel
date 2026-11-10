@@ -268,7 +268,7 @@ pub fn assert_schema_first(events: &[Event]) {
                 "{topic} entry {:?} before its Declared, in {events:#?}",
                 entry.seq
             ),
-            Event::Live(_) => {}
+            Event::Removed { .. } | Event::Live(_) => {}
         }
     }
 }

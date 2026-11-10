@@ -178,11 +178,32 @@ async fn socket_matches_core() {
     let core = hub.range(&me, &series, span).expect("range");
     assert_eq!(core.len(), 2);
     assert_eq!(ranged, serde_json::to_value(core).expect("json"));
+
+    let removed = client
+        .call("remove", params(json!({"path": "/proj/agent/s"})))
+        .await
+        .expect("remove");
+    assert_eq!(removed, json!(["/proj/agent/s"]));
+    let gone = fault(
+        client
+            .call("latest", params(json!({"topic": "/proj/agent/s"})))
+            .await,
+    );
+    assert!(matches!(gone, Fault::Refused { name, .. } if name == "Undeclared"));
+    // The series' Declared, its two entries, then its Removed, as the core's.
+    let mut last = None;
+    for _ in 0..4 {
+        let event = want.next().await.expect("an event");
+        let item = stream.next().await.expect("an item").expect("not a fault");
+        assert_eq!(item, serde_json::to_value(&event).expect("json"));
+        last = Some(event);
+    }
+    assert!(matches!(last, Some(Event::Removed { topic, .. }) if topic == series));
     a_slow_subscriber_ends_behind().await;
 }
 
 #[test]
-fn the_description_names_the_six_calls() {
+fn the_description_names_the_seven_calls() {
     let names: Vec<_> = hub::describe()
         .calls()
         .iter()
@@ -193,6 +214,7 @@ fn the_description_names_the_six_calls() {
         [
             "declare",
             "publish",
+            "remove",
             "schema",
             "latest",
             "range",
