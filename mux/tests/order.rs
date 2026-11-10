@@ -72,12 +72,12 @@ fn the_default_layout_is_in_label_order() {
     // Ids sort one way and labels the other: the labels win, for the groups
     // side by side and for the processes stacked in a group.
     let tops = labelled(&[("/k1", "zeta"), ("/k2", "alpha")]);
-    let got = layout(&p("/"), None, &tops, area(10, 40));
+    let got = layout(&p("/"), None, None, &tops, area(10, 40));
     let order: Vec<Path> = got.drawn.into_iter().map(|(path, _)| path).collect();
     assert_eq!(order, paths(&["/k2", "/k1"]));
 
     let session = labelled(&[("/s", "agent"), ("/s/k1", "tests"), ("/s/k2", "shell")]);
-    let got = layout(&p("/s"), None, &session, area(40, 120));
+    let got = layout(&p("/s"), None, None, &session, area(40, 120));
     let order: Vec<Path> = got.drawn.into_iter().map(|(path, _)| path).collect();
     assert_eq!(order, paths(&["/s", "/s/k2", "/s/k1"]));
 }
@@ -85,7 +85,7 @@ fn the_default_layout_is_in_label_order() {
 #[test]
 fn adopt_is_in_label_order() {
     let tops = labelled(&[("/k1", "zeta"), ("/k2", "alpha")]);
-    let got = adopt(&p("/"), &tops);
+    let got = adopt(&p("/"), None, &tops);
     let want = Split::Across(vec![
         (NonZeroU16::MIN, Split::Pane(p("/k2"))),
         (NonZeroU16::MIN, Split::Pane(p("/k1"))),

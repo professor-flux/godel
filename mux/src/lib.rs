@@ -9,7 +9,7 @@ mod view;
 
 pub use arrange::{
     Arrangement, Direction, Float, Split, Weight, adopt, beside, check, float, hide, move_pane,
-    nudge, settle, tile,
+    nudge, seat, settle, tile,
 };
 pub use calls::{describe, topic};
 pub use layout::{Area, Layout, MIN_COLS, MIN_ROWS, layout};

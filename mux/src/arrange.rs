@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use wire::Path;
 
-use crate::layout::{Area, cells, fit, groups, members};
+use crate::layout::{Area, cells, fit, grouped, members};
 use crate::order::Ordered;
 use crate::view::Refused;
 
@@ -118,12 +118,12 @@ pub fn check(tab: &Path, arrangement: &Arrangement) -> Result<(), Refused> {
 }
 
 /// The arrangement the default rule draws for the `processes` at or below
-/// `tab`: one top with what is below it to its right, or several tops side by
-/// side. Tops of which only some have children are flattened to stay normal,
+/// `tab` around `lead`: one top, or the lead, with the rest to its right, or
+/// several tops side by side. Tops of which only some have children are flattened to stay normal,
 /// each group keeping its three shares, so that tab's rounding differs from
 /// the default's; no tab the levels allow is one.
-pub fn adopt(tab: &Path, processes: &Ordered) -> Arrangement {
-    let groups = groups(&members(tab, processes));
+pub fn adopt(tab: &Path, lead: Option<&Path>, processes: &Ordered) -> Arrangement {
+    let groups = grouped(tab, lead, processes);
     let alone = if groups.iter().all(|(_, below)| below.is_empty()) {
         Weight::MIN
     } else {
@@ -185,6 +185,56 @@ pub fn move_pane(arrangement: &Arrangement, pane: &Path, direction: Direction) -
     Arrangement {
         tiled: tiled.or_else(|| arrangement.tiled.clone()),
         ..arrangement.clone()
+    }
+}
+
+impl Arrangement {
+    /// Whether `path` has a place in it, tiled, floating or hidden.
+    pub fn holds(&self, path: &Path) -> bool {
+        paths(self).contains(&path)
+    }
+}
+
+/// `arrangement` with `new` in every place `old` had, tiled, floating or
+/// hidden; as it was when it holds `new` already, or does not hold `old`.
+pub fn seat(arrangement: &Arrangement, old: &Path, new: &Path) -> Arrangement {
+    let held = paths(arrangement);
+    if !held.contains(&old) || held.contains(&new) {
+        return arrangement.clone();
+    }
+    let put = |path: &Path| {
+        if path == old {
+            new.clone()
+        } else {
+            path.clone()
+        }
+    };
+    Arrangement {
+        tiled: arrangement.tiled.as_ref().map(|split| renamed(split, &put)),
+        floating: arrangement
+            .floating
+            .iter()
+            .map(|float| Float {
+                path: put(&float.path),
+                ..float.clone()
+            })
+            .collect(),
+        hidden: arrangement.hidden.iter().map(put).collect(),
+    }
+}
+
+/// `split` with each pane's path as `put` gives it.
+fn renamed(split: &Split, put: &impl Fn(&Path) -> Path) -> Split {
+    let each = |children: &[(Weight, Split)]| {
+        children
+            .iter()
+            .map(|(weight, child)| (*weight, renamed(child, put)))
+            .collect()
+    };
+    match split {
+        Split::Pane(path) => Split::Pane(put(path)),
+        Split::Across(children) => Split::Across(each(children)),
+        Split::Down(children) => Split::Down(each(children)),
     }
 }
 

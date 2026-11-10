@@ -347,25 +347,30 @@ fn a_tab_is_laid_out_by_its_arrangement() {
 /// meanwhile, never receives keys when the tab is shown again.
 #[test]
 fn a_stale_focus_of_a_tab_not_shown_moves_when_it_is_shown() {
+    let inputs = [
+        viewed(&["/x", "/y"]),
+        project("/x", "x"),
+        project("/y", "y"),
+    ];
     let (model, _) = feed(
         begun(),
-        [viewed(&["/x", "/y"])].into_iter().chain(tree(&[
-            ("/x", RUNNING),
+        inputs.into_iter().chain(tree(&[
             ("/x/a", RUNNING),
             ("/x/b", RUNNING),
-            ("/y", RUNNING),
+            ("/x/c", RUNNING),
+            ("/y/d", RUNNING),
         ])),
     );
     let (model, _) = feed(model, [prefix(), key('f'), prefix(), key('n')]);
-    assert_eq!(model.focus(), Some(&p("/x/a")));
+    assert_eq!(model.focus(), Some(&p("/x/b")));
     let (model, _) = feed(model, [prefix(), key('t')]);
     assert_eq!(model.shown(), Some(&p("/y")));
-    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/x/a")))]);
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/x/b")))]);
     let (model, _) = feed(model, [prefix(), key('t')]);
     assert_eq!(model.shown(), Some(&p("/x")));
-    assert_eq!(model.focus(), Some(&p("/x/b")));
+    assert_eq!(model.focus(), Some(&p("/x/c")));
     let (_, effects) = feed(model, [key('k')]);
-    assert_eq!(sends(&effects), vec![(p("/x/b"), b"k".to_vec())]);
+    assert_eq!(sends(&effects), vec![(p("/x/c"), b"k".to_vec())]);
 }
 
 fn other_input() -> impl Strategy<Value = Input> {
@@ -858,9 +863,17 @@ fn an_open_answer_that_is_not_a_view_is_shown() {
 
 /// An `open`'s answer never rolls the view back: a newer view watched first
 /// is kept, and the opened tab shows once a watched view holds it.
+/// A frontend showing `/`, with a project at each of `paths`.
+fn with_projects(paths: &[&str]) -> Model {
+    let mut inputs = vec![viewed(&["/"])];
+    inputs.extend(paths.iter().map(|path| project(path, &path[1..])));
+    inputs.push(Input::Watched(Event::Live));
+    feed(begun(), inputs).0
+}
+
 #[test]
 fn an_open_answer_keeps_a_newer_view() {
-    let (model, _) = showing(&[("/y", RUNNING), ("/z", RUNNING)]);
+    let (model, _) = choose(with_projects(&["/y", "/z"]), "/y");
     let older = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/y"}] });
     let (model, _) = feed(
         model,
@@ -873,7 +886,7 @@ fn an_open_answer_keeps_a_newer_view() {
     assert_eq!(model.shown(), Some(&p("/y")));
 
     // The answer first: the tab shows when the watch brings it.
-    let (model, _) = showing(&[("/y", RUNNING)]);
+    let (model, _) = choose(with_projects(&["/y"]), "/y");
     let (model, _) = feed(
         model,
         [Input::Answer(Op::Open(p("/y")), Reply::Value(older))],
@@ -922,11 +935,7 @@ fn workspaces_refusals_go_by_its_names() {
 /// made again while it runs.
 #[test]
 fn a_claimed_process_stays() {
-    let inputs = [
-        viewed(&["/api", "/"]),
-        session("/api"),
-        Input::Watched(Event::Live),
-    ];
+    let inputs = [viewed(&["/"]), session("/api"), Input::Watched(Event::Live)];
     let (model, _) = feed(begun(), inputs);
     let unknown = refused(workspaces::Refused::Unknown);
     let send = Op::Send {
@@ -941,7 +950,7 @@ fn a_claimed_process_stays() {
         ],
     );
     assert!(model.tree().contains_key(&p("/api")));
-    assert_eq!(model.shown(), Some(&p("/api")));
+    assert_eq!(model.shown(), Some(&Path::root()));
     assert_eq!(closes(&effects), 0);
     let pane = model.pane(&p("/api")).expect("a pane");
     assert_eq!(pane.state, PaneState::Stale, "its attach is made again");
@@ -1203,25 +1212,200 @@ fn a_terminal_of_no_cells_asks_one_cell() {
     assert_eq!(sizes_asked(&effects), vec![Some(sized(22, 1))]);
 }
 
+/// Chooses the panel row of `row`, by Enter, from the row the panel opens on.
+fn choose(model: Model, row: &str) -> (Model, Vec<Effect>) {
+    let (model, mut effects) = feed(model, [prefix(), key('p')]);
+    let rows = model.rows();
+    let at = rows.iter().position(|r| *r == p(row)).expect("a row");
+    let from = model.panel().selected;
+    let downs = (at + rows.len() - from) % rows.len();
+    let mut inputs = vec![code(KeyCode::Down); downs];
+    inputs.push(code(KeyCode::Enter));
+    let (model, more) = feed(model, inputs);
+    effects.extend(more);
+    (model, effects)
+}
+
+/// Project `/p`, labelled `proj`, with sessions `/p/s2` labelled `api` and
+/// `/p/s1` labelled `web`, so ids and labels disagree, each with a plain
+/// process, and a plain `/p/x`; `/` holds a plain `/g` and an old-level
+/// session `/o` with its own. The view holds `/` and `/p`.
+fn seated_tree() -> Vec<Input> {
+    vec![
+        viewed(&["/", "/p"]),
+        project("/p", "proj"),
+        named_session("/p/s2", "api"),
+        changed("/p/s2/t", RUNNING),
+        named_session("/p/s1", "web"),
+        changed("/p/s1/u", RUNNING),
+        changed("/p/x", RUNNING),
+        changed("/g", RUNNING),
+        session("/o"),
+        changed("/o/y", RUNNING),
+        Input::Watched(Event::Live),
+    ]
+}
+
+fn wide() -> Model {
+    let size = TermSize {
+        rows: 24,
+        cols: 120,
+    };
+    start("main", false, size, opened())
+        .expect("a view starts")
+        .0
+}
+
+fn sorted(mut paths: Vec<Path>) -> Vec<Path> {
+    paths.sort();
+    paths
+}
+
+/// A tab draws its plain processes and its seat with the seat's own, and no
+/// other session.
 #[test]
 fn a_tab_draws_its_own() {
-    let procs = vec![
-        viewed(&["/", "/api"]),
-        changed("/board", RUNNING),
-        session("/api"),
-        changed("/api/tests", RUNNING),
-        session("/web"),
-        Input::Watched(Event::Live),
-    ];
-    let (model, _) = feed(begun(), procs);
-    assert_eq!(drawn(&model), vec![p("/board")]);
-    let (model, _) = feed(model, [prefix(), key('f'), prefix(), key('t')]);
-    assert_eq!(model.shown(), Some(&p("/api")));
-    assert_eq!(drawn(&model), vec![p("/api"), p("/api/tests")]);
+    let (model, _) = feed(wide(), seated_tree());
+    assert_eq!(model.shown(), Some(&Path::root()));
+    assert_eq!(sorted(drawn(&model)), vec![p("/g"), p("/o"), p("/o/y")]);
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&p("/p")));
+    assert_eq!(
+        sorted(drawn(&model)),
+        vec![p("/p/s2"), p("/p/s2/t"), p("/p/x")]
+    );
+}
+
+/// The seat leads: it takes the left two thirds, and the tab's own plain
+/// processes come before the seat's own in the right third.
+#[test]
+fn a_project_tab_draws_its_board_and_its_seat() {
+    let (model, _) = feed(wide(), seated_tree());
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(drawn(&model), vec![p("/p/s2"), p("/p/x"), p("/p/s2/t")]);
+    let lead = model.layout().expect("a layout").drawn[0].1;
+    assert_eq!((lead.col, lead.cols.get()), (24, 63));
+}
+
+/// With none chosen, a tab seats its first session by label; a chosen one
+/// stays seated.
+#[test]
+fn a_tab_seats_its_first_session_until_one_is_chosen() {
+    let (model, _) = feed(wide(), seated_tree());
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s2")));
+    assert_eq!(model.seat_of(&Path::root()), Some(p("/o")));
+    let (model, _) = choose(model, "/p/s1");
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+    let (model, _) = feed(model, [changed("/p/x", RUNNING)]);
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+}
+
+/// A seated session's end seats the next by label, and focus stays on a drawn
+/// process.
+#[test]
+fn the_seat_falls_to_the_next_session_when_it_ends() {
+    let (model, _) = feed(wide(), seated_tree());
+    let (model, _) = choose(model, "/p/s1");
+    assert_eq!(model.focus(), Some(&p("/p/s1")));
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/p/s1")))]);
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s2")));
+    let focus = model.focus().expect("a focus").clone();
+    assert!(drawn(&model).contains(&focus), "{focus}");
+}
+
+/// Every row shows its home tab, and leaves the panel.
+#[test]
+fn every_row_shows_the_tab_that_holds_it() {
+    for (row, home) in [
+        ("/p", "/p"),
+        ("/g", "/"),
+        ("/p/s1", "/p"),
+        ("/o/y", "/"),
+        ("/p/x", "/p"),
+        ("/", "/"),
+        ("/p/s2/t", "/p"),
+        ("/o", "/"),
+    ] {
+        let (model, _) = feed(wide(), seated_tree());
+        let (next, _) = choose(model, row);
+        assert_eq!(next.shown(), Some(&p(home)), "{row}");
+        assert_eq!(next.mode(), &Mode::Work, "{row}");
+    }
+}
+
+/// A row whose home tab is not in the view opens it, and shows it once a
+/// view holds it.
+#[test]
+fn a_row_opens_its_home_tab() {
+    let mut inputs = seated_tree();
+    inputs[0] = viewed(&["/"]);
+    let (model, _) = feed(wide(), inputs);
+    let (model, effects) = choose(model, "/p/s1/u");
+    assert_eq!(calls(&effects), vec![Op::Open(p("/p"))]);
+    let (model, _) = feed(model, [viewed(&["/", "/p"])]);
+    assert_eq!(model.shown(), Some(&p("/p")));
+    assert_eq!(model.focus(), Some(&p("/p/s1/u")));
+}
+
+/// A session's row seats it and focuses it.
+#[test]
+fn a_session_row_seats_it_and_focuses_it() {
+    let (model, _) = feed(wide(), seated_tree());
+    let (model, effects) = choose(model, "/p/s1");
+    let asked = calls(&effects);
+    let of_the_mux = |op: &Op| matches!(op, Op::Open(_) | Op::Close(_) | Op::Arrange(..));
+    assert!(!asked.iter().any(of_the_mux), "{asked:?}");
+    assert_eq!(model.shown(), Some(&p("/p")));
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+    assert_eq!(model.focus(), Some(&p("/p/s1")));
+    assert!(!drawn(&model).contains(&p("/p/s2")));
+}
+
+/// A process's row seats the session it is in and focuses the process.
+#[test]
+fn a_process_row_seats_its_session_and_focuses_it() {
+    let (model, _) = feed(wide(), seated_tree());
+    let (model, _) = choose(model, "/p/s1/u");
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+    assert_eq!(model.focus(), Some(&p("/p/s1/u")));
+    let (model, _) = choose(model, "/p/x");
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+    assert_eq!(model.focus(), Some(&p("/p/x")));
+}
+
+/// In an arranged tab, a seat takes the place of the session the arrangement
+/// holds, and that session is not drawn.
+#[test]
+fn a_seat_takes_the_arranged_place_of_the_last() {
+    let w = Weight::MIN;
+    let stored = Arrangement {
+        tiled: Some(Split::Across(vec![
+            (w, Split::Pane(p("/p/s2"))),
+            (w, Split::Pane(p("/p/x"))),
+        ])),
+        ..Arrangement::default()
+    };
+    let mut inputs = seated_tree();
+    inputs[0] = arranged("/p", Some(stored));
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p/s1");
+    let layout = model.layout().expect("a layout");
+    let at = |q: &str| {
+        layout
+            .drawn
+            .iter()
+            .find(|(r, _)| *r == p(q))
+            .map(|(_, a)| a.col)
+    };
+    // The seat's own, `/p/s1/u`, is tiled at the end.
+    assert_eq!(at("/p/s1"), Some(24));
+    assert_eq!(at("/p/x"), Some(24 + 32));
+    assert_eq!(at("/p/s1/u"), Some(24 + 64));
+    assert_eq!(at("/p/s2"), None);
 }
 
 #[test]
-fn a_session_starts_in_its_project_with_its_folder_and_opens_its_tab() {
+fn a_session_starts_in_its_project_with_its_folder_and_is_seated() {
     let model = in_project(&[("/g/a", RUNNING)]);
     let mut inputs = vec![prefix(), key('a')];
     inputs.extend("api".chars().map(key));
@@ -1250,14 +1434,21 @@ fn a_session_starts_in_its_project_with_its_folder_and_opens_its_tab() {
     };
     assert_eq!((parent, label.as_str()), (&p("/g"), "api"));
     assert_eq!(folder.as_path().display().to_string(), "/repo");
+    let Op::Start { size: asked, .. } = &start else {
+        unreachable!()
+    };
+    let asked = *asked;
     let (model, effects) = feed(model, [Input::Answer(start, drew("/g/k3", Kind::Session))]);
     assert_eq!(model.pending(), Some(&p("/g/k3")));
-    assert_eq!(calls(&effects), vec![Op::Open(p("/g/k3"))]);
-    let opened_view = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/g/k3"}] });
-    let answer = Input::Answer(Op::Open(p("/g/k3")), Reply::Value(opened_view));
-    let (model, _) = feed(model, [answer, viewed(&["/", "/g/k3"]), session("/g/k3")]);
-    assert_eq!(model.shown(), Some(&p("/g/k3")));
+    let of_the_mux = |op: &Op| matches!(op, Op::Open(_) | Op::Close(_) | Op::Arrange(..));
+    assert!(!calls(&effects).iter().any(of_the_mux));
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(model.seat_of(&p("/g")), Some(p("/g/k3")));
+    let (model, _) = feed(model, [session("/g/k3")]);
+    assert_eq!(model.shown(), Some(&p("/g")));
     assert_eq!(model.pending(), None);
+    assert_eq!(model.focus(), Some(&p("/g/k3")));
+    assert_eq!(asked, Some(area_of(&model, &p("/g/k3"))), "the seat's area");
 }
 
 /// A session goes in a project, so away from one it asks for one.
@@ -1330,7 +1521,7 @@ fn a_refused_session_leaves_no_tab_and_no_pending() {
 fn a_gone_paths_tab_is_closed() {
     let inputs = [
         viewed(&["/", "/api"]),
-        session("/api"),
+        project("/api", "api"),
         Input::Watched(Event::Live),
         prefix(),
         key('t'),
@@ -1357,7 +1548,7 @@ fn a_missing_paths_tab_stays_in_the_view() {
     let (model, effects) = feed(begun(), inputs);
     assert_eq!(closes(&effects), 0);
     assert_eq!(model.tabs(), vec![&Path::root()]);
-    let (model, effects) = feed(model, [session("/api")]);
+    let (model, effects) = feed(model, [project("/api", "api")]);
     assert_eq!(closes(&effects), 0);
     assert_eq!(model.tabs().len(), 2);
 }
@@ -1374,12 +1565,13 @@ fn a_view_ahead_of_the_tree_closes_nothing() {
 #[test]
 fn unknown_closes_no_tab() {
     let inputs = [
-        viewed(&["/", "/api"]),
-        session("/api"),
+        viewed(&["/", "/g"]),
+        project("/g", "godel"),
+        session("/g/api"),
         Input::Watched(Event::Live),
     ];
     let (model, _) = feed(begun(), inputs);
-    let unknown = Input::Answer(Op::Attach(p("/api")), Reply::Refused("Unknown".into()));
+    let unknown = Input::Answer(Op::Attach(p("/g/api")), Reply::Refused("Unknown".into()));
     let (_, effects) = feed(model, [unknown]);
     assert_eq!(closes(&effects), 0);
 }
@@ -1388,7 +1580,7 @@ fn unknown_closes_no_tab() {
 fn a_failed_close_is_not_made_again_at_once() {
     let inputs = [
         viewed(&["/", "/api"]),
-        session("/api"),
+        project("/api", "api"),
         Input::Watched(Event::Live),
     ];
     let (model, _) = feed(begun(), inputs);
@@ -1446,20 +1638,24 @@ fn tabs_stay_until_the_tree_is_live() {
 }
 
 #[test]
-fn a_pending_session_keeps_its_tab() {
+fn a_pending_project_keeps_its_tab() {
     let model = in_project(&[("/g/a", RUNNING)]);
-    let inputs = [
-        prefix(),
-        key('a'),
-        key('s'),
-        code(KeyCode::Enter),
-        code(KeyCode::Enter),
-    ];
-    let (model, _) = feed(model, inputs);
-    let answer = start_answered("/g/s", Kind::Session, drew("/g/s", Kind::Session));
-    let (model, _) = feed(model, [answer, viewed(&["/", "/g", "/g/s"])]);
+    let mut inputs = vec![prefix(), key('w'), key('n'), code(KeyCode::Enter)];
+    inputs.push(code(KeyCode::Enter));
+    let (model, effects) = feed(model, inputs);
+    let make = calls(&effects)
+        .into_iter()
+        .find(|op| matches!(op, Op::Make { .. }))
+        .expect("a make");
+    let made = serde_json::json!({"path": "/n", "label": "n", "folder": "/work"});
+    let (model, _) = feed(model, [Input::Answer(make, Reply::Value(made))]);
+    let tabs = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/g"}, {"path": "/n"}] });
+    let answer = Input::Answer(Op::Open(p("/n")), Reply::Value(tabs));
+    let (model, _) = feed(model, [answer, viewed(&["/", "/g", "/n"])]);
+    assert_eq!(model.pending(), Some(&p("/n")));
     assert_eq!(model.tabs().len(), 3);
-    let (model, _) = feed(model, [session("/g/s")]);
+    assert_eq!(model.shown(), Some(&p("/n")));
+    let (model, _) = feed(model, [project("/n", "n")]);
     assert_eq!(model.pending(), None);
     assert_eq!(model.tabs().len(), 3);
 }
@@ -1482,8 +1678,8 @@ fn the_panel_opens_ends_and_leaves() {
         changed("/api/tests", RUNNING),
         Input::Watched(Event::Live),
     ];
-    let (model, _) = feed(begun(), inputs);
-    // Enter on a plain process stays.
+    let (model, _) = feed(wide(), inputs);
+    // Enter on a process focuses it and leaves, asking the mux nothing.
     let inputs = [
         prefix(),
         key('p'),
@@ -1493,17 +1689,20 @@ fn the_panel_opens_ends_and_leaves() {
     ];
     let (model, effects) = feed(model, inputs);
     assert_eq!(calls(&effects), vec![]);
-    assert_eq!(model.mode(), &Mode::InPanel);
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.focus(), Some(&p("/api/tests")));
     // `e` asks how much goes.
-    let (model, _) = feed(model, [code(KeyCode::Up), key('e')]);
+    let (model, _) = feed(model, [prefix(), key('p'), code(KeyCode::Down), key('e')]);
     assert_eq!(
         model.mode(),
         &Mode::Confirm(vec![p("/api"), p("/api/tests")])
     );
     let (model, effects) = feed(model, [key('n'), prefix(), key('p'), code(KeyCode::Down)]);
     assert_eq!(calls(&effects), vec![]);
+    // Enter on a session whose home tab, `/`, the view holds seats it and leaves.
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
-    assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.focus(), Some(&p("/api")));
     assert_eq!(model.mode(), &Mode::Work);
     let (model, _) = feed(model, [prefix(), key('p'), code(KeyCode::Esc)]);
     assert_eq!(model.mode(), &Mode::Work);
@@ -1536,7 +1735,7 @@ fn showing_view(view: Input, procs: &[(&str, Status)]) -> Model {
 /// The tab `/` of these processes, as the default draws it.
 fn adopted(procs: &[&str]) -> Arrangement {
     let procs: Vec<Path> = procs.iter().map(|path| p(path)).collect();
-    adopt(&Path::root(), &named(&procs))
+    adopt(&Path::root(), None, &named(&procs))
 }
 
 fn hiding(procs: &[&str], pane: &str) -> Arrangement {
@@ -1780,62 +1979,32 @@ fn a_hidden_pane_comes_back_from_the_panel() {
     assert_eq!(arranges(&effects), vec![(Path::root(), Some(back))]);
     assert!(calls(&effects).contains(&Op::Attach(p("/b"))));
     assert_eq!(drawn(&model), vec![p("/a"), p("/b")]);
-    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(model.focus(), Some(&p("/b")));
     assert_eq!(model.mode(), &Mode::Work);
 }
 
-/// `/` shown, with `/api` a tab that hides `hidden`.
-fn api_hiding(hidden: &str) -> (Arrangement, Model) {
-    let live = [p("/api"), p("/api/tests")];
-    let arrangement = hide(&adopt(&p("/api"), &named(&live)), &p(hidden));
+/// A hidden seat comes back from its row, from another tab too: its row
+/// shows its project's tab and tiles it again there.
+#[test]
+fn a_hidden_session_comes_back_from_its_row() {
+    let live = [p("/g/api"), p("/g/x")];
+    let arrangement = hide(&adopt(&p("/g"), None, &named(&live)), &p("/g/api"));
     let inputs = vec![
-        arranged("/api", Some(arrangement.clone())),
-        session("/api"),
-        changed("/api/tests", RUNNING),
+        arranged("/g", Some(arrangement.clone())),
+        project("/g", "godel"),
+        session("/g/api"),
+        changed("/g/x", RUNNING),
         Input::Watched(Event::Live),
     ];
     let (model, _) = feed(begun(), inputs);
-    (arrangement, model)
-}
-
-#[test]
-fn a_hidden_session_comes_back_from_its_row() {
-    let (_, model) = api_hiding("/api");
     assert_eq!(model.shown(), Some(&Path::root()));
-    // From another tab its row opens, as a session's does.
-    let keys = [
-        prefix(),
-        key('p'),
-        code(KeyCode::Down),
-        code(KeyCode::Enter),
-    ];
-    let (_, effects) = feed(model, keys);
-    assert_eq!(calls(&effects), vec![Op::Open(p("/api"))]);
-
-    let (arrangement, model) = api_hiding("/api");
-    let (model, _) = feed(model, [prefix(), key('t')]);
-    assert_eq!(model.shown(), Some(&p("/api")));
-    assert_eq!(drawn(&model), vec![p("/api/tests")]);
-    let (model, effects) = feed(model, [prefix(), key('p'), code(KeyCode::Enter)]);
-    let back = beside(&arrangement, Some(&p("/api/tests")), &p("/api"));
-    assert_eq!(arranges(&effects), vec![(p("/api"), Some(back))]);
-    assert!(!calls(&effects).contains(&Op::Open(p("/api"))));
+    let (model, effects) = choose(model, "/g/api");
+    assert!(!calls(&effects).contains(&Op::Open(p("/g"))));
+    let back = beside(&arrangement, None, &p("/g/api"));
+    assert_eq!(arranges(&effects), vec![(p("/g"), Some(back))]);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(model.focus(), Some(&p("/g/api")));
     assert_eq!(drawn(&model).len(), 2);
-}
-
-#[test]
-fn a_hidden_process_comes_back_only_in_the_tab_shown() {
-    let (_, model) = api_hiding("/api/tests");
-    let keys = [
-        prefix(),
-        key('p'),
-        code(KeyCode::Down),
-        code(KeyCode::Down),
-        code(KeyCode::Enter),
-    ];
-    let (model, effects) = feed(model, keys);
-    assert_eq!(calls(&effects), vec![]);
-    assert_eq!(model.mode(), &Mode::InPanel);
 }
 
 #[test]
@@ -1958,15 +2127,11 @@ fn a_process_that_arrives_after_a_tab_switch_is_not_stored_in_the_new_tab() {
     let (root, side) = (Path::root(), p("/s"));
     let view = apply(&View::empty(), &root, &Change::Open(root.clone())).expect("opens");
     let view = apply(&view, &root, &Change::Open(side.clone())).expect("opens");
-    let arrangement = adopt(&side, &named(&[p("/s/x"), p("/s/y")]));
+    let arrangement = adopt(&side, None, &named(&[p("/s/x"), p("/s/y")]));
     let change = Change::Arrange(side.clone(), Some(arrangement));
     let view = apply(&view, &root, &change).expect("arranges");
-    let mut inputs = vec![Input::Viewed(view)];
-    inputs.extend(tree(&[
-        ("/s", RUNNING),
-        ("/s/x", RUNNING),
-        ("/s/y", RUNNING),
-    ]));
+    let mut inputs = vec![Input::Viewed(view), project("/s", "s")];
+    inputs.extend(tree(&[("/s/x", RUNNING), ("/s/y", RUNNING)]));
     let (model, _) = feed(begun(), inputs);
     let (model, _) = feed(model, starting('c'));
     let (model, _) = feed(model, [prefix(), key('t')]);
@@ -2284,32 +2449,6 @@ fn a_rename_starts_from_its_label() {
     );
 }
 
-/// A project's tab draws its board, the plain processes directly in it; a
-/// session in it has its own tab.
-#[test]
-fn a_project_tab_draws_its_board() {
-    let mut inputs = vec![viewed(&["/g", "/g/s"]), project("/g", "godel")];
-    inputs.extend([session("/g/s"), changed("/g/s/x", RUNNING)]);
-    inputs.extend(tree(&[
-        ("/g/b2", RUNNING),
-        ("/g/b1", RUNNING),
-        ("/top", RUNNING),
-    ]));
-    let wide = TermSize {
-        rows: 24,
-        cols: 120,
-    };
-    let model = start("main", false, wide, opened())
-        .expect("a view starts")
-        .0;
-    let (model, _) = feed(model, inputs);
-    assert_eq!(model.shown(), Some(&p("/g")));
-    assert_eq!(drawn(&model), vec![p("/g/b1"), p("/g/b2")]);
-    let (model, _) = feed(model, [prefix(), key('t')]);
-    assert_eq!(model.shown(), Some(&p("/g/s")));
-    assert_eq!(drawn(&model), vec![p("/g/s"), p("/g/s/x")]);
-}
-
 /// The panel lists `/` and its plain processes, then each project by label
 /// with what is in it by label, then, apart, what an older build kept.
 #[test]
@@ -2411,4 +2550,441 @@ fn a_label_with_an_unseen_character_is_refused_at_the_prompt() {
     assert_eq!(model.mode(), &Mode::Work);
     let error = model.error().expect("a message at the foot");
     assert!(error.contains("unseen"), "{error}");
+}
+
+/// The opens and closes in `effects`, in order.
+fn tab_calls(effects: &[Effect]) -> Vec<Op> {
+    calls(effects)
+        .into_iter()
+        .filter(|op| matches!(op, Op::Open(_) | Op::Close(_)))
+        .collect()
+}
+
+/// A tab the tree shows as a session or process gives way to its home tab:
+/// the home tab opens if the view lacks it, then the process's closes; the
+/// one shown shows its home tab, with the session seated and in focus.
+#[test]
+fn a_session_tab_gives_way_to_its_projects() {
+    let inputs = vec![
+        viewed(&["/p/c", "/q/b", "/o", "/p/x"]),
+        project("/p", "p"),
+        project("/q", "q"),
+        session("/p/a"),
+        session("/p/c"),
+        session("/q/b"),
+        session("/o"),
+        changed("/p/x", RUNNING),
+        Input::Watched(Event::Live),
+    ];
+    let (model, effects) = feed(wide(), inputs);
+    assert_eq!(
+        tab_calls(&effects),
+        vec![
+            Op::Open(p("/p")),
+            Op::Close(p("/p/c")),
+            Op::Open(p("/q")),
+            Op::Close(p("/q/b")),
+            Op::Open(Path::root()),
+            Op::Close(p("/o")),
+            Op::Close(p("/p/x")),
+        ]
+    );
+    // `/p/c` is not the first by label, so only giving way seats it.
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/c")));
+    let (model, _) = feed(
+        model,
+        [viewed(&["/p/c", "/q/b", "/o", "/p/x", "/p", "/q", "/"])],
+    );
+    assert_eq!(model.shown(), Some(&p("/p")));
+    assert_eq!(model.focus(), Some(&p("/p/c")));
+    let (model, effects) = feed(model, [viewed(&["/p", "/q", "/"])]);
+    assert_eq!(tab_calls(&effects), vec![]);
+    assert_eq!(model.shown(), Some(&p("/p")));
+}
+
+/// Two frontends giving way at once: the second's close finds no tab, which
+/// shows nothing, and no input after makes it again.
+#[test]
+fn a_second_frontends_give_way_is_harmless() {
+    let inputs = || {
+        vec![
+            viewed(&["/", "/p", "/p/a"]),
+            project("/p", "p"),
+            session("/p/a"),
+            Input::Watched(Event::Live),
+        ]
+    };
+    let (first, effects) = feed(wide(), inputs());
+    assert_eq!(tab_calls(&effects), vec![Op::Close(p("/p/a"))]);
+    let (second, effects) = feed(wide(), inputs());
+    assert_eq!(tab_calls(&effects), vec![Op::Close(p("/p/a"))]);
+    let no_tab = Input::Answer(Op::Close(p("/p/a")), Reply::Refused("NoTab".into()));
+    let (second, effects) = feed(second, [no_tab]);
+    assert_eq!(second.error(), None);
+    assert_eq!(tab_calls(&effects), vec![]);
+    let (second, effects) = feed(second, [changed("/p/z", RUNNING), key('k')]);
+    assert_eq!(tab_calls(&effects), vec![]);
+    let (first, _) = feed(first, [viewed(&["/", "/p"])]);
+    let (second, effects) = feed(second, [viewed(&["/", "/p"])]);
+    assert_eq!(tab_calls(&effects), vec![]);
+    for model in [first, second] {
+        assert_eq!(model.view().paths(), [&Path::root(), &p("/p")]);
+    }
+}
+
+/// A give-way close that fails is made again once a view comes, not before.
+#[test]
+fn a_failed_give_way_is_made_again_with_the_next_view() {
+    let inputs = vec![
+        viewed(&["/", "/p", "/p/a"]),
+        project("/p", "p"),
+        session("/p/a"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(wide(), inputs);
+    let failed = Input::Answer(Op::Close(p("/p/a")), Reply::Failed("no mux".into()));
+    let (model, effects) = feed(model, [failed, key('k')]);
+    assert_eq!(tab_calls(&effects), vec![]);
+    let (_, effects) = feed(model, [viewed(&["/", "/p", "/p/a"])]);
+    assert_eq!(tab_calls(&effects), vec![Op::Close(p("/p/a"))]);
+}
+
+/// `Start` goes below the seat when the focus is the seat or below it, and
+/// below the tab otherwise.
+#[test]
+fn a_start_goes_below_the_seat_in_focus() {
+    let parent_of = |effects: &[Effect]| {
+        calls(effects).into_iter().find_map(|op| match op {
+            Op::Start { parent, .. } => Some(parent),
+            _ => None,
+        })
+    };
+    for (focus, parent) in [("/p/s1", "/p/s1"), ("/p/s1/u", "/p/s1"), ("/p/x", "/p")] {
+        let (model, _) = choose(feed(wide(), seated_tree()).0, focus);
+        assert_eq!(model.focus(), Some(&p(focus)));
+        let (_, effects) = feed(model, starting('c'));
+        assert_eq!(parent_of(&effects), Some(p(parent)), "{focus}");
+    }
+}
+
+/// An open answers whoever made it, but moves only the frontend that asked:
+/// one that was not showing the process's tab stays where it was, and the
+/// one that was shows the home tab of the tab it showed, not another opened.
+#[test]
+fn a_give_way_moves_no_frontend_that_was_not_showing_it() {
+    let tabs = |paths: &[&str]| {
+        let tabs: Vec<_> = paths
+            .iter()
+            .map(|t| serde_json::json!({"path": t}))
+            .collect();
+        Reply::Value(serde_json::json!({ "tabs": tabs }))
+    };
+    let inputs = vec![
+        viewed(&["/", "/p/a"]),
+        project("/p", "p"),
+        session("/p/a"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, effects) = feed(wide(), inputs);
+    assert_eq!(
+        tab_calls(&effects),
+        vec![Op::Open(p("/p")), Op::Close(p("/p/a"))]
+    );
+    let answer = Input::Answer(Op::Open(p("/p")), tabs(&["/", "/p/a", "/p"]));
+    let (model, _) = feed(model, [answer, viewed(&["/", "/p/a", "/p"])]);
+    assert_eq!(model.shown(), Some(&Path::root()));
+
+    let inputs = vec![
+        viewed(&["/p/c", "/q/b"]),
+        project("/p", "p"),
+        project("/q", "q"),
+        session("/p/c"),
+        session("/q/b"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(wide(), inputs);
+    let all = ["/p/c", "/q/b", "/p", "/q"];
+    let (model, _) = feed(model, [viewed(&all)]);
+    assert_eq!(model.shown(), Some(&p("/p")));
+    let answers = [
+        Input::Answer(Op::Open(p("/p")), tabs(&all)),
+        Input::Answer(Op::Open(p("/q")), tabs(&all)),
+    ];
+    let (model, _) = feed(model, answers);
+    assert_eq!(model.shown(), Some(&p("/p")));
+}
+
+/// The row chosen last is the tab shown, though a tab an earlier row opened
+/// arrives after it.
+#[test]
+fn the_last_row_chosen_is_shown() {
+    let mut inputs = seated_tree();
+    inputs[0] = viewed(&["/"]);
+    let (model, _) = feed(wide(), inputs);
+    let (model, effects) = choose(model, "/p/s1/u");
+    assert_eq!(tab_calls(&effects), vec![Op::Open(p("/p"))]);
+    let (model, _) = choose(model, "/g");
+    let view = serde_json::json!({ "tabs": [{"path": "/"}, {"path": "/p"}] });
+    let answer = Input::Answer(Op::Open(p("/p")), Reply::Value(view));
+    let (model, _) = feed(model, [viewed(&["/", "/p"]), answer]);
+    assert_eq!(model.shown(), Some(&Path::root()));
+}
+
+/// `/p` arranged with `/p/s2`, the seat, at the left and `/p/x` at the
+/// right, shown.
+fn arranged_seat(stored: Arrangement) -> Model {
+    let mut inputs = seated_tree();
+    inputs[0] = arranged("/p", Some(stored));
+    let (model, _) = feed(wide(), inputs);
+    choose(model, "/p").0
+}
+
+fn seat_left() -> Arrangement {
+    let w = Weight::MIN;
+    Arrangement {
+        tiled: Some(Split::Across(vec![
+            (w, Split::Pane(p("/p/s2"))),
+            (w, Split::Pane(p("/p/x"))),
+        ])),
+        ..Arrangement::default()
+    }
+}
+
+fn col_of(model: &Model, path: &str) -> Option<u16> {
+    let layout = model.layout().expect("a layout");
+    layout
+        .drawn
+        .iter()
+        .find(|(q, _)| *q == p(path))
+        .map(|(_, a)| a.col)
+}
+
+/// Starts a session labelled `new` in the tab shown, answered at `/p/k3`,
+/// which then arrives; gives the start's size and every effect after it.
+fn new_session(model: Model) -> (Model, Option<Size>, Vec<Effect>) {
+    let mut inputs = vec![prefix(), key('a')];
+    inputs.extend("new".chars().map(key));
+    inputs.extend([code(KeyCode::Enter), code(KeyCode::Enter)]);
+    let (model, effects) = feed(model, inputs);
+    let start = calls(&effects)
+        .into_iter()
+        .find(|op| matches!(op, Op::Start { .. }))
+        .expect("a start");
+    let Op::Start { size, .. } = &start else {
+        unreachable!()
+    };
+    let size = *size;
+    let answer = Input::Answer(start, drew("/p/k3", Kind::Session));
+    let (model, effects) = feed(model, [answer, named_session("/p/k3", "new")]);
+    (model, size, effects)
+}
+
+/// A new session in an arranged tab takes the seat's place, at the size it
+/// started at, and stores nothing.
+#[test]
+fn a_new_session_takes_the_arranged_place_of_the_last() {
+    let model = arranged_seat(seat_left());
+    let (model, size, effects) = new_session(model);
+    assert_eq!(arranges(&effects), vec![]);
+    assert_eq!(col_of(&model, "/p/k3"), Some(24));
+    assert_eq!(size, Some(area_of(&model, &p("/p/k3"))));
+    assert_eq!(col_of(&model, "/p/s2"), None);
+}
+
+/// A new session in the place of a hidden seat is drawn, tiled again.
+#[test]
+fn a_new_session_in_a_hidden_seats_place_is_drawn() {
+    let model = arranged_seat(hide(&seat_left(), &p("/p/s2")));
+    let (model, size, _) = new_session(model);
+    assert!(col_of(&model, "/p/k3").is_some());
+    assert_eq!(size, Some(area_of(&model, &p("/p/k3"))));
+}
+
+/// When the seat ends, the next takes its place in an arranged tab.
+#[test]
+fn a_seat_takes_the_place_of_an_ended_one() {
+    let model = arranged_seat(seat_left());
+    assert_eq!(col_of(&model, "/p/s2"), Some(24));
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/p/s2")))]);
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+    assert_eq!(col_of(&model, "/p/s1"), Some(24));
+}
+
+/// A seat that falls to the next session does not take a hidden place: a
+/// hidden seat that ends leaves the next drawn.
+#[test]
+fn a_seat_takes_no_hidden_place() {
+    let stored = Arrangement {
+        tiled: Some(Split::Pane(p("/p/x"))),
+        hidden: vec![p("/p/s2")],
+        ..Arrangement::default()
+    };
+    let model = arranged_seat(stored);
+    assert_eq!(col_of(&model, "/p/s2"), None);
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/p/s2")))]);
+    assert_eq!(model.seat_of(&p("/p")), Some(p("/p/s1")));
+    assert!(col_of(&model, "/p/s1").is_some());
+}
+
+/// An ended plain process lends no place to a seat; the session's place goes
+/// to the seat.
+#[test]
+fn an_ended_plain_lends_no_place() {
+    let w = Weight::MIN;
+    let stored = Arrangement {
+        tiled: Some(Split::Across(vec![
+            (w, Split::Pane(p("/p/a"))),
+            (w, Split::Pane(p("/p/x"))),
+            (w, Split::Pane(p("/p/s2"))),
+        ])),
+        ..Arrangement::default()
+    };
+    let mut inputs = seated_tree();
+    inputs[0] = arranged("/p", Some(stored));
+    inputs.insert(1, changed("/p/a", RUNNING));
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p");
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/p/a")))]);
+    let (model, _) = choose(model, "/p/s1");
+    assert_eq!(col_of(&model, "/p/x"), Some(24));
+    assert_eq!(col_of(&model, "/p/s1"), Some(24 + 32));
+}
+
+/// A new session in an arranged tab with no seat's place starts at the size
+/// it is drawn at.
+#[test]
+fn a_new_session_starts_where_it_is_drawn() {
+    let w = Weight::MIN;
+    let stored = Arrangement {
+        tiled: Some(Split::Down(vec![
+            (w, Split::Pane(p("/p/y"))),
+            (w, Split::Pane(p("/p/x"))),
+        ])),
+        ..Arrangement::default()
+    };
+    let mut inputs = seated_tree();
+    inputs[0] = arranged("/p", Some(stored));
+    inputs.retain(|i| !matches!(i, Input::Watched(Event::Changed(p)) if p.kind == Kind::Session));
+    inputs.insert(1, changed("/p/y", RUNNING));
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p/x");
+    let (model, size, _) = new_session(model);
+    assert_eq!(size, Some(area_of(&model, &p("/p/k3"))));
+}
+
+/// A tab the user moves to after choosing a row whose tab is opening stays
+/// shown, and so does the tab shown when that open fails.
+#[test]
+fn a_tab_shown_after_a_row_stays_shown() {
+    let mut inputs = seated_tree();
+    inputs[0] = viewed(&["/", "/q"]);
+    inputs.insert(1, project("/q", "q"));
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p/s1/u");
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&p("/q")));
+    let (model, _) = feed(model, [viewed(&["/", "/q", "/p"])]);
+    assert_eq!(model.shown(), Some(&p("/q")));
+
+    let mut inputs = seated_tree();
+    inputs[0] = viewed(&["/"]);
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p/s1/u");
+    let failed = Input::Answer(Op::Open(p("/p")), Reply::Failed("no mux".into()));
+    let (model, _) = feed(model, [failed, viewed(&["/", "/p"])]);
+    assert_eq!(model.shown(), Some(&Path::root()));
+}
+
+/// A new session starts at the size it is drawn at though the arrangement
+/// holds a path that is gone, and while the tab has a seat.
+#[test]
+fn a_new_session_starts_where_it_is_drawn_past_a_gone_path() {
+    let stored = Arrangement {
+        tiled: Some(Split::Across(vec![
+            (Weight::new(3).expect("a weight"), Split::Pane(p("/p/x"))),
+            (Weight::MIN, Split::Pane(p("/p/gone"))),
+        ])),
+        ..Arrangement::default()
+    };
+    let mut inputs = seated_tree();
+    inputs[0] = arranged("/p", Some(stored));
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p/x");
+    let (model, size, _) = new_session(model);
+    assert_eq!(size, Some(area_of(&model, &p("/p/k3"))));
+}
+
+/// A failed open of `/` with nothing to show is made again with the next
+/// view, not on every answer.
+#[test]
+fn a_failed_root_open_is_made_again_with_the_next_view() {
+    let inputs = [viewed(&["/zz"]), Input::Watched(Event::Live)];
+    let (model, effects) = feed(begun(), inputs);
+    assert_eq!(calls(&effects), vec![Op::Open(Path::root())]);
+    let failed = Input::Answer(Op::Open(Path::root()), Reply::Failed("no mux".into()));
+    let (model, effects) = feed(model, [failed, Input::Resized(TERM)]);
+    assert_eq!(tab_calls(&effects), vec![]);
+    let (_, effects) = feed(model, [viewed(&["/zz"])]);
+    assert_eq!(tab_calls(&effects), vec![Op::Open(Path::root())]);
+}
+
+/// Showing the tab already shown leaves an open waiting to show its tab.
+#[test]
+fn the_tab_shown_again_keeps_an_open_waiting() {
+    let mut inputs = seated_tree();
+    inputs[0] = viewed(&["/"]);
+    let (model, _) = feed(wide(), inputs);
+    let (model, _) = choose(model, "/p/s1/u");
+    let (model, _) = feed(model, [prefix(), key('t')]);
+    assert_eq!(model.shown(), Some(&Path::root()));
+    let (model, _) = feed(model, [viewed(&["/", "/p"])]);
+    assert_eq!(model.shown(), Some(&p("/p")));
+}
+
+/// A new session in a tab with no seat, whose arrangement holds an ended
+/// session, takes that place and starts at the size it is drawn at.
+#[test]
+fn a_new_session_in_a_tab_with_no_seat_starts_where_it_is_drawn() {
+    let stored = Arrangement {
+        tiled: Some(Split::Across(vec![
+            (Weight::new(3).expect("a weight"), Split::Pane(p("/p/x"))),
+            (Weight::MIN, Split::Pane(p("/p/s2"))),
+        ])),
+        ..Arrangement::default()
+    };
+    let mut inputs = seated_tree();
+    inputs[0] = arranged("/p", Some(stored));
+    let (model, _) = feed(wide(), inputs);
+    let ended = [p("/p/s1"), p("/p/s2")].map(|s| Input::Watched(Event::Ended(s)));
+    let (model, _) = feed(model, ended);
+    let (model, _) = choose(model, "/p/x");
+    assert_eq!(model.seat_of(&p("/p")), None);
+    let (model, size, _) = new_session(model);
+    assert_eq!(size, Some(area_of(&model, &p("/p/k3"))));
+}
+
+/// A give-way to a home tab the view holds cancels a show still waiting, as
+/// any tab shown does.
+#[test]
+fn a_give_way_cancels_a_waiting_show() {
+    let (model, _) = feed(wide(), [viewed(&["/p/a", "/p"])]);
+    assert_eq!(model.shown(), Some(&p("/p/a")));
+    let mut inputs = vec![prefix(), key('w'), key('n'), code(KeyCode::Enter)];
+    inputs.push(code(KeyCode::Enter));
+    let (model, effects) = feed(model, inputs);
+    let make = calls(&effects)
+        .into_iter()
+        .find(|op| matches!(op, Op::Make { .. }))
+        .expect("a make");
+    let made = serde_json::json!({"path": "/n", "label": "n", "folder": "/work"});
+    let (model, _) = feed(model, [Input::Answer(make, Reply::Value(made))]);
+    let tree = [
+        project("/p", "p"),
+        session("/p/a"),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(model, tree);
+    assert_eq!(model.shown(), Some(&p("/p")));
+    let (model, _) = feed(model, [viewed(&["/p/a", "/p", "/n"])]);
+    assert_eq!(model.shown(), Some(&p("/p")));
 }

@@ -41,6 +41,15 @@ fn process(path: &str, kind: Kind) -> Input {
     }))
 }
 
+/// The project at `path`, labelled by its last segment.
+fn project_at(path: &str) -> Input {
+    Input::Watched(Event::Project(workspaces::Project {
+        path: p(path),
+        label: label_of(&p(path)),
+        folder: folder(),
+    }))
+}
+
 fn viewed(tabs: &[&str]) -> Input {
     let json = serde_json::json!({
         "tabs": tabs.iter().map(|t| serde_json::json!({"path": t})).collect::<Vec<_>>()
@@ -55,7 +64,7 @@ fn feed(mut model: Model, inputs: impl IntoIterator<Item = Input>) -> Model {
     model
 }
 
-/// `/a` and `/b` side by side in tab `/`, with `/s`, a session, in the view.
+/// `/a` and `/b` side by side in tab `/`, with `/s`, a project, in the view.
 fn two_panes() -> Model {
     let size = TermSize {
         rows: ROWS,
@@ -68,7 +77,7 @@ fn two_panes() -> Model {
             viewed(&["/", "/s"]),
             process("/a", Kind::Plain),
             process("/b", Kind::Plain),
-            process("/s", Kind::Session),
+            project_at("/s"),
             Input::Watched(Event::Live),
         ],
     )
@@ -140,7 +149,7 @@ fn column_of(model: &Model, label: &str) -> u16 {
     item.x + 1
 }
 
-/// A view of `cols` columns with tab `/`, a wide-named session and `/s`.
+/// A view of `cols` columns with tab `/`, a wide-named project and `/s`.
 fn wide_tabs(cols: u16) -> Model {
     let size = TermSize { rows: ROWS, cols };
     let (model, _) = start("main", false, size, folder()).expect("a view starts");
@@ -149,8 +158,8 @@ fn wide_tabs(cols: u16) -> Model {
         [
             viewed(&["/", "/\u{65e5}\u{672c}\u{8a9e}", "/s"]),
             process("/a", Kind::Plain),
-            process("/\u{65e5}\u{672c}\u{8a9e}", Kind::Session),
-            process("/s", Kind::Session),
+            project_at("/\u{65e5}\u{672c}\u{8a9e}"),
+            project_at("/s"),
             Input::Watched(Event::Live),
         ],
     )
@@ -305,20 +314,33 @@ fn a_click_on_a_pane_gives_it_focus_and_reaches_no_process_that_did_not_ask() {
 
 #[test]
 fn a_click_on_a_panel_row_focuses_opens_or_folds() {
-    // Rows: `/` 1, `a` 2, `b` 3, then the older heading 4, `s` 5.
-    let model = feed(two_panes(), [press(8, 3)]);
+    // Rows: `/` 1, `a` 2, `b` 3, the project `s` 4 and its session `k` 5.
+    let model = feed(two_panes(), [process("/s/k", Kind::Session)]);
+    let model = feed(model, [press(8, 3)]);
     assert_eq!(model.focus(), Some(&p("/b")), "a drawn process takes focus");
-    let (model, effects) = step(model, press(8, 4));
-    assert_eq!(effects, vec![Effect::Draw], "the heading is no row");
     let (model, effects) = step(model, press(8, 5));
+    assert_eq!(model.shown(), Some(&p("/s")), "a session shows its project");
+    assert_eq!(model.focus(), Some(&p("/s/k")));
     assert!(
-        effects.contains(&Effect::Call(Op::Open(p("/s")))),
-        "a session opens: {effects:?}"
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Call(Op::Open(_))))
+    );
+    let model = feed(model, [press(8, 2)]);
+    assert_eq!(
+        model.shown(),
+        Some(&Path::root()),
+        "a process shows its home tab"
+    );
+    assert_eq!(model.focus(), Some(&p("/a")));
+    let model = feed(model, [press(0, 1)]);
+    assert_eq!(
+        model.rows(),
+        vec![p("/"), p("/s"), p("/s/k")],
+        "the mark folds"
     );
     let model = feed(model, [press(0, 1)]);
-    assert_eq!(model.rows(), vec![p("/"), p("/s")], "the mark folds");
-    let model = feed(model, [press(0, 1)]);
-    assert_eq!(model.rows().len(), 4, "and unfolds");
+    assert_eq!(model.rows().len(), 5, "and unfolds");
 }
 
 #[test]
@@ -327,17 +349,16 @@ fn a_click_lands_on_the_row_drawn_when_the_panel_has_scrolled() {
     let (model, _) = start("main", false, size, folder()).expect("a view starts");
     let mut inputs = vec![viewed(&["/", "/s"])];
     inputs.extend((0..6).map(|n| process(&format!("/a{n}"), Kind::Plain)));
-    inputs.push(process("/s", Kind::Session));
+    inputs.push(project_at("/s"));
     inputs.push(Input::Watched(Event::Live));
     inputs.push(press(12, 0));
     let model = feed(model, inputs);
     assert_eq!(model.shown(), Some(&p("/s")));
-    // Eight rows and the older heading in four lines: `/a4`, `/a5`, the
-    // heading and `/s`, the marked one.
+    // Eight rows in four lines: `/a3`, `/a4`, `/a5` and `/s`, the marked one.
     let model = feed(model, [press(8, 4)]);
     assert_eq!(model.panel().selected, 7);
     let model = feed(model, [press(8, 1)]);
-    assert_eq!(model.panel().selected, 5, "the sixth row of all");
+    assert_eq!(model.panel().selected, 4, "the fifth row of all");
 }
 
 #[test]
@@ -568,18 +589,19 @@ fn the_lines_join_and_light_along_the_pane_in_focus() {
         cols: COLS,
     };
     let (model, _) = start("main", false, size, folder()).expect("a view starts");
-    // The default rule: `/s` at the left, two stacked at its right.
+    // The default rule: the seat `/p/s` at the left, two stacked at its right.
     let model = feed(
         model,
         [
-            viewed(&["/s"]),
-            process("/s", Kind::Session),
-            process("/s/one", Kind::Plain),
-            process("/s/two", Kind::Plain),
+            viewed(&["/p"]),
+            project_at("/p"),
+            process("/p/s", Kind::Session),
+            process("/p/s/one", Kind::Plain),
+            process("/p/s/two", Kind::Plain),
             Input::Watched(Event::Live),
         ],
     );
-    assert_eq!(model.focus(), Some(&p("/s")));
+    assert_eq!(model.focus(), Some(&p("/p/s")));
     let layout = model.layout().expect("a layout");
     let right = layout.drawn[1].1;
     let line = right.col - 1;
@@ -739,7 +761,7 @@ fn the_not_shown_note_is_no_tab() {
     let size = TermSize { rows: 24, cols: 30 };
     let (model, _) = start("main", false, size, folder()).expect("a view starts");
     let mut inputs = vec![viewed(&["/", "/a-long-session-name"])];
-    inputs.push(process("/a-long-session-name", Kind::Session));
+    inputs.push(project_at("/a-long-session-name"));
     inputs.extend((0..6).map(|n| process(&format!("/a{n}"), Kind::Plain)));
     inputs.extend([
         Input::Watched(Event::Live),

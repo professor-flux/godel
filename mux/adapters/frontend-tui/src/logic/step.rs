@@ -2,6 +2,7 @@
 //! as `Input::Tick`, and every call, attach and exit is an `Effect`.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -370,6 +371,9 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
         _ if waiting => {}
         Spot::Tab(tab) => {
             model.mode = Mode::Work;
+            if model.shown.as_ref() != Some(&tab) {
+                model.showing = None;
+            }
             model.shown = Some(tab);
         }
         Spot::Fold(row) => toggle_fold(model, row),
@@ -378,13 +382,7 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             if let Some(selected) = model.rows().iter().position(|p| *p == row) {
                 model.panel.selected = selected;
             }
-            if drawn(model).contains(&row)
-                && let Some(tab) = model.shown.clone()
-            {
-                model.focus.insert(tab, row);
-            } else {
-                choose_row(model, row, fx);
-            }
+            choose_row(model, row, fx);
         }
         Spot::Pane(path) => {
             if let Some(tab) = model.shown.clone() {
@@ -569,25 +567,43 @@ fn in_panel(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
     }
 }
 
-/// A row chosen: a process the tab shown hides comes back in it, and `/`, a
-/// project or a session opens, each leaving the panel; a plain process does
-/// nothing.
+/// A row chosen: its home tab shows, opened if the view lacks it, with
+/// the session the row is or is in seated; the row's process, if the tab draws
+/// it, comes back if hidden and takes focus. Leaves the panel.
 fn choose_row(model: &mut Model, row: Path, fx: &mut Vec<Effect>) {
-    let session = model
-        .tree
-        .processes
-        .get(&row)
-        .is_some_and(|p| p.kind == Kind::Session);
-    let opens = row.is_root() || session || model.is_project(&row);
-    if model.hidden().contains(&&row) {
-        model.mode = Mode::Work;
-        if let (Some(tab), Some(placed)) = (model.shown.clone(), model.placed(&row)) {
-            arrange(model, &tab, Some(placed), fx);
-        }
-    } else if opens {
-        model.mode = Mode::Work;
-        fx.push(Effect::Call(Op::Open(row)));
+    model.mode = Mode::Work;
+    let tab = model.home(&row);
+    if let Some(session) = model.session_holding(&tab, &row) {
+        model.seats.insert(tab.clone(), session);
     }
+    show(model, tab.clone(), fx);
+    if !model.draws(&tab).paths().contains(&row) {
+        return;
+    }
+    if model.shown.as_ref() == Some(&tab)
+        && model.hidden().contains(&&row)
+        && let Some(placed) = model.placed(&row)
+    {
+        arrange(model, &tab, Some(placed), fx);
+    }
+    model.focus.insert(tab, row);
+}
+
+/// Shows `tab`, or opens it and shows it once a watched view holds it.
+fn show(model: &mut Model, tab: Path, fx: &mut Vec<Effect>) {
+    if model.view.holds(&tab) {
+        model.showing = None;
+        model.shown = Some(tab);
+    } else {
+        model.showing = Some(tab.clone());
+        fx.push(Effect::Call(Op::Open(tab)));
+    }
+}
+
+/// What a make or start answered made that opens or shows a tab.
+enum Made {
+    Project,
+    Session,
 }
 
 /// A key in arrange mode. Every key but `Esc` stays in it, and those it does
@@ -651,9 +667,9 @@ fn direction(code: KeyCode) -> Option<Direction> {
 /// or on a default tab what the default draws.
 fn current(model: &Model, tab: &Path) -> Arrangement {
     let processes = model.draws(tab);
-    match model.arrangement(tab) {
-        Some(arrangement) => settle(arrangement, tab, &processes),
-        None => mux::adopt(tab, &processes),
+    match model.seated(tab) {
+        Some(arrangement) => settle(&arrangement, tab, &processes),
+        None => mux::adopt(tab, model.seat_of(tab).as_ref(), &processes),
     }
 }
 
@@ -661,7 +677,7 @@ fn current(model: &Model, tab: &Path) -> Arrangement {
 /// than the watch build on it. The mux sends no view for a change of nothing,
 /// so none is asked. A view seen before this call cannot have overtaken it.
 fn arrange(model: &mut Model, tab: &Path, arrangement: Option<Arrangement>, fx: &mut Vec<Effect>) {
-    if model.arrangement(tab) == arrangement.as_ref() {
+    if model.seated(tab) == arrangement {
         return;
     }
     model.overtaken.remove(tab);
@@ -715,7 +731,11 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
         ('t', Some(tab), _) => {
             let tabs = model.tabs();
             let at = tabs.iter().position(|t| **t == tab).map_or(0, |i| i + 1);
-            model.shown = tabs.get(at % tabs.len().max(1)).map(|t| (*t).clone());
+            let next = tabs.get(at % tabs.len().max(1)).map(|t| (*t).clone());
+            if next.as_ref() != Some(&tab) {
+                model.showing = None;
+            }
+            model.shown = next;
         }
         ('m', Some(_), _) => model.mode = Mode::Arrange,
         ('n', Some(tab), Some(focus)) => {
@@ -725,7 +745,14 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
                 model.focus.insert(tab, next.clone());
             }
         }
-        ('s', Some(tab), _) => model.mode = Mode::Line(Field::Process(tab), String::new()),
+        ('s', Some(tab), focus) => {
+            let seat = model.seat_of(&tab);
+            let workspace = match (seat, focus) {
+                (Some(seat), Some(focus)) if focus.is_at_or_below(&seat) => seat,
+                _ => tab,
+            };
+            model.mode = Mode::Line(Field::Process(workspace), String::new());
+        }
         ('r', _, Some(focus)) => {
             let stopped = model
                 .screens
@@ -817,13 +844,19 @@ fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) 
         }
         Field::SessionFolder(project, label) => {
             if let Some(folder) = folder_typed(model, text) {
+                // Laid out as the seat, by its label, as it will be once started.
+                let new = stand_in(model, &project);
+                let size = model
+                    .layout_seating(&new, label.as_str())
+                    .and_then(|l| area_of(&l, &new))
+                    .and_then(|a| size_of(&a));
                 fx.push(Effect::Call(Op::Start {
                     parent: project,
                     label,
                     command: session_command(),
                     kind: Kind::Session,
                     folder: Some(folder),
-                    size: size_of(&model.area()),
+                    size,
                 }));
             }
         }
@@ -937,6 +970,9 @@ fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
         Event::Changed(process) => {
             let label = process.label.as_str().to_string();
             model.labels.insert(process.path.clone(), label);
+            if process.kind == Kind::Session {
+                model.sessions_seen.insert(process.path.clone());
+            }
             if let Some(incoming) = &mut model.incoming {
                 incoming.processes.insert(process.path.clone(), process);
             } else {
@@ -989,6 +1025,10 @@ fn adopt(model: &mut Model, view: View) {
     if let Some(tab) = model.showing.take_if(|t| tabs.contains(&&*t)) {
         model.shown = Some(tab);
     }
+    model
+        .giving_way
+        .retain(|tab, failed| !*failed && tabs.contains(&tab));
+    model.root_asked = false;
     let kept = model.shown.as_ref().is_some_and(|s| tabs.contains(&s));
     if !kept {
         let at = model
@@ -1017,29 +1057,50 @@ fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
 }
 
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
+    // An open refused or failed shows nothing later.
+    if let Op::Open(tab) = &op
+        && !matches!(reply, Reply::Value(_))
+        && model.showing.as_ref() == Some(tab)
+    {
+        model.showing = None;
+    }
     if let Op::Arrange(tab, _) = &op {
         arrange_answered(model, tab, matches!(reply, Reply::Value(_)));
+    }
+    let gone = |name: &str| name == mux::Refused::NoTab.name();
+    if let (Op::Close(tab), Reply::Failed(_)) | (Op::Close(tab), Reply::Refused(_)) = (&op, &reply)
+        && !matches!(&reply, Reply::Refused(name) if gone(name))
+        && let Some(failed) = model.giving_way.get_mut(tab)
+    {
+        *failed = true;
     }
     match reply {
         Reply::Value(value) => {
             // What was made or started is pending at the path its answer
-            // gave until the tree shows it; a project's or session's tab
-            // opens once it is there.
+            // gave until the tree shows it; a project's tab opens once it is
+            // there, and a session is seated in its project's, which shows.
             // None: the call made nothing.
             let made = match &op {
                 Op::Start { kind, .. } => Some(
                     serde_json::from_value::<Process>(value.clone())
-                        .map(|p| (p.path, *kind == Kind::Session)),
+                        .map(|p| (p.path, (*kind == Kind::Session).then_some(Made::Session))),
                 ),
-                Op::Make { .. } => {
-                    Some(serde_json::from_value::<Project>(value.clone()).map(|p| (p.path, true)))
-                }
+                Op::Make { .. } => Some(
+                    serde_json::from_value::<Project>(value.clone())
+                        .map(|p| (p.path, Some(Made::Project))),
+                ),
                 _ => None,
             };
             match made {
-                Some(Ok((path, opens))) => {
-                    if opens {
-                        fx.push(Effect::Call(Op::Open(path.clone())));
+                Some(Ok((path, made))) => {
+                    match made {
+                        Some(Made::Project) => show(model, path.clone(), fx),
+                        Some(Made::Session) => {
+                            let tab = path.parent();
+                            model.seats.insert(tab.clone(), path.clone());
+                            show(model, tab, fx);
+                        }
+                        None => {}
                     }
                     model.pending = Some(path);
                     arrive(model);
@@ -1051,20 +1112,14 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
                 None => {}
             }
             // The view comes only from its watch, whose views are in order;
-            // an answer may be older than the one watched last.
-            if let Op::Open(tab) = op {
-                match serde_json::from_value::<View>(value) {
-                    Ok(_) if model.view.holds(&tab) => {
-                        model.showing = None;
-                        model.shown = Some(tab);
-                    }
-                    Ok(_) => model.showing = Some(tab),
-                    Err(why) => {
-                        let tab = model.label_of(&tab);
-                        model.error =
-                            Some(format!("open {tab} answered what is not a view: {why}"));
-                    }
-                }
+            // an answer may be older than the one watched last, so it moves
+            // no frontend: the tab `showing` waits for shows once a watched
+            // view holds it.
+            if let Op::Open(tab) = op
+                && let Err(why) = serde_json::from_value::<View>(value)
+            {
+                let tab = model.label_of(&tab);
+                model.error = Some(format!("open {tab} answered what is not a view: {why}"));
             }
         }
         Reply::Refused(name) => match (workspaces_refusal(&name), &op) {
@@ -1244,6 +1299,41 @@ fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
     }
 }
 
+/// Each tab the tree shows as a process gives way to its home tab: the home
+/// tab opens unless the view holds it, then the process's closes, once while
+/// the view holds it; the one shown shows its home tab, its session seated and
+/// the process in focus.
+fn give_way(model: &mut Model, fx: &mut Vec<Effect>) {
+    if model.incoming.is_some() {
+        return;
+    }
+    let tabs: Vec<Path> = model.view.paths().into_iter().cloned().collect();
+    let mut opened = BTreeSet::new();
+    for tab in tabs {
+        if !model.tree.processes.contains_key(&tab) || model.giving_way.contains_key(&tab) {
+            continue;
+        }
+        let home = model.home(&tab);
+        if model.shown.as_ref() == Some(&tab) {
+            if let Some(session) = model.session_holding(&home, &tab) {
+                model.seats.insert(home.clone(), session);
+            }
+            model.focus.insert(home.clone(), tab.clone());
+            if model.view.holds(&home) {
+                model.showing = None;
+                model.shown = Some(home.clone());
+            } else {
+                model.showing = Some(home.clone());
+            }
+        }
+        if !model.view.holds(&home) && opened.insert(home.clone()) {
+            fx.push(Effect::Call(Op::Open(home)));
+        }
+        model.giving_way.insert(tab.clone(), false);
+        fx.push(Effect::Call(Op::Close(tab)));
+    }
+}
+
 /// Moves off a tab that is hidden, opens `/` when no tab is left to show, and
 /// keeps the panel's selection on a row.
 fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
@@ -1258,7 +1348,8 @@ fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
         let next = view.iter().skip(at).copied().find(|t| tabs.contains(t));
         model.shown = next.or(tabs.first()).cloned();
     }
-    if tabs.is_empty() && !view.is_empty() && model.showing.is_none() {
+    if tabs.is_empty() && !view.is_empty() && model.showing.is_none() && !model.root_asked {
+        model.root_asked = true;
         model.showing = Some(Path::root());
         fx.push(Effect::Call(Op::Open(Path::root())));
     }
@@ -1272,9 +1363,14 @@ fn follow_tree(model: &mut Model, fx: &mut Vec<Effect>) {
 /// each running process drawn whose size differs from its area, unless that
 /// size is already asked.
 fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
+    give_way(model, fx);
     follow_tree(model, fx);
+    // A new seat already has the place of the session it took, unless hidden.
     if let (Some(new), Some(tab)) = (model.arrived.clone(), model.shown.clone())
         && model.draws(&tab).paths().contains(&new)
+        && !model
+            .seated(&tab)
+            .is_some_and(|a| a.holds(&new) && !a.hidden.contains(&new))
         && let Some(placed) = model.placed(&new)
     {
         arrange(model, &tab, Some(placed), fx);

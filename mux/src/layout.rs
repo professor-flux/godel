@@ -85,16 +85,35 @@ pub(crate) fn groups<'a>(members: &[&'a Path]) -> Vec<(&'a Path, Vec<&'a Path>)>
     .collect()
 }
 
+/// The groups the default rule lays out: with `lead` among the `processes` at
+/// or below `tab`, one group of the lead and the rest, those not below it
+/// first, then those below it, each in label order; else each top process with
+/// the processes below it.
+pub(crate) fn grouped<'a>(
+    tab: &Path,
+    lead: Option<&Path>,
+    processes: &'a Ordered,
+) -> Vec<(&'a Path, Vec<&'a Path>)> {
+    let members = members(tab, processes);
+    let Some(lead) = lead.and_then(|lead| members.iter().copied().find(|p| *p == lead)) else {
+        return groups(&members);
+    };
+    let others = members.iter().copied().filter(|p| !p.is_at_or_below(lead));
+    let below = members.iter().copied().filter(|p| p.is_below(lead));
+    vec![(lead, others.chain(below).collect())]
+}
+
 /// Lays out the `processes` at or below `tab` in `area`: by `arrangement`,
-/// settled first, or by the default rule if there is none.
+/// settled first, or by the default rule around `lead` if there is none.
 pub fn layout(
     tab: &Path,
+    lead: Option<&Path>,
     arrangement: Option<&Arrangement>,
     processes: &Ordered,
     area: Area,
 ) -> Layout {
     let Some(arrangement) = arrangement else {
-        return by_default(tab, processes, area);
+        return by_default(tab, lead, processes, area);
     };
     let settled = settle(arrangement, tab, processes);
     let mut laid = Layout {
@@ -215,10 +234,10 @@ fn shares(total: u16, children: &[(Weight, Split)], min: u16) -> Vec<(u16, u16)>
 }
 
 /// The default rule: the top processes side by side, each with those below it
-/// stacked at its right.
-fn by_default(tab: &Path, processes: &Ordered, area: Area) -> Layout {
-    let tab = members(tab, processes);
-    let groups = groups(&tab);
+/// stacked at its right, or the lead with the rest stacked at its right.
+fn by_default(tab: &Path, lead: Option<&Path>, processes: &Ordered, area: Area) -> Layout {
+    let groups = grouped(tab, lead, processes);
+    let members: usize = groups.iter().map(|(_, below)| below.len() + 1).sum();
 
     let mut drawn = Vec::new();
     let fit = (area.cols.get() / MIN_COLS).clamp(1, groups.len().max(1) as u16);
@@ -257,7 +276,7 @@ fn by_default(tab: &Path, processes: &Ordered, area: Area) -> Layout {
         }
     }
     Layout {
-        left: tab.len() - drawn.len(),
+        left: members - drawn.len(),
         drawn,
         floating: 0,
     }

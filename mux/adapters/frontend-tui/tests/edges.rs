@@ -588,10 +588,6 @@ async fn a_session_reaches_workspaces() {
     );
     assert_eq!(start["kind"], "Session");
     assert_eq!(start["folder"], "/repo", "the project's folder");
-    let mux = &stand.mux;
-    assert!(until(Duration::from_secs(5), || count(mux, "open") >= 1).await);
-    let open = first(mux, "open").await.expect("an open");
-    assert_eq!(open["tab"], "/g/d1", "the path the start drew");
 }
 
 /// A project made by its keys reaches workspaces' `make`, past its

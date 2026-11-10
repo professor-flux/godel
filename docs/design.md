@@ -288,23 +288,24 @@ through the frontend and through watches, while a raw hub path reads as ids.
 
 ```
 view (one per name)             workspaces tree
-├─ tab: /                       the plain processes directly under /
+├─ tab: /                       the plain processes directly under /, and
+│  │                            one session an older build kept there, seated
 │  └─ pane ·················▶  process
-├─ tab: a project               the plain processes directly in it
-│  └─ pane ·················▶  process
-└─ tab: a session               the session's own process and those below it
+└─ tab: a project               the plain processes directly in it, and one
+   │                            of its sessions, seated, with its processes
    ├─ pane ·················▶  process
    └─ hidden pane ··········▶  process
-
                                 a pane is tiled, hidden, or floating
 ```
 
-Only `/`, projects and sessions are tabs, as the frontend offers them. A
-process is a pane of one tab: its session's, its project's for a plain process
-directly in a project, or `/`'s for one directly under it; a session's own
-process is a pane of its session's tab. Tabs, panes and lists show labels.
+Only `/` and projects are tabs, as the frontend offers them. Each tab seats one
+session at a time ([mux](../mux/docs/design.md)). A process is a pane of its
+home tab: its project's, or `/`'s for one directly under `/` or kept there by
+an older build; a session and the processes below it are drawn while it is
+seated. Tabs, panes and lists show labels.
 Tabs stay in the order they were opened; panes in a tab the user has not
-arranged, and the frontend's lists, are in label order, so a rename can move a
+arranged, and the frontend's lists, are in label order, but a seated session's
+own follow the tab's ([mux](../mux/docs/design.md)), so a rename can move a
 pane in a tab laid out by the rule.
 A tab holds how the user arranged its panes, which the mux keeps in the view; a
 tab with none is laid out by a rule from the tree's shape. A hidden pane is not
@@ -360,7 +361,8 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
   tool it starts publishes as the tool (*Open assumptions*).
 - **Focus is the frontend's alone,** and only the user moves it, or a process, a
   tab or the layout leaving it. Agents may open, close and arrange a view's tabs
-  within their reach.
+  within their reach, which holds no tab the frontend draws, since those are
+  `/` and projects ([mux](../mux/docs/design.md)).
 
 ## Data flow
 

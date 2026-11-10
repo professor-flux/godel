@@ -116,7 +116,7 @@ fn the_example_tab() {
     let model = showing(
         42,
         120,
-        &["/godel/proj", "/"],
+        &["/godel", "/"],
         vec![
             project("/godel", "godel"),
             session("/godel/proj"),
@@ -428,7 +428,7 @@ fn the_foot_bar_is_always_drawn() {
 #[test]
 fn an_empty_tab_says_what_to_press() {
     // `/` asks for a project, and a project's tab for a session in it.
-    let model = showing(24, 100, &["/"], vec![session("/api")]);
+    let model = showing(24, 100, &["/"], vec![]);
     // At 60 columns the foot has no room for the word `project`.
     for cols in [60, 100] {
         let text = shown(&model, 24, cols);
@@ -792,7 +792,7 @@ fn an_all_hidden_tab_says_how_to_bring_one_back() {
 fn a_hidden_row_is_quiet() {
     let hiding = Arrangement {
         hidden: vec![p("/board")],
-        ..adopt(&Path::root(), &named(&[p("/a")]))
+        ..adopt(&Path::root(), None, &named(&[p("/a")]))
     };
     let procs = vec![
         changed("/a", &["sh"], RUNNING),
@@ -1071,4 +1071,31 @@ fn tabs_are_drawn_in_the_order_opened() {
         at(" zeta ") < at(" / ") && at(" / ") < at(" alpha "),
         "{tab_line}"
     );
+}
+
+/// The tab row draws `/` and projects only: a session's tab in the view is
+/// not drawn, by its label or any other name.
+#[test]
+fn the_tab_row_draws_only_projects() {
+    let model = showing(
+        24,
+        100,
+        &["/", "/p", "/p/s", "/o"],
+        vec![
+            project("/p", "proj"),
+            session("/p/s"),
+            changed("/p/s/x", &["sh"], RUNNING),
+            session("/o"),
+        ],
+    );
+    let tab_line = row(&buffer(&model, 24, 100), 0);
+    assert!(
+        tab_line.contains(" / ") && tab_line.contains(" proj "),
+        "{tab_line}"
+    );
+    assert!(
+        !tab_line.contains(" s ") && !tab_line.contains(" o "),
+        "{tab_line}"
+    );
+    assert_eq!(model.tabs(), vec![&Path::root(), &p("/p")]);
 }

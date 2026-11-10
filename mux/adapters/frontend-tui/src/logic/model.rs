@@ -375,7 +375,17 @@ pub struct Model {
     pub(crate) shown: Option<Path>,
     /// A tab this frontend opened, to show once a watched view holds it.
     pub(crate) showing: Option<Path>,
+    /// Whether `/` was opened, for want of a tab to show, since the last view.
+    pub(crate) root_asked: bool,
     pub(crate) focus: BTreeMap<Path, Path>,
+    /// The session last chosen in each tab, to seat while it is there.
+    pub(crate) seats: BTreeMap<Path, Path>,
+    /// Every path the tree watch has sent as a session, kept after it goes,
+    /// so an ended session's place can be told from an ended plain's.
+    pub(crate) sessions_seen: BTreeSet<Path>,
+    /// The tabs of processes this frontend has asked to close, each with
+    /// whether that close failed, until a view comes.
+    pub(crate) giving_way: BTreeMap<Path, bool>,
     /// What the user made or started, by the path its answer gave, until the
     /// tree shows it.
     pub(crate) pending: Option<Path>,
@@ -417,7 +427,11 @@ impl Model {
             incoming: Some(Tree::default()),
             shown: None,
             showing: None,
+            root_asked: false,
             focus: BTreeMap::new(),
+            seats: BTreeMap::new(),
+            sessions_seen: BTreeSet::new(),
+            giving_way: BTreeMap::new(),
             pending: None,
             arrived: None,
             screens: BTreeMap::new(),
@@ -480,9 +494,72 @@ impl Model {
         self.is_project(&project).then_some(project)
     }
 
-    /// The tabs to show: the view's, less those of paths the tree does not
-    /// hold. Until the tree is live every tab shows, and what the user made
-    /// or started keeps its tab until the tree shows it.
+    /// The home tab of `path`, the tab it is drawn in when drawn: its
+    /// project's, or else `/`'s.
+    pub fn home(&self, path: &Path) -> Path {
+        self.project_of(path).unwrap_or_else(Path::root)
+    }
+
+    /// The sessions directly under `tab`, in label order.
+    fn sessions_in(&self, tab: &Path) -> Ordered {
+        self.ordered(
+            self.tree
+                .processes
+                .iter()
+                .filter(|(path, process)| process.kind == Kind::Session && path.parent() == *tab)
+                .map(|(path, _)| path.clone()),
+        )
+    }
+
+    /// The session directly under `tab` that `path` is or is in, if any.
+    pub(crate) fn session_holding(&self, tab: &Path, path: &Path) -> Option<Path> {
+        self.sessions_in(tab)
+            .paths()
+            .iter()
+            .find(|session| path.is_at_or_below(session))
+            .cloned()
+    }
+
+    /// The session `tab` draws: the one last chosen in it while it is there
+    /// or pending, else its first by label, else none.
+    pub fn seat_of(&self, tab: &Path) -> Option<Path> {
+        let sessions = self.sessions_in(tab);
+        let chosen = self.seats.get(tab).filter(|chosen| {
+            sessions.paths().contains(chosen) || self.pending.as_ref() == Some(*chosen)
+        });
+        chosen.or(sessions.paths().first()).cloned()
+    }
+
+    /// How `tab` is arranged as this frontend draws it: its arrangement with
+    /// the seat in the place of a session it holds unhidden, live or ended,
+    /// the first by label; with none, the seat is tiled at the end.
+    pub(crate) fn seated(&self, tab: &Path) -> Option<Arrangement> {
+        self.seated_as(tab, self.seat_of(tab).as_ref())
+    }
+
+    /// How `tab` is arranged with `seat` seated in it, by `seated`'s rule.
+    fn seated_as(&self, tab: &Path, seat: Option<&Path>) -> Option<Arrangement> {
+        let arrangement = self.arrangement(tab)?;
+        let Some(seat) = seat else {
+            return Some(arrangement.clone());
+        };
+        let held = self.ordered(
+            self.sessions_seen
+                .iter()
+                .filter(|p| p.parent() == *tab && *p != seat)
+                .filter(|p| arrangement.holds(p) && !arrangement.hidden.contains(p))
+                .cloned(),
+        );
+        let old = held.paths().first();
+        Some(match old {
+            Some(old) => mux::seat(arrangement, old, seat),
+            None => arrangement.clone(),
+        })
+    }
+
+    /// The tabs to show: `/` and the projects of the view's. Until the tree
+    /// is live every tab shows, and a project the user made keeps its tab
+    /// until the tree shows it.
     pub fn tabs(&self) -> Vec<&Path> {
         self.view
             .paths()
@@ -490,7 +567,7 @@ impl Model {
             .filter(|tab| {
                 tab.is_root()
                     || self.incoming.is_some()
-                    || self.tree.holds(tab)
+                    || self.is_project(tab)
                     || self.pending.as_ref() == Some(*tab)
             })
             .collect()
@@ -651,11 +728,12 @@ impl Model {
         }))
     }
 
-    /// The processes the tab `tab` draws, in label order: a session and its
-    /// processes, or for `/` or a project the plain processes directly under
-    /// it.
+    /// The processes the tab `tab` draws, in label order: for `/` or a
+    /// project, the plain processes directly under it and its seat with every
+    /// process below the seat; for any other, everything at or below it.
     pub(crate) fn draws(&self, tab: &Path) -> Ordered {
         let plain_only = tab.is_root() || self.is_project(tab);
+        let seat = self.seat_of(tab);
         self.ordered(
             self.tree
                 .processes
@@ -663,6 +741,7 @@ impl Model {
                 .filter(|(path, process)| {
                     if plain_only {
                         process.kind == Kind::Plain && path.parent() == *tab
+                            || seat.as_ref().is_some_and(|seat| path.is_at_or_below(seat))
                     } else {
                         path.is_at_or_below(tab)
                     }
@@ -677,14 +756,14 @@ impl Model {
             return Vec::new();
         };
         let live = self.draws(tab);
-        self.arrangement(tab)
-            .map(|a| {
-                a.hidden
-                    .iter()
-                    .filter(|p| live.paths().contains(p))
-                    .collect()
-            })
-            .unwrap_or_default()
+        let Some(seated) = self.seated(tab) else {
+            return Vec::new();
+        };
+        self.tree
+            .processes
+            .keys()
+            .filter(|p| live.paths().contains(p) && seated.hidden.contains(p))
+            .collect()
     }
 
     /// Whether any tab hides the process at `path`.
@@ -692,7 +771,7 @@ impl Model {
         self.view
             .paths()
             .into_iter()
-            .filter_map(|tab| self.arrangement(tab))
+            .filter_map(|tab| self.seated(tab))
             .any(|a| a.hidden.contains(path))
     }
 
@@ -700,7 +779,7 @@ impl Model {
     /// a default tab, which stores nothing.
     pub(crate) fn placed(&self, new: &Path) -> Option<Arrangement> {
         let tab = self.shown.as_ref()?;
-        let settled = settle(self.arrangement(tab)?, tab, &self.draws(tab));
+        let settled = settle(&self.seated(tab)?, tab, &self.draws(tab));
         Some(beside(&settled, self.focus(), new))
     }
 
@@ -714,9 +793,38 @@ impl Model {
         let extra_labelled = extra.map(|(p, label)| (p.clone(), label));
         let procs = Ordered::by_label(labelled.chain(extra_labelled));
         let placed = extra.and_then(|(new, _)| self.placed(new));
-        let arrangement = placed.as_ref().or(self.arrangement(tab));
+        let arrangement = placed.or_else(|| self.seated(tab));
+        let lead = self.seat_of(tab);
         let area = self.area();
-        Some(gutters(mux::layout(tab, arrangement, &procs, area), area))
+        let laid = mux::layout(tab, lead.as_ref(), arrangement.as_ref(), &procs, area);
+        Some(gutters(laid, area))
+    }
+
+    /// The layout of the tab shown with `new`, labelled `label`, seated in
+    /// it in place of its seat.
+    pub(crate) fn layout_seating(&self, new: &Path, label: &str) -> Option<Layout> {
+        let tab = self.shown.as_ref()?;
+        let old = self.seat_of(tab);
+        let drawn = self.draws(tab);
+        let kept = drawn
+            .paths()
+            .iter()
+            .filter(|p| !old.as_ref().is_some_and(|old| p.is_at_or_below(old)));
+        let labelled = kept.map(|p| (p.clone(), self.label_of(p).to_string()));
+        let procs = Ordered::by_label(labelled.chain([(new.clone(), label.to_string())]));
+        // Seated as it will be once it arrives, while the focus and the tab
+        // stay as they are: in a session's place, or, with none to take,
+        // beside the focus.
+        let arrangement = self.seated_as(tab, Some(new)).map(|a| {
+            if a.holds(new) {
+                a
+            } else {
+                beside(&settle(&a, tab, &procs), self.focus(), new)
+            }
+        });
+        let area = self.area();
+        let laid = mux::layout(tab, Some(new), arrangement.as_ref(), &procs, area);
+        Some(gutters(laid, area))
     }
 
     /// The layout of the tab shown.

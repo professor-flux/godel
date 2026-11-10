@@ -4,7 +4,7 @@ use std::num::NonZeroU16;
 
 use mux::{
     Area, Arrangement, Change, Direction, Float, Refused, Split, View, Weight, apply, beside,
-    check, hide, move_pane, nudge, tile,
+    check, hide, move_pane, nudge, seat, tile,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -779,7 +779,55 @@ fn all_sorted(arrangement: &Arrangement) -> Vec<Path> {
     paths
 }
 
+/// `split` with every pane of `old` renamed `new`.
+fn renamed(split: &Split, old: &Path, new: &Path) -> Split {
+    match split {
+        Split::Pane(path) if path == old => Split::Pane(new.clone()),
+        Split::Pane(path) => Split::Pane(path.clone()),
+        Split::Across(children) => Split::Across(
+            children
+                .iter()
+                .map(|(w, c)| (*w, renamed(c, old, new)))
+                .collect(),
+        ),
+        Split::Down(children) => Split::Down(
+            children
+                .iter()
+                .map(|(w, c)| (*w, renamed(c, old, new)))
+                .collect(),
+        ),
+    }
+}
+
 proptest! {
+    #[test]
+    fn seat_takes_the_place_it_is_given(
+        (arrangement, old) in arranged(),
+        new in prop::sample::select(vec![p("/s/new"), p("/s/f0"), p("/s/h0"), p("/s/absent")]),
+    ) {
+        let seated = seat(&arrangement, &old, &new);
+        let holds = |path: &Path| all_sorted(&arrangement).contains(path);
+        if holds(&old) && !holds(&new) {
+            let want = Arrangement {
+                tiled: arrangement.tiled.as_ref().map(|t| renamed(t, &old, &new)),
+                floating: arrangement
+                    .floating
+                    .iter()
+                    .map(|f| if f.path == old { Float { path: new.clone(), ..f.clone() } } else { f.clone() })
+                    .collect(),
+                hidden: arrangement
+                    .hidden
+                    .iter()
+                    .map(|h| if *h == old { new.clone() } else { h.clone() })
+                    .collect(),
+            };
+            prop_assert_eq!(&seated, &want);
+        } else {
+            prop_assert_eq!(&seated, &arrangement);
+        }
+        prop_assert_eq!(check(&p("/s"), &seated), Ok(()));
+    }
+
     #[test]
     fn move_keeps_every_pane_once(
         (arrangement, pane) in arranged(),

@@ -2,7 +2,7 @@
 source: mux/adapters/frontend-tui/tests/draw.rs
 expression: "shown(&model, 42, 120)"
 ---
-" main   proj   /                                                                                                        "
+" main   godel   /                                                                                                       "
 "▾ /                    │agent: reading the design                                      │# Design                        "
 "    board              │> _                                                            │                                "
 "▾ godel                │                                                               │One part at a time.             "
