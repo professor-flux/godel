@@ -201,47 +201,14 @@ async fn attach_has_no_gap() {
 async fn slow_viewer_never_stalls_a_process() {
     let fx = Fixture::new();
     let ws = fx.open().await;
-    // 30 MB of text, which keeps the holder drawing for seconds, its
-    // output always ready; after each megabyte the process notes how many
-    // it has written.
-    let script = "printf start.; i=0; while [ $i -lt 30 ]; do \
-                  head -c 1000000 /dev/zero | tr '\\0' x; i=$((i+1)); echo $i > flood.mb; \
-                  done; echo; echo DONE.; exec sleep 1000";
     let path = ws
-        .start(&user(), &user(), "flood", sh(script), None)
+        .start(&user(), &user(), "flood", sh(FLOOD), None)
         .await
         .unwrap()
         .path;
     let mut slow = ws.attach(&user(), &path).await.unwrap();
 
-    // A late attach at a time, so no reader has to keep up with the flood;
-    // each is a call the holder answers mid-flood. Each megabyte has half
-    // the wait, some sixty times what an idle machine takes to draw one,
-    // and the whole flood three waits: load only slows the drawing, while a
-    // viewer that holds the process back past either fails the test.
-    let written = || std::fs::read_to_string(fx.config.root.as_path().join("flood.mb"));
-    let began = tokio::time::Instant::now();
-    let mut mb = "0".to_owned();
-    let mut deadline = began + WAIT / 2;
-    while !View::attach(&ws, &user(), &path)
-        .await
-        .contents()
-        .contains("DONE.")
-    {
-        let now = tokio::time::Instant::now();
-        if let Ok(written) = written()
-            && !written.trim().is_empty()
-            && written.trim() != mb
-        {
-            mb = written.trim().to_owned();
-            deadline = now + WAIT / 2;
-        }
-        assert!(
-            now < deadline && now < began + 3 * WAIT,
-            "the process stalled after {mb} MB"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    fx.flooded(&ws, &path).await;
 
     let mut received = 0;
     let mut failed = None;

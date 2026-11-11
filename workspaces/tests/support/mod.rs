@@ -42,6 +42,15 @@ pub use tree::*;
 
 pub const WAIT: Duration = Duration::from_secs(20);
 
+/// 30 MB of text, more than every queue between a holder and a viewer
+/// holds, which keeps the holder drawing for seconds, its output always
+/// ready; after each megabyte the process writes how many it has written to
+/// `flood.mb` in its folder, which [`Fixture::flooded`] reads in the root
+/// folder. Its text ends with `DONE.`, and the process then sleeps.
+pub const FLOOD: &str = "printf start.; i=0; while [ $i -lt 30 ]; do \
+                         head -c 1000000 /dev/zero | tr '\\0' x; i=$((i+1)); echo $i > flood.mb; \
+                         done; echo; echo DONE.; exec sleep 1000";
+
 /// The build a test daemon serves its calls as.
 pub const BUILD: &str = "workspaces-test";
 
@@ -620,6 +629,38 @@ impl Fixture {
     /// How many of this fixture's holder scopes run.
     pub fn scopes(&self) -> usize {
         scope::count(&self.config.runtime_dir, &self.slice)
+    }
+
+    /// Waits until the [`FLOOD`] at `path`, started in the root folder,
+    /// shows `DONE.`, with a late attach at a time, so no reader has to keep
+    /// up with it; each is a call the holder answers mid-flood. Each
+    /// megabyte has half the wait, some sixty times what an idle machine
+    /// takes to draw one, and the whole flood three waits: load only slows
+    /// the drawing, while a process held back past either fails the test.
+    pub async fn flooded<T: Tree>(&self, ws: &Ws<T>, path: &Path) {
+        let written = || std::fs::read_to_string(self.config.root.as_path().join("flood.mb"));
+        let began = tokio::time::Instant::now();
+        let mut mb = "0".to_owned();
+        let mut deadline = began + WAIT / 2;
+        while !View::attach(ws, &user(), path)
+            .await
+            .contents()
+            .contains("DONE.")
+        {
+            let now = tokio::time::Instant::now();
+            if let Ok(written) = written()
+                && !written.trim().is_empty()
+                && written.trim() != mb
+            {
+                mb = written.trim().to_owned();
+                deadline = now + WAIT / 2;
+            }
+            assert!(
+                now < deadline && now < began + 3 * WAIT,
+                "the process stalled after {mb} MB"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// A file in the root folder, once it holds `marker`.

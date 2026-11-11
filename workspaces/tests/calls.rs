@@ -7,10 +7,8 @@
 
 mod support;
 
-use std::time::Duration;
-
 use serde_json::{Map, Value, json};
-use support::{Fixture, View, WAIT, label, p, sh, user};
+use support::{FLOOD, Fixture, View, WAIT, label, p, sh, user};
 use wire::{Bytes, Fault, Kind};
 use wire_rpc_socket::{Error, Stream};
 use workspaces::calls::{describe, fault};
@@ -390,20 +388,10 @@ async fn every_call_is_served_as_described() {
     );
 
     // A viewer that falls behind sees its stream end with `Failed`.
-    let script =
-        "printf start.; head -c 30000000 /dev/zero | tr '\\0' x; echo; echo DONE.; exec sleep 1000";
-    let flood = ws.start(&user(), &user(), "flood", sh(script), None).await;
+    let flood = ws.start(&user(), &user(), "flood", sh(FLOOD), None).await;
     let flood = flood.unwrap().path;
     let mut slow = ws.stream(&user(), "attach", &flood).await.unwrap();
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while !View::attach(&ws, &user(), &flood)
-        .await
-        .contents()
-        .contains("DONE.")
-    {
-        assert!(tokio::time::Instant::now() < deadline, "the flood stalled");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    fx.flooded(&ws, &flood).await;
     let (_, failed) = drain(&mut slow).await;
     assert!(
         matches!(failed, Some(Error::Fault(Fault::Failed(_)))),
