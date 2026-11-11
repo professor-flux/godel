@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 const WAIT: Duration = Duration::from_secs(20);
 /// The exit code of a call that found no daemon to reach.
 const NO_DAEMON: i32 = 3;
+/// More than a pipe holds at its default size, as `Command` makes them, so
+/// a write of it ends only once it is read.
+const PIPE_FILL: usize = 1 << 20;
 const SESSION: &str = "/notes";
 const C1: &str = "0c72da8c-b336-4d38-9d45-ecde1d4decd9";
 const C2: &str = "327b94c6-121f-4f79-bf09-7122a237c2e2";
@@ -127,10 +130,37 @@ impl Home {
     }
 
     fn moment(&self, event: &str) -> Output {
-        let input = json!({"hook_event_name": event, "source": "startup", "tool_name": "Bash"});
-        let output = self.verb(Some(SESSION), "hook", &input);
+        let output = self.verb(Some(SESSION), "hook", &moment_of(event));
         assert!(output.status.success(), "{output:?}");
         output
+    }
+
+    /// Runs the moment `event` as the session, and how long the hook took
+    /// once it was reading its input. The input leads with more blank space
+    /// than a pipe holds, so writing it ends only once the hook reads it: the
+    /// hook's launch, which a loaded machine stretches, is over before the
+    /// time starts.
+    fn timed_moment(&self, event: &str) -> (Output, Duration) {
+        let mut child = self
+            .command()
+            .args(["bridge", "hook"])
+            .env("GODEL_PATH", SESSION)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&[b' '; PIPE_FILL]).unwrap();
+        stdin
+            .write_all(moment_of(event).to_string().as_bytes())
+            .unwrap();
+        drop(stdin);
+        let began = Instant::now();
+        let output = child.wait_with_output().unwrap();
+        let took = began.elapsed();
+        assert!(output.status.success(), "{output:?}");
+        (output, took)
     }
 
     /// Sends `event` as the session, in the conversation `id` kept in
@@ -206,6 +236,25 @@ impl Home {
         );
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // On macOS a new file's first run waits for the system to scan it,
+        // behind every other new file on a loaded machine. Run once here, so
+        // a test that times a start never times the scan. On Linux a child
+        // another test forks while the script is open for writing holds it
+        // open until that child execs, and a run before then finds it busy.
+        let deadline = Instant::now() + WAIT;
+        let ran = loop {
+            match Command::new(&script).stdin(Stdio::null()).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(Instant::now() < deadline, "the stand-in stayed busy");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                ran => break ran.unwrap(),
+            }
+        };
+        assert!(ran.success());
+        for name in ["args", "memory"] {
+            std::fs::remove_file(self.dir.path().join(name)).unwrap();
+        }
         bin
     }
 
@@ -309,6 +358,11 @@ impl Drop for Home {
             let _ = daemon.wait();
         }
     }
+}
+
+/// What the harness gives the hook at the moment `event`.
+fn moment_of(event: &str) -> Value {
+    json!({"hook_event_name": event, "source": "startup", "tool_name": "Bash"})
 }
 
 fn text(output: &Output) -> String {
@@ -571,14 +625,17 @@ fn a_backgrounded_session_is_still_named() {
 #[test]
 fn a_failed_call_still_exits_zero() {
     let home = Home::new();
-    let began = Instant::now();
-    let told = home.moment("SessionStart");
+    let (told, started) = home.timed_moment("SessionStart");
     assert!(
         text(&told).contains("You run in godel as /notes."),
         "{told:?}"
     );
-    home.moment("Stop");
-    assert!(began.elapsed() < Duration::from_secs(5));
+    let (_, stopped) = home.timed_moment("Stop");
+    // With no daemon each call fails at once: neither waits out a deadline.
+    let deadline = bridge_topics_hub::DEADLINE.min(bridge_names_workspaces::DEADLINE);
+    for took in [started, stopped] {
+        assert!(took < deadline, "{took:?}");
+    }
     let line = home.verb(Some(SESSION), "line", &json!({}));
     assert!(line.status.success());
 }
