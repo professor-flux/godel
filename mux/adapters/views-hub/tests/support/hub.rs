@@ -1,4 +1,4 @@
-//! A stand-in hub: the declare, latest and publish calls, in memory.
+//! A stand-in hub: the declare, latest, schema and publish calls, in memory.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,6 +18,8 @@ pub const BUILD: &str = "test-1";
 #[derive(Default)]
 struct Memory {
     shapes: HashMap<String, Vec<Value>>,
+    declares: usize,
+    writes: usize,
     entries: HashMap<String, Value>,
     seq: u64,
 }
@@ -48,6 +50,7 @@ struct Calls {
     describe: Describe,
     memory: Arc<Mutex<Memory>>,
     silent: Arc<AtomicBool>,
+    refusals: Arc<Mutex<HashMap<String, String>>>,
 }
 
 impl Handler for Calls {
@@ -61,10 +64,35 @@ impl Handler for Calls {
         _caller: Path,
         params: Map<String, Value>,
     ) -> Result<Answer, Fault> {
+        // Every call but the two reads may write: `declare`, `publish`,
+        // `remove`, or any other.
+        if !matches!(method, "latest" | "schema") {
+            let mut memory = self
+                .memory
+                .lock()
+                .map_err(|_| Fault::Failed("poisoned".into()))?;
+            memory.writes += 1;
+            if method == "declare" {
+                memory.declares += 1;
+            }
+        }
         if self.silent.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
-        let topic = params["topic"].as_str().unwrap_or_default().to_owned();
+        let refusal = self
+            .refusals
+            .lock()
+            .map_err(|_| Fault::Failed("poisoned".into()))?
+            .get(method)
+            .cloned();
+        if let Some(name) = refusal {
+            return Err(Fault::refused(name, "refused on cue"));
+        }
+        let topic = params
+            .get("topic")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         let mut memory = self
             .memory
             .lock()
@@ -77,7 +105,21 @@ impl Handler for Calls {
                 }
                 memory.entries.get(&topic).cloned().unwrap_or(Value::Null)
             }
-            _ => memory.publish(&topic, params["value"].clone())?,
+            "schema" => {
+                let version = params["version"].as_u64().unwrap_or_default();
+                let shapes = memory.shapes.get(&topic);
+                let shape = version
+                    .checked_sub(1)
+                    .and_then(|i| shapes?.get(usize::try_from(i).ok()?));
+                match shape {
+                    Some(shape) => shape.clone(),
+                    None => {
+                        return Err(Fault::refused("Undeclared", "no such version"));
+                    }
+                }
+            }
+            "publish" => memory.publish(&topic, params["value"].clone())?,
+            other => return Err(Fault::Failed(format!("the stand-in has no {other}"))),
         };
         Ok(Answer::Value(value))
     }
@@ -89,6 +131,7 @@ pub struct Hub {
     pub socket: PathBuf,
     memory: Arc<Mutex<Memory>>,
     silent: Arc<AtomicBool>,
+    refusals: Arc<Mutex<HashMap<String, String>>>,
     running: Option<Runtime>,
     _dir: tempfile::TempDir,
 }
@@ -100,6 +143,7 @@ impl Hub {
             socket: dir.path().join("hub.sock"),
             memory: Arc::default(),
             silent: Arc::default(),
+            refusals: Arc::default(),
             running: None,
             _dir: dir,
         };
@@ -124,6 +168,7 @@ impl Hub {
             describe,
             memory: Arc::clone(&self.memory),
             silent: Arc::clone(&self.silent),
+            refusals: Arc::clone(&self.refusals),
         });
         let listener = {
             let _guard = runtime.enter();
@@ -145,12 +190,42 @@ impl Hub {
         self.silent.store(silent, Ordering::SeqCst);
     }
 
+    /// From now on, refuses every `method` call by the refusal `name`.
+    pub fn refuse(&self, method: &str, name: &str) {
+        self.refusals
+            .lock()
+            .expect("refusals")
+            .insert(method.into(), name.into());
+    }
+
     /// Records a second version of the topic, of another shape.
     pub fn declare_newer(&self, topic: &str) {
         self.memory
             .lock()
             .expect("memory")
             .declare(topic, json!({"kind": "State", "shape": {"type": "string"}}));
+    }
+
+    /// How many `declare` calls have reached the hub over its socket, of any
+    /// topic, refused or unanswered ones included; the stand-in's own are not.
+    pub fn declares(&self) -> usize {
+        self.memory.lock().expect("memory").declares
+    }
+
+    /// How many calls that may write, all but `latest` and `schema`, have
+    /// reached the hub over its socket, as `declares` counts them.
+    pub fn writes(&self) -> usize {
+        self.memory.lock().expect("memory").writes
+    }
+
+    /// How many versions the topic has had declared; none if never declared.
+    pub fn versions(&self, topic: &str) -> usize {
+        self.memory
+            .lock()
+            .expect("memory")
+            .shapes
+            .get(topic)
+            .map_or(0, Vec::len)
     }
 
     /// Publishes under the topic's current version, as any caller could.

@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hub::{Entry, Kind, Schema, Version};
+use hub::{Entry, Kind, Refused, Schema, Version};
 use mux::{Failed, Kept, Name, View, Views, topic};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
-use wire::{Build, Path, schema_of};
+use wire::{Build, Fault, Path, schema_of};
 use wire_rpc_socket::{Client, Error};
 
 /// How long a call to the hub, its wait for the connection and connecting
@@ -37,6 +37,17 @@ impl HubViews {
     /// its answer as `T`; a lost connection, or one that gives no answer in
     /// time, is dropped, so the next call connects again.
     async fn call<T: DeserializeOwned>(&self, method: &str, params: Value) -> Result<T, Failed> {
+        self.read(method, params)
+            .await?
+            .ok_or_else(|| Failed(format!("{method}: the topic is not declared")))
+    }
+
+    /// As `call`, but a topic never declared, or removed, is none.
+    async fn read<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<Option<T>, Failed> {
         let Value::Object(params) = params else {
             return Err(Failed("a call's params are an object".into()));
         };
@@ -54,13 +65,17 @@ impl HubViews {
         };
         let answer = tokio::time::timeout_at(due, self.ask(&mut held, method, params)).await;
         let answer = match answer {
-            Ok(answer) => answer?,
+            Ok(Err(Error::Fault(Fault::Refused { name, .. }))) if undeclared(&name) => {
+                return Ok(None);
+            }
+            Ok(answer) => answer.map_err(failed)?,
             Err(_) => {
                 *held = None;
                 return Err(silent());
             }
         };
         serde_json::from_value(answer.clone())
+            .map(Some)
             .map_err(|e| Failed(format!("{method} answered {answer}: {e}")))
     }
 
@@ -69,32 +84,41 @@ impl HubViews {
         held: &mut Option<Client>,
         method: &str,
         params: Map<String, Value>,
-    ) -> Result<Value, Failed> {
+    ) -> Result<Value, Error> {
         if held.is_none() {
-            let client = Client::connect(&self.socket, &self.build, Path::root())
-                .await
-                .map_err(failed)?;
+            let client = Client::connect(&self.socket, &self.build, Path::root()).await?;
             *held = Some(client);
         }
         let Some(client) = held.as_mut() else {
-            return Err(Failed("no connection".into()));
+            return Err(Error::Lost("no connection".into()));
         };
         let answer = client.call(method, params).await;
         if matches!(answer, Err(Error::NoDaemon(_) | Error::Lost(_))) {
             *held = None;
         }
-        answer.map_err(failed)
+        answer
     }
 
     /// Declares the view's topic; the version the hub names for its shape.
     async fn declare(&self, topic: &Path) -> Result<Version, Failed> {
-        let schema = Schema {
-            kind: Kind::State,
-            shape: schema_of::<View>(),
-        };
-        self.call("declare", json!({"topic": topic, "schema": schema}))
+        self.call("declare", json!({"topic": topic, "schema": shape()}))
             .await
     }
+}
+
+/// The shape a view's topic is declared with.
+fn shape() -> Schema {
+    Schema {
+        kind: Kind::State,
+        shape: schema_of::<View>(),
+    }
+}
+
+/// Whether `name` is the hub's refusal of a topic never declared, or removed,
+/// as the hub's own mapping names it.
+fn undeclared(name: &str) -> bool {
+    let undeclared = Fault::from(hub::Error::from(Refused::Undeclared));
+    matches!(undeclared, Fault::Refused { name: theirs, .. } if theirs == name)
 }
 
 fn failed(error: Error) -> Failed {
@@ -102,12 +126,20 @@ fn failed(error: Error) -> Failed {
 }
 
 impl Views for HubViews {
+    /// Reads only, so a view asked for by a name never saved leaves the hub
+    /// as it was: an entry is ours when the version it was written under has
+    /// this build's shape.
     async fn load(&self, name: &Name) -> Result<Kept, Failed> {
         let topic = topic(name);
-        let declared = self.declare(&topic).await?;
-        let latest: Option<Entry> = self.call("latest", json!({"topic": topic})).await?;
-        Ok(latest
-            .filter(|entry| entry.version == declared)
+        let latest: Option<Option<Entry>> = self.read("latest", json!({"topic": topic})).await?;
+        let Some(entry) = latest.flatten() else {
+            return Ok(Kept::Empty);
+        };
+        let written: Option<Schema> = self
+            .read("schema", json!({"topic": topic, "version": entry.version}))
+            .await?;
+        Ok(Some(entry)
+            .filter(|_| written == Some(shape()))
             .and_then(|entry| serde_json::from_value::<View>(entry.value).ok())
             .map_or(Kept::Empty, Kept::Found))
     }

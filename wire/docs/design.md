@@ -76,7 +76,7 @@ says so.
 | **No call before the build matches** | A daemon refuses every call on a connection until `build` matched, and a client refuses to go on after a `Mismatch`, or once lost. | `wire-rpc-socket`: `builds_must_match`, `a_lost_client_stays_lost` |
 | **A line has a limit** | A line past the limit is refused as `Malformed(Invalid)` and closes the connection; nothing past it is read. | `wire-rpc-socket`: `overlong_line_is_refused` |
 | **No line sent passes the limit** | A client refuses an overlong request unsent; an overlong value or item is sent as `Failed`; an overlong fault's text is cut. | `wire-rpc-socket`: `no_line_sent_passes_the_limit`, `a_client_sends_no_line_past_the_limit` |
-| **The description is the contract** | A daemon serves a request only as its call's `Describe` says, each param valid by its schema; a command line and the agent tools built from a `Describe` accept exactly the calls and fields it describes, never take `caller` as an argument, and build the request a direct call would. | `a_request_is_served_only_as_described`, `a_description_never_takes_caller`, `command_line_matches_describe`, `help_needs_no_daemon_at_every_level`, `tools_match_describe` |
+| **The description is the contract** | A daemon serves a request only as its call's `Describe` says, each param valid by its schema; a command line and the agent tools built from a `Describe` accept exactly the calls and fields it describes, never take `caller` as an argument, and build the request a direct call would; their help shows a call's params as words, never as one object. | `a_request_is_served_only_as_described`, `a_description_never_takes_caller`, `command_line_matches_describe`, `help_needs_no_daemon_at_every_level`, `help_says_a_call_takes_words`, `tools_match_describe` |
 | **Types only** | wire's crate and everything it pulls in names no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread, process or environment module. | `wire_core_is_pure` |
 
 ## 3. Behaviour
@@ -148,7 +148,7 @@ reply to a request whose id cannot be read carries `null`
 | flags | `--help` and `--json` are the command line's own, so no param takes those names |
 | output | readable text; `--json` prints the result, or one JSON line per stream item |
 | exit code | `0` done · `1` refused, its text on stderr · `2` failed · `3` no daemon of this build to reach · `64` usage, including a caller path that is not one |
-| help | `--help` at every level, from the `Describe`, with no daemon needed |
+| help | `--help` at every level, from the `Describe`, with no daemon needed; the top and part levels show a call's params as words, a value each, never as one object of params |
 | caller | as the [system design](../../docs/design.md#reach) says |
 
 **Agent tools built from a `Describe`.** Two tools: `godel`, taking the same words

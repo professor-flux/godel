@@ -222,7 +222,8 @@ one.
 |---|---|---|
 | **Tabs keep the order opened** | `open` adds a tab at the end and no call moves one, so a view's tabs are in the order opened, whatever their paths; the frontend draws them in that order, never by label. | `tabs_stay_in_the_order_opened`, `tabs_are_drawn_in_the_order_opened` |
 | **One tab per path** | No view holds a path twice: `apply` never makes one, and a saved view that does is read as none. | `a_saved_view_with_a_repeated_tab_is_empty`; `apply` by construction |
-| **Views come back** | A daemon started again serves each view as it last saved it, arrangements included. A view saved in a shape this build does not know, one with an arrangement that is not well formed, and one never saved, has no tabs. | `views_survive_a_restart`, `an_arranged_view_survives_a_save`, godel test `a_process_and_its_view_outlive_the_daemon`, `an_unknown_shape_is_empty`, `an_old_view_shape_is_empty`, `a_view_under_an_old_version_is_empty`, `a_saved_view_with_a_bad_arrangement_does_not_decode` |
+| **A read writes nothing** | A load makes no hub call but `latest` and `schema`, so it declares, publishes and removes nothing, and asking for a view, as `view` or `watch` does, never saved or saved, leaves the hub as it was; only a save declares or publishes. | every load in `mux-views-hub`'s `tests/views.rs` that the hub answers, through its `load` helper, `a_load_declares_nothing` and `a_declared_topic_with_no_entry_is_empty` among them; `a_view_of_a_name_never_saved_saves_nothing`, `a_view_of_a_saved_name_saves_nothing`, `a_call_that_changes_nothing_saves_and_sends_nothing` |
+| **Views come back** | A daemon started again serves each view as it last saved it, arrangements included. A view saved in a shape this build does not know, one with an arrangement that is not well formed, and one never saved, has no tabs. | `views_survive_a_restart`, `an_arranged_view_survives_a_save`, godel test `a_process_and_its_view_outlive_the_daemon`, `an_unknown_shape_is_empty`, `an_old_view_shape_is_empty`, `a_view_under_a_version_of_another_shape_is_empty`, `a_saved_view_with_a_bad_arrangement_does_not_decode` |
 | **The kept view is current** | After each call that changes a view, the `Views` port holds the view the mux serves, and the hub's topic holds what the port saved. Serves the system rule *a part's kept state is current after each operation*. | `the_topic_holds_the_view_after_each_call`, `load_after_save_gives_the_view` |
 | **A call that changes nothing is silent** | A call that leaves a view as it is saves nothing and sends its watchers nothing. | `a_call_that_changes_nothing_saves_and_sends_nothing` |
 | **A failed save changes nothing** | A call whose save fails answers `Failed`, and the view served and watched stays as it was. | `a_failed_save_changes_nothing` |
@@ -300,8 +301,8 @@ one.
 
 ### Core
 
-**Imports.** From the hub: `declare`, `latest`, `publish`, made as the user, `/`,
-by `mux-views-hub`.
+**Imports.** From the hub: `declare`, `latest`, `schema`, `publish`, made as
+the user, `/`, by `mux-views-hub`.
 
 **Access.** A caller `c` sees a tab whose path is at or below `parent(c)`,
 as a workspaces view call reaches, and changes a tab whose path is at or
@@ -317,8 +318,8 @@ the [system design](../../docs/design.md#dependency-order) reserves to its part.
 
 | when | the store |
 |---|---|
-| it loads a view | declares the topic's current shape, then reads it with `latest`; an entry under the version its declare returned is `Found`, unless it repeats a tab or has an arrangement that is not well formed; any other entry, or none, is `Empty` |
-| it saves a view | declares the topic's current shape, as a load does, then publishes it |
+| it loads a view | reads it with `latest` and, for an entry, the `schema` of the version it was written under, and declares nothing; an entry whose version's schema is the shape this build declares for a view is `Found`, unless it repeats a tab or has an arrangement that is not well formed; any other entry, none, or a hub answering `Undeclared` is `Empty`; any other refusal fails the load |
+| it saves a view | declares this build's view shape, then publishes it |
 | the hub does not answer, or its connection is lost | answers `Failed`, and connects again on the next call |
 
 | when | `mux-rpc-socket` |
@@ -530,9 +531,11 @@ longer drawn is detached.
 - **A `make` or `start` answer that is not a project or a process** is shown at
   the foot as such, and opens and holds nothing.
 
-- **Views are kept per build:** a build that does not know the stored shape
-  declares its own, so two builds alternating on one hub each see the other's
-  view as `Empty`.
+- **A view is kept per view shape:** a build whose view shape is not the one
+  the stored entry's version was declared with reads the view as `Empty`, and
+  declares its own at its first save, so two such builds, installed in turn
+  over one hub's store, each see the other's view as `Empty` once the other
+  has saved; a build that only reads leaves the other's view as it was.
 - **A watcher whose client has gone stays registered** until the next change of
   its view drops it; a view's slot in the daemon is never evicted.
 - **A call made after a daemon goes and before the frontend's stream to it ends

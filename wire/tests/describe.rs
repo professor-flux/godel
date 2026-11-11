@@ -208,6 +208,33 @@ fn help_needs_no_daemon_at_every_level() {
     assert_eq!(help("hub publish /t --help"), one);
 }
 
+/// The top and part levels of help show a call taking its params as words,
+/// a value each, never as one object of params, so no reader types a JSON
+/// object where a call takes a name.
+#[test]
+fn help_says_a_call_takes_words() {
+    let help = |line: &str| match parts().read(&words(line)) {
+        Ok(Words::Help(text)) => text,
+        other => panic!("{line}: {other:?}"),
+    };
+    for (line, start) in [
+        (
+            "--help",
+            "usage: godel <part> <call> [<value>...] [--<name> <value>...] [--json]",
+        ),
+        (
+            "hub --help",
+            "usage: godel hub <call> [<value>...] [--<name> <value>...] [--json]",
+        ),
+    ] {
+        let text = help(line);
+        assert!(text.starts_with(start), "{text}");
+        assert!(!text.contains("[params]"), "{text}");
+        assert!(text.contains("one word"), "{text}");
+        assert!(text.contains("text as written"), "{text}");
+    }
+}
+
 #[test]
 fn tools_match_describe() {
     let parts = parts();

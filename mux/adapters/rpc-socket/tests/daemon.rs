@@ -111,6 +111,80 @@ async fn a_call_that_changes_nothing_saves_and_sends_nothing() {
     assert!(quiet(&mut watcher).await, "a watcher saw no change");
 }
 
+/// A `view` or a `watch` of a name never saved answers no tabs and saves
+/// nothing.
+#[tokio::test]
+async fn a_view_of_a_name_never_saved_saves_nothing() {
+    let memory = Memory::default();
+    let served = start(&memory);
+    let mut c = client(&served, "/").await;
+    let answer = c
+        .call("view", params(json!({"name": "main"})))
+        .await
+        .expect("views");
+    assert!(tabs(&answer).is_empty(), "{answer}");
+    let mut watcher = client(&served, "/")
+        .await
+        .stream("watch", params(json!({"name": "other"})))
+        .await
+        .expect("watches");
+    assert_eq!(
+        next_tabs(&mut watcher).await.expect("first"),
+        Vec::<String>::new()
+    );
+    // Again, now answered from the view the daemon holds.
+    for name in ["main", "other"] {
+        let answer = c
+            .call("view", params(json!({"name": name})))
+            .await
+            .expect("views");
+        assert!(tabs(&answer).is_empty(), "{answer}");
+        let mut again = client(&served, "/")
+            .await
+            .stream("watch", params(json!({"name": name})))
+            .await
+            .expect("watches");
+        let first = next_tabs(&mut again).await.expect("first");
+        assert!(first.is_empty(), "{first:?}");
+    }
+    assert_eq!(memory.saves(), 0, "a view or a watch saved");
+}
+
+/// A `view` or a `watch` of a saved name, loaded by a daemon started again
+/// and then answered from the view it holds, saves nothing.
+#[tokio::test]
+async fn a_view_of_a_saved_name_saves_nothing() {
+    let memory = Memory::default();
+    let served = start(&memory);
+    let mut c = client(&served, "/").await;
+    for name in ["main", "other"] {
+        c.call("open", params(json!({"name": name, "tab": "/a"})))
+            .await
+            .expect("opens");
+    }
+    drop(c);
+    drop(served);
+
+    // `view` loads `main` and `watch` loads `other`; then each is answered
+    // from the view the daemon holds.
+    let served = start(&memory);
+    let mut c = client(&served, "/").await;
+    for (first, second) in [("main", "other"), ("other", "main")] {
+        let answer = c
+            .call("view", params(json!({"name": first})))
+            .await
+            .expect("views");
+        assert_eq!(tabs(&answer), ["/a"]);
+        let mut watcher = client(&served, "/")
+            .await
+            .stream("watch", params(json!({"name": second})))
+            .await
+            .expect("watches");
+        assert_eq!(next_tabs(&mut watcher).await.expect("first"), ["/a"]);
+    }
+    assert_eq!(memory.saves(), 2, "a view or a watch saved");
+}
+
 #[tokio::test]
 async fn a_failed_save_changes_nothing() {
     let memory = Memory::default();

@@ -225,13 +225,21 @@ impl Parts {
     }
 
     fn help_top(&self) -> String {
-        let mut text = String::from("usage: godel <part> <call> [params] [--json]\n\nparts:\n");
+        let mut text = format!("usage: godel <part> <call> {SHAPE}\n\n{VALUES}\n\nparts:\n");
         for (part, _) in &self.0 {
             let _ = writeln!(text, "  {part}");
         }
         text
     }
 }
+
+/// What follows `<call>` in the usage of the top and part levels.
+const SHAPE: &str = "[<value>...] [--<name> <value>...] [--json]";
+
+/// How a call's values are written, said where the usage gives no names.
+const VALUES: &str = "Each value is one word: text as written, any other value as JSON.\n\
+                      A call's --help names its values: the required ones in order, then\n\
+                      --<name> <value> for each one it may take.";
 
 fn usage_line(part: &str, call: &Call) -> String {
     let mut line = format!("godel {part} {}", call.name);
@@ -246,7 +254,7 @@ fn usage_line(part: &str, call: &Call) -> String {
 }
 
 fn help_part(part: &str, describe: &Describe) -> String {
-    let mut text = format!("usage: godel {part} <call> [params] [--json]\n\ncalls:\n");
+    let mut text = format!("usage: godel {part} <call> {SHAPE}\n\n{VALUES}\n\ncalls:\n");
     for call in describe.calls() {
         let _ = writeln!(text, "  {}  {}", call.name, call.help);
     }
