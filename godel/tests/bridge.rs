@@ -225,9 +225,15 @@ impl Home {
 
     /// A stand-in `claude` that records its arguments and environment.
     fn agent(&self) -> PathBuf {
+        self.agent_named("claude")
+    }
+
+    /// A stand-in agent CLI called `name` that records its arguments and
+    /// environment.
+    fn agent_named(&self, name: &str) -> PathBuf {
         let bin = self.dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        let script = bin.join("claude");
+        let script = bin.join(name);
         let out = self.dir.path().display();
         // `printf`, as `sh`'s `echo` may read a backslash as an escape.
         let body = format!(
@@ -866,4 +872,375 @@ fn godel_help_names_the_guide() {
     assert!(help.contains("godel guide"), "{help}");
     // The bridge's verbs are its harness's.
     assert!(!help.contains("godel bridge"), "{help}");
+}
+
+/// What a pi session file's first records look like, its first message last.
+const PI_MESSAGE: &str = "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"cwd\":\"/\"}\n\
+     {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+
+impl Home {
+    fn pi(&self, bin: &Path, session: Option<&str>) -> Output {
+        let mut command = self.command();
+        command
+            .args(["bridge", "pi", "--model", "x"])
+            .env("PATH", bin);
+        if let Some(session) = session {
+            command.env("GODEL_PATH", session);
+        }
+        command.output().unwrap()
+    }
+
+    /// The extension `bridge pi` gave the stand-in, and the arguments after it.
+    fn pi_given(&self) -> (PathBuf, Vec<String>) {
+        let args = self.read("args");
+        let args: Vec<String> = args.lines().map(str::to_owned).collect();
+        assert_eq!(args[0], "-e", "{args:?}");
+        (PathBuf::from(&args[1]), args[2..].to_vec())
+    }
+
+    /// Sends the pi extension's `event`, with the fields in `more`, as the
+    /// session, and gives what the hook printed.
+    fn pi_moment(&self, event: &str, more: Value) -> String {
+        let mut input = json!({"agent": "pi", "event": event});
+        for (key, value) in more.as_object().unwrap() {
+            input[key] = value.clone();
+        }
+        let output = self.verb(Some(SESSION), "hook", &input);
+        assert!(output.status.success(), "{output:?}");
+        text(&output)
+    }
+}
+
+#[test]
+fn pi_execs_the_agent_with_its_extension() {
+    let home = Home::new();
+    let bin = home.agent_named("pi");
+    let inside = home.pi(&bin, Some(SESSION));
+    assert!(inside.status.success(), "{inside:?}");
+    let (extension, rest) = home.pi_given();
+    assert_eq!(rest, ["--model", "x"]);
+    let name = extension.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("pi-") && name.ends_with(".js"), "{name}");
+    let written = std::fs::read_to_string(&extension).unwrap();
+    let program = serde_json::to_string(env!("CARGO_BIN_EXE_godel")).unwrap();
+    assert!(written.contains(&program), "the extension runs this godel");
+    assert!(
+        extension.starts_with(home.dir.path().join("run").join("godel")),
+        "{extension:?}"
+    );
+    // Outside a session pi runs as it is.
+    let outside = home.pi(&bin, None);
+    assert!(outside.status.success(), "{outside:?}");
+    assert_eq!(home.read("args"), "--model\nx\n");
+}
+
+#[test]
+fn a_missing_pi_exits_127() {
+    let home = Home::new();
+    let empty = home.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let output = home.pi(&empty, Some(SESSION));
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+}
+
+#[test]
+fn pi_moments_reach_the_real_hub() {
+    let mut home = Home::new();
+    home.start();
+    let printed = home.pi_moment("session_start", json!({"reason": "startup"}));
+    let answer: Value = serde_json::from_str(&printed).unwrap();
+    assert!(
+        answer["told"]
+            .as_str()
+            .is_some_and(|told| told.contains("You run in godel as /notes.")),
+        "{printed}"
+    );
+    assert_eq!(home.latest("status"), json!({"state": "idle"}));
+
+    assert_eq!(home.pi_moment("before_agent_start", json!({})), "");
+    home.pi_moment("ui_prompt_start", json!({"title": "Allow?"}));
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "waiting", "waiting_on": "Allow?", "worked": false})
+    );
+    home.pi_moment("tool_execution_end", json!({}));
+    home.pi_moment("agent_settled", json!({"failed": false}));
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "done", "report": "missing"})
+    );
+    home.pi_moment("before_agent_start", json!({}));
+    home.pi_moment("agent_settled", json!({"failed": true}));
+    assert_eq!(home.latest("status"), json!({"state": "failed"}));
+    // A shutdown into another session ends nothing.
+    home.pi_moment("session_shutdown", json!({"reason": "new"}));
+    assert_eq!(home.latest("status"), json!({"state": "failed"}));
+    home.pi_moment("session_shutdown", json!({"reason": "quit"}));
+    assert_eq!(home.latest("status"), json!({"state": "ended"}));
+}
+
+#[test]
+fn a_reopened_pi_session_resumes_its_conversation() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent_named("pi");
+    let file = home.transcript_of("c1.jsonl", PI_MESSAGE);
+    home.pi_moment(
+        "session_start",
+        json!({"session_id": C1, "session_file": file}),
+    );
+    assert_eq!(
+        home.latest("conversation"),
+        json!({"id": C1, "transcript": file, "resuming": false})
+    );
+    assert!(home.pi(&bin, Some(SESSION)).status.success());
+    let resumed = file.to_str().unwrap();
+    assert_eq!(home.pi_given().1, ["--session", resumed, "--model", "x"]);
+    assert_eq!(home.latest("conversation")["resuming"], json!(true));
+
+    // A resume pi refused, which fired no start, is not tried again.
+    assert!(home.pi(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.pi_given().1, ["--model", "x"]);
+
+    // A session file holding no message, in pi's shape, starts fresh; a
+    // Claude Code transcript's message is none of pi's.
+    let empty = home.transcript_of("c2.jsonl", MESSAGE);
+    home.pi_moment(
+        "before_agent_start",
+        json!({"session_id": C2, "session_file": empty}),
+    );
+    assert!(home.pi(&bin, Some(SESSION)).status.success());
+    assert_eq!(home.pi_given().1, ["--model", "x"]);
+}
+
+#[test]
+fn pis_line_publishes_its_usage() {
+    let mut home = Home::new();
+    home.start();
+    home.pi_moment("session_start", json!({}));
+    let input = json!({"agent": "pi", "cost_usd": 0.75, "context_pct": 12.0});
+    let output = home.verb(Some(SESSION), "line", &input);
+    assert!(output.status.success(), "{output:?}");
+    assert!(text(&output).contains("context 12%"), "{output:?}");
+    assert_eq!(
+        home.latest("usage"),
+        json!({"cost_usd": 0.75, "context_pct": 12.0, "limit_5h": null, "limit_week": null})
+    );
+}
+
+/// A stand-in pi for the extension, run by node: it loads the extension,
+/// fires each event given in turn with a session context, and prints what
+/// the extension did to pi.
+const PI_HARNESS: &str = r#"
+const [, , extension, id, file, steps] = process.argv;
+const { default: load } = await import(extension);
+const handlers = {};
+const did = { sent: [], names: [], status: [], handlers: 0, on: [] };
+let name;
+const pi = {
+  on: (event, handler) => { (handlers[event] ??= []).push(handler); did.handlers += 1; did.on.push(event); },
+  sendMessage: (message) => did.sent.push(message),
+  setSessionName: (given) => { name = given; did.names.push(given); },
+  getSessionName: () => name,
+};
+const reply = (total) => ({ type: "message", message: { role: "assistant", usage: { cost: { total } } } });
+const ctx = {
+  hasUI: true,
+  ui: { setStatus: (key, text) => did.status.push([key, text]) },
+  sessionManager: { getSessionId: () => id, getSessionFile: () => file, getEntries: () => [reply(0.25), reply(0.5)] },
+  getContextUsage: () => ({ percent: 12 }),
+};
+await load(pi);
+for (const [event, payload] of JSON.parse(steps)) {
+  for (const handler of handlers[event] ?? []) await handler(payload, ctx);
+}
+// A child a hung godel left would keep node waiting on its output.
+process.stdout.write(JSON.stringify(did), () => process.exit(0));
+"#;
+
+impl Home {
+    /// Runs the extension at `extension` in the stand-in pi, as `session`,
+    /// through `steps`, and gives what it did to pi.
+    fn in_pi(&self, extension: &Path, session: Option<&str>, steps: &Value) -> Value {
+        let harness = self.dir.path().join("harness.mjs");
+        std::fs::write(&harness, PI_HARNESS).unwrap();
+        // node reads a `.mjs` file as a module wherever it lies.
+        let module = self.dir.path().join("extension.mjs");
+        std::fs::copy(extension, &module).unwrap();
+        let file = self.transcript_of("pi.jsonl", PI_MESSAGE);
+        let mut node = self.environment(Command::new("node"));
+        node.arg(&harness)
+            .arg(&module)
+            .arg(C1)
+            .arg(&file)
+            .arg(steps.to_string())
+            .env("PATH", std::env::var_os("PATH").unwrap());
+        if let Some(session) = session {
+            node.env("GODEL_PATH", session);
+        }
+        let output = node
+            .output()
+            .expect("node runs the stand-in pi; the tests need it on PATH");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// The extension `bridge pi` writes for this godel.
+    fn pi_extension(&self) -> PathBuf {
+        let bin = self.agent_named("pi");
+        assert!(self.pi(&bin, Some(SESSION)).status.success());
+        self.pi_given().0
+    }
+}
+
+#[test]
+fn the_extension_carries_pis_events_to_the_hub() {
+    let mut home = Home::new();
+    home.start();
+    let extension = home.pi_extension();
+    let steps = json!([
+        ["session_start", {"reason": "startup"}],
+        ["before_agent_start", {"messageType": "custom"}],
+        ["before_agent_start", {"messageType": "user"}],
+        ["tool_execution_end", {"toolName": "bash", "isError": false}],
+        ["message_end", {"message": {"role": "assistant", "usage": {"cost": {"total": 1.0}}}}],
+        ["turn_end", {"outcome": "error"}],
+        ["agent_settled", {"aborted": false}],
+    ]);
+    let did = home.in_pi(&extension, Some(SESSION), &steps);
+    let sent = did["sent"].as_array().unwrap();
+    assert_eq!(sent.len(), 1, "told once, at the start: {did}");
+    assert_eq!(sent[0]["customType"], json!("godel"));
+    assert_eq!(sent[0]["display"], json!(false));
+    assert!(
+        sent[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("You run in godel as /notes."),
+        "{did}"
+    );
+    let file = home.dir.path().join("pi.jsonl");
+    assert_eq!(
+        home.latest("conversation"),
+        json!({"id": C1, "transcript": file, "resuming": false})
+    );
+    // The two replies the session holds, and the one that just ended, which
+    // pi keeps only after its handlers.
+    assert_eq!(home.latest("usage")["cost_usd"], json!(1.75));
+    assert_eq!(home.latest("usage")["context_pct"], json!(12.0));
+    let status = did["status"].as_array().unwrap();
+    assert!(
+        status
+            .iter()
+            .all(|set| set[0] == json!("godel") && set[1].as_str().unwrap().contains("/notes")),
+        "{did}"
+    );
+    assert!(!status.is_empty(), "the footer is set: {did}");
+    // The last turn's error fails the run.
+    assert_eq!(home.latest("status"), json!({"state": "failed"}));
+
+    // A prompt begins a turn, a tool works in it, and a run that settles
+    // with no report since the prompt owes one: the report before it is the
+    // last turn's.
+    let report = json!({"summary": "s", "produced": "p", "checks": "c", "needs_you": ""});
+    home.as_session(&["hub", "publish", "/notes/report", &report.to_string()]);
+    let run = json!([
+        ["before_agent_start", {"messageType": "user"}],
+        ["tool_execution_end", {"toolName": "bash", "isError": false}],
+        ["agent_settled", {"aborted": false}],
+    ]);
+    home.in_pi(&extension, Some(SESSION), &run);
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "done", "report": "missing"})
+    );
+
+    // A dialog waits on the user, and a compaction tells the model again.
+    let compacted = json!([
+        ["ui_prompt_start", {"title": "Allow?", "kind": "confirm"}],
+        ["session_compact", {"reason": "threshold"}],
+    ]);
+    let did = home.in_pi(&extension, Some(SESSION), &compacted);
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "waiting", "waiting_on": "Allow?", "worked": false})
+    );
+    let sent = did["sent"].as_array().unwrap();
+    assert_eq!(sent.len(), 1, "told again: {did}");
+    assert!(
+        sent[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("You run in godel as"),
+        "{did}"
+    );
+
+    let quit = json!([["session_shutdown", {"reason": "quit"}]]);
+    home.in_pi(&extension, Some(SESSION), &quit);
+    assert_eq!(home.latest("status"), json!({"state": "ended"}));
+}
+
+#[test]
+fn the_extension_listens_to_every_event_it_reads() {
+    let home = Home::new();
+    let extension = home.pi_extension();
+    let did = home.in_pi(&extension, Some(SESSION), &json!([]));
+    let mut on: Vec<String> = serde_json::from_value(did["on"].clone()).unwrap();
+    on.sort();
+    // The events it sends, the turn whose error fails a run, and each reply's
+    // usage.
+    let mut read: Vec<String> = bridge::pi::EVENTS.map(str::to_owned).to_vec();
+    read.extend(["turn_end".to_owned(), "message_end".to_owned()]);
+    read.sort();
+    assert_eq!(on, read);
+}
+
+#[test]
+fn the_extension_names_the_session_after_its_label() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("proj");
+    let session = home.start_session(&project, "s");
+    let extension = home.pi_extension();
+    let did = home.in_pi(&extension, Some(&session), &json!([["session_start", {}]]));
+    assert_eq!(did["names"], json!(["proj/s"]), "{did}");
+    let told = did["sent"][0]["content"].as_str().unwrap();
+    assert!(told.contains("You run in godel as proj/s"), "{told}");
+}
+
+#[test]
+fn the_extension_does_nothing_outside_godel() {
+    let home = Home::new();
+    let extension = home.pi_extension();
+    for session in [None, Some("/")] {
+        let did = home.in_pi(&extension, session, &json!([]));
+        assert_eq!(did["handlers"], json!(0), "{session:?}: {did}");
+    }
+}
+
+#[test]
+fn a_hung_godel_never_holds_pi_up() {
+    let home = Home::new();
+    // A godel that answers only after the deadline, and leaves a child
+    // holding its output as long: each ends by itself, so a run leaves none.
+    let hung = home.dir.path().join("hung");
+    std::fs::write(&hung, "#!/bin/sh\nsleep 8 &\nexec sleep 8\n").unwrap();
+    std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let extension = home.dir.path().join("hung.js");
+    std::fs::write(&extension, bridge::pi::extension(hung.to_str().unwrap())).unwrap();
+    // Calls pi does not wait on queue up before a start it does: the start
+    // waits one deadline, not one for each.
+    let steps = json!([
+        ["tool_execution_end", {}],
+        ["tool_execution_end", {}],
+        ["tool_execution_end", {}],
+        ["tool_execution_end", {}],
+        ["session_start", {}],
+    ]);
+    let began = Instant::now();
+    let did = home.in_pi(&extension, Some(SESSION), &steps);
+    let took = began.elapsed();
+    // One 5 s deadline, against the 25 s that five in turn would take.
+    assert!(took < Duration::from_secs(15), "{took:?}");
+    assert_eq!(did["sent"], json!([]), "{did}");
 }

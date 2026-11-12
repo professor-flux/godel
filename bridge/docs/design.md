@@ -1,6 +1,6 @@
 # bridge — design
 
-The bridge connects one agent CLI, Claude Code, to godel. It records a session's
+The bridge connects an agent CLI, Claude Code or [pi](#pi), to godel. It records a session's
 state in the hub as the session runs, and it teaches the agent to publish what
 only the agent knows: its reports, its tasks and its memories. So the hub holds
 what the user needs to come back to a session after a break
@@ -39,6 +39,7 @@ godel bridge claude [arg…]   exec claude with the session's settings, resuming
 godel bridge hook            read one moment from stdin; print what the agent is told,
                              and the title it takes
 godel bridge line            read the status line's input from stdin; print the line
+godel bridge pi [arg…]       exec pi with the session's extension; see pi
 godel guide                  print the guide's page for the session GODEL_PATH names
 ```
 
@@ -187,6 +188,99 @@ memories cut short to fit says how to read one, with `godel hub latest`. The
 name is read as for the title, so a session workspaces does not name is told
 its path alone.
 
+### pi
+
+pi ([`@earendil-works/pi-coding-agent`](https://pi.dev/docs/latest)) runs
+through the same bridge: the same topics, moments, start text, title and guide.
+What differs is how it reaches the bridge. pi has no hook commands; it runs
+TypeScript or JavaScript extensions in its own process, each event's handlers
+awaited in turn ([extensions](https://pi.dev/docs/latest/extensions)). So
+`godel bridge pi` writes one extension and loads it for that run only:
+
+```
+godel bridge pi [arg…]   exec pi -e <runtime dir>/godel/pi-<hash>.js
+                         [--session <file>] arg…, inside a session; pi unchanged outside one
+```
+
+The file is the bridge core's text with the program's path in it, named by a
+hash of that text and written whole before it is renamed into place, so two
+starts at once, or two builds, never read half a file. `-e` loads in a folder
+pi does not trust and beside `--no-extensions`, and nothing of the user's pi
+settings changes. Its only import is `node:child_process`.
+
+The extension runs `godel bridge hook` for each event below, with the
+session's path set in the command's own environment, one JSON object on stdin
+and a deadline of 5 seconds, after which it is killed. The calls run one at a
+time, in the order of the events. A handler awaits its call only where pi must
+take its answer (a start, a compaction, a prompt), where pi is idle (the end of
+a run) or where pi may exit after it (`session_shutdown`), and then for at most
+the deadline, however many calls are queued before its own; an answer later
+than that is dropped. The rest return at once, so a tool never waits on the
+hub.
+
+| pi event | sent as `event` | the bridge's moment |
+|---|---|---|
+| `session_start`, any `reason` | `session_start` | `Started` |
+| `session_compact` | `session_compact` | `Compacted` |
+| `before_agent_start` with `messageType` `user` | `before_agent_start` | `Prompted` |
+| `ui_prompt_start` | `ui_prompt_start`, with its `title` or `kind` | `Asked`, on that title |
+| `tool_execution_end` | `tool_execution_end` | `Ran` |
+| `agent_settled` | `agent_settled`, `failed` where the last `turn_end` had `outcome` `error` | `Stopped`, or `Stumbled` where `failed` |
+| `session_shutdown` with `reason` `quit` | `session_shutdown` | `Ended` |
+
+```
+PiMoment { agent : "pi", event : Text, reason : Text?, failed : Bool?,
+           title : Text?, kind : Text?, session_id : Text?,
+           session_file : Text?, session_title : Text? }
+```
+
+`agent_settled` is pi's last word on a run: `agent_end` can be followed by a
+retry, a compaction or a queued message ([extensions](https://pi.dev/docs/latest/extensions)).
+A `session_shutdown` for any other reason, a new, resumed or forked session or a
+reload, is followed by that session's `session_start`, so it ends nothing.
+
+What the hook prints for pi is one JSON object, or nothing:
+
+```
+PiAnswer { told : Text?, title : Text? }
+```
+
+The extension gives `told` to the model with `pi.sendMessage`, as a custom
+message that is not displayed: pi keeps it in the session and sends it with
+the next model call, so it is in the context after a resume, and is sent again
+after a compaction. `title` goes to `pi.setSessionName`, and the input's
+`session_title` is `pi.getSessionName()`, so the title is set only where it
+changed, as for Claude Code. The conversation is pi's
+`sessionManager.getSessionId()` and `getSessionFile()`, kept at a start and a
+prompt; its id is a UUID, as pi draws one, and its file an absolute path, and
+anything else reads as none.
+
+`godel bridge pi` resumes the kept conversation by its file, with
+`--session <file>`, so pi opens exactly the session checked, never another
+folder's of the same id, while
+its session file is a plain file holding a message among its first 1,000
+records and 16 MiB. A pi message is a record whose `type` is `message` and
+whose `message.role` is `user` or `assistant`. It adds no `--session` where
+arg… name one with `--session`, `--session-id`, `--continue`, `-c`,
+`--resume`, `-r`, `--fork` or `--no-session`. The resume is marked as for
+Claude Code, so one pi refuses is not tried again.
+
+The status line is the extension's footer: after each of pi's replies and at
+a start, it runs `godel bridge line` with
+
+```
+PiUsage { agent : "pi", cost_usd : Number?, context_pct : Number? }
+```
+
+the cost summed over the session's replies, the one that just ended
+included, which pi keeps only once its handlers have run, and the context from
+`ctx.getContextUsage()`, and shows what it prints with `ctx.ui.setStatus`. pi
+reports no plan limits, so `limit_5h` and `limit_week` stay absent.
+
+pi has no permission prompts: a tool runs as soon as the model calls it
+([security](https://pi.dev/docs/latest/security)). A dialog an extension opens
+is the only wait for the user, and it reads `Waiting`.
+
 ### The guide
 
 `godel guide` prints one page of at most 40 lines for the session `GODEL_PATH`
@@ -276,6 +370,14 @@ rules.
 | **The name is read as the session** | one session reading as another | `the_parent_is_watched_as_the_session` |
 | **A name that cannot be read only leaves the labels out: the title stays, and the agent is told its path** | a workspaces that is down, hung or does not list the session holding up the moment, changing the title, or leaving the agent untold | `a_session_workspaces_does_not_name_keeps_its_title`, `a_session_workspaces_does_not_list_is_not_named`, `a_watch_that_ends_before_live_fails_the_read`, `an_unknown_event_fails_the_read`, `a_hung_workspaces_ends_the_read`, `no_workspaces_is_a_failed_read`, `with_no_title_the_told_text_is_printed_as_it_is`, `what_is_told_names_the_session_even_where_its_title_is_shown` |
 | **The two reads wait side by side** | a hung hub and workspaces holding a start for both deadlines in turn | `a_hung_hub_and_workspaces_hold_up_a_start_once` |
+| **`pi` runs pi with the extension, and only inside godel** | a pi session godel never hears from, or plain `pi` changed outside godel | `pi_execs_the_agent_with_its_extension`, `a_missing_pi_exits_127`, `the_extension_does_nothing_outside_godel` |
+| **Each pi event gives its moment** | a pi session whose status the hub never shows, or a shutdown into a new session read as its end | `every_pi_event_gives_its_moment`, `a_dialog_with_no_title_waits_on_its_kind`, `a_shutdown_into_another_session_ends_nothing`, `another_event_or_another_agent_is_no_pi_moment`, `pi_moments_reach_the_real_hub`, `the_extension_listens_to_every_event_it_reads` |
+| **The extension carries pi to the hub** | an extension that loads and does nothing, tells the model nothing, or loses a run's end | `the_extension_carries_pis_events_to_the_hub`, `the_extension_names_the_session_after_its_label` |
+| **A hung godel never holds pi up** | a stuck call, or a child it left holding the output, freezing pi, which awaits its handlers | `a_hung_godel_never_holds_pi_up` |
+| **A reopened pi session resumes its conversation** | a pi session coming back fresh, or a session file with no message, a Claude Code transcript or a refused resume tried at every start | `a_reopened_pi_session_resumes_its_conversation`, `a_pi_conversation_is_its_session_id_and_file`, `a_pi_message_is_a_user_or_assistant_record`, `a_kept_pi_conversation_is_resumed_by_its_session`, `a_conversation_pis_args_name_wins` |
+| **What the hook prints for pi is one object** | the extension reading half an answer | `what_the_hook_prints_for_pi_is_one_object` |
+| **pi's usage reaches the hub** | a pi session with no cost or context shown | `pis_usage_is_its_cost_and_context`, `pis_line_publishes_its_usage` |
+| **The extension's file follows its text** | two builds or two programs loading each other's extension | `the_extension_runs_the_program_it_names`, `the_extensions_name_follows_its_text` |
 | **A title and what is told go out as one object** | the harness reading the output as plain text and dropping the title | `a_title_is_printed_as_one_hook_output_object` |
 
 ## 3. Behaviour
@@ -444,6 +546,32 @@ report as they stand.
   seen with Claude Code 2.1.319 to keep its settings and lose `GODEL_PATH`; its
   commands carrying the path have been run as `sh -c` runs them, not yet in a
   real background job.
+- **pi has been run only as a stand-in.** The extension's events, its
+  context, `sendMessage`, `setSessionName` and `setStatus` follow pi 1.5.2's
+  documentation and types, and are exercised by a node stand-in that loads
+  the file `godel bridge pi` writes; a real pi, with a model, has not yet run
+  it.
+- **A pi interrupt reads `Done`.** pi settles an aborted run as any other, so
+  a turn the user stopped is marked as one that ended, with its report judged
+  as usual.
+- **Only an extension's dialog reads `Waiting`,** since pi asks no permission;
+  a question the model asks in plain text reads `Done`, as for Claude Code.
+  `ui_prompt_end` is not sent, so `Waiting` lasts until the next moment.
+- **The told text is a custom message pi keeps,** so each start adds one more
+  to the session, as each `SessionStart` does for Claude Code; a compaction
+  summarizes the older ones away.
+- **pi's cost is summed from the session's replies,** at list price as pi
+  reports it; a reply pi does not cost adds nothing.
+- **Arguments that start with a pi subcommand,** such as `install`, follow
+  the extension and the resume, so pi reads them as a prompt. The frontend
+  starts sessions without arguments; a command the user gives may hold any.
+- **A start whose answer comes after the deadline tells the model nothing,**
+  as a backlog behind a slow hub can make it; the next start or compaction
+  tells it again.
+- **The extension's files stay** in the runtime directory, one per build and
+  program, a few kilobytes each; nothing removes old ones.
+- **A pi session needs `node`'s runtime only as pi does;** the extension
+  imports nothing but `node:child_process`.
 - **The hub's store is not encrypted,** so a secret an agent publishes would sit
   in it; the rule against that is only text.
 

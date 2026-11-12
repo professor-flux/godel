@@ -9,6 +9,7 @@ mod conversation;
 mod guide;
 mod moment;
 mod name;
+pub mod pi;
 mod settings;
 mod told;
 
@@ -128,6 +129,17 @@ impl Usage {
             context_pct: number("/context_window/used_percentage"),
             limit_5h: number("/rate_limits/five_hour/used_percentage"),
             limit_week: number("/rate_limits/seven_day/used_percentage"),
+        }
+    }
+
+    /// The usage the pi extension sends, already in this shape.
+    pub fn read_pi(input: &Value) -> Usage {
+        let number = |key: &str| input.get(key).and_then(Value::as_f64);
+        Usage {
+            cost_usd: number("cost_usd"),
+            context_pct: number("context_pct"),
+            limit_5h: None,
+            limit_week: None,
         }
     }
 
@@ -463,6 +475,21 @@ pub fn said(
     let named = place.map(|place| &place.named);
     let told = held.map(|held| told(session, named, held));
     answer(told, retitle(moment, named, shown))
+}
+
+/// What the hook prints for `moment` when pi sent it: as [`said`], in the
+/// shape the pi extension reads.
+pub fn said_pi(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+    shown: Option<&str>,
+) -> Option<String> {
+    let named = place.map(|place| &place.named);
+    let told = held.map(|held| told(session, named, held));
+    let title = retitle(moment, named, shown).map(|retitle| retitle.title().to_owned());
+    pi::answer(told, title)
 }
 
 /// The guide's page for `session`, read as the session: its place from

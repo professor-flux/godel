@@ -58,7 +58,7 @@ impl Conversation {
 
     /// Only the harness's own shape of id, a UUID, which is never read as a
     /// flag, a name or a search.
-    fn checked(id: String, transcript: String, resuming: bool) -> Option<Conversation> {
+    pub(crate) fn checked(id: String, transcript: String, resuming: bool) -> Option<Conversation> {
         let groups: Vec<&str> = id.split('-').collect();
         let id_ok = groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
             && groups

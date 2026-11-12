@@ -68,6 +68,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, verb, args @ ..] if word == "bridge" && bridge::asks(verb) => {
             return Ok(match verb.as_str() {
                 "claude" => runtime.block_on(bridge::claude(args, build)),
+                "pi" => runtime.block_on(bridge::pi(args, build)),
                 "hook" => runtime.block_on(bridge::hook(build)),
                 _ => runtime.block_on(bridge::status_line(build)),
             });
