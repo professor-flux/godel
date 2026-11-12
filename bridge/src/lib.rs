@@ -1,10 +1,12 @@
-//! The bridge: ties an agent CLI, Claude Code or opencode, to godel through the hub.
+//! The bridge: ties an agent CLI, Claude Code, pi, opencode or Codex, to godel
+//! through the hub.
 //!
 //! It records a session's state as the harness reports moments, tells the
 //! agent what to publish, and names the session in the agent after its label.
 //! It also writes the guide any agent in a session reads, `godel guide`.
 //! The contract is `bridge/docs/design.md`.
 
+pub mod codex;
 mod conversation;
 mod guide;
 mod moment;
@@ -477,6 +479,14 @@ pub fn said(
     let named = place.map(|place| &place.named);
     let told = held.map(|held| told(session, named, held));
     answer(told, retitle(moment, named, shown))
+}
+
+/// What the hook prints for `moment` when Codex sent it: what the agent is
+/// told, as plain text, which Codex adds to the model's context. Codex takes no
+/// title from a hook, so none is set.
+pub fn said_codex(session: &Session, held: Option<&Held>, place: Option<&Place>) -> Option<String> {
+    let named = place.map(|place| &place.named);
+    held.map(|held| told(session, named, held))
 }
 
 /// What the hook prints for `moment` when pi sent it: as [`said`], in the

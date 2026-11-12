@@ -1508,6 +1508,8 @@ fn a_session_runs_the_agent_chosen() {
     let (model, _) = feed(model, [code(KeyCode::Tab)]);
     assert_eq!(offered(&model), "opencode");
     let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(offered(&model), "codex");
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
     assert_eq!(offered(&model), "claude");
     let typed = [
         code(KeyCode::Tab),

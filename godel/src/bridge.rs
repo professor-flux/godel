@@ -6,10 +6,10 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
 use bridge::{
-    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, is_message, line,
+    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, codex, is_message, line,
     names_opencode,
     opencode::{self, file_name, plugin},
-    pi, place, resumes, run, said, said_opencode, said_pi, settings, shown,
+    pi, place, resumes, run, said, said_codex, said_opencode, said_pi, settings, shown,
 };
 use bridge_names_workspaces::WorkspacesNames;
 use bridge_topics_hub::HubTopics;
@@ -19,6 +19,7 @@ use wire_rpc_socket::socket_path;
 
 /// The agent CLIs a session runs.
 const CLAUDE: &str = "claude";
+const CODEX: &str = "codex";
 const OPENCODE: &str = "opencode";
 const PI: &str = "pi";
 /// The package that makes opencode load the plugin as its TUI part.
@@ -37,7 +38,7 @@ const USAGE: u8 = 64;
 
 /// Whether `word` is a verb of the bridge's.
 pub fn asks(word: &str) -> bool {
-    ["claude", "opencode", "pi", "hook", "line"].contains(&word)
+    ["claude", "codex", "opencode", "pi", "hook", "line"].contains(&word)
 }
 
 /// The session this process runs for, if any.
@@ -81,6 +82,29 @@ pub async fn claude(args: &[String], build: Build) -> ExitCode {
     let error = agent.args(args).exec();
     eprintln!("{CLAUDE} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
+}
+
+/// Becomes Codex, with the bridge's hooks inside a session and unchanged
+/// outside one. Inside one it resumes the session's conversation.
+pub async fn codex(args: &[String], build: Build) -> ExitCode {
+    let mut agent = Command::new(CODEX);
+    if let Some(session) = session()
+        && let Ok(program) = std::env::current_exe()
+    {
+        for config in codex::config(&program.to_string_lossy()) {
+            agent.arg("-c").arg(config);
+        }
+        let kept = conversation(&session, build, codex::is_message).await;
+        agent.args(codex::resumes(args, kept.as_ref()));
+    }
+    let error = agent.args(args).exec();
+    eprintln!("{CODEX} cannot be run: {error}");
+    ExitCode::from(NOT_RUN)
+}
+
+/// Whether the words after a hook's or a line's verb say Codex runs it.
+fn for_codex(args: &[String]) -> bool {
+    args.first().is_some_and(|agent| agent == codex::AGENT)
 }
 
 /// Becomes pi, with the bridge's extension inside a session and unchanged
@@ -165,13 +189,16 @@ fn holds_a_message(path: &std::path::Path, is_message: fn(&str) -> bool) -> bool
 
 /// Runs the moment on stdin, and names the session after its label at a
 /// moment that can; whatever fails, the agent is left to go on.
-pub async fn hook(build: Build) -> ExitCode {
+pub async fn hook(args: &[String], build: Build) -> ExitCode {
     let (Some(session), Some(event)) = (session(), given()) else {
         return ExitCode::SUCCESS;
     };
+    let from_codex = for_codex(args);
     let from_opencode = opencode::is_opencode(&event);
     let from_pi = pi::is_pi(&event);
-    let (moment, conversation) = if from_opencode {
+    let (moment, conversation) = if from_codex {
+        (codex::moment(&event), codex::conversation(&event))
+    } else if from_opencode {
         let moment = std::env::var("GODEL_OPENCODE_SESSION")
             .ok()
             .and_then(|owned| opencode::moment(&event, &owned));
@@ -194,20 +221,24 @@ pub async fn hook(build: Build) -> ExitCode {
         place(&mut names, &session, &moment).await
     };
     let (held, place) = tokio::join!(held, place);
-    let say = if from_opencode {
-        said_opencode
-    } else if from_pi {
-        said_pi
+    let said = if from_codex {
+        said_codex(&session, held.as_ref(), place.as_ref())
     } else {
-        said
+        let say = if from_opencode {
+            said_opencode
+        } else if from_pi {
+            said_pi
+        } else {
+            said
+        };
+        say(
+            &session,
+            &moment,
+            held.as_ref(),
+            place.as_ref(),
+            shown(&event),
+        )
     };
-    let said = say(
-        &session,
-        &moment,
-        held.as_ref(),
-        place.as_ref(),
-        shown(&event),
-    );
     if let Some(answer) = said {
         // A harness that left has no use for it.
         let _ = write!(std::io::stdout(), "{answer}");
@@ -247,12 +278,25 @@ fn outside() -> ExitCode {
     ExitCode::from(OUTSIDE)
 }
 
-/// Publishes the usage on stdin and prints the status line.
-pub async fn status_line(build: Build) -> ExitCode {
+/// Publishes the usage on stdin and prints the status line. For Codex, which
+/// has no status line, the input is a hook's, and the usage is read from the
+/// rollout it names; nothing is printed, as Codex reads a hook's output.
+pub async fn status_line(args: &[String], build: Build) -> ExitCode {
     if let Some(session) = session()
         && let Some(input) = given()
         && let Some(mut topics) = topics(&session, build)
     {
+        if for_codex(args) {
+            let usage = input
+                .get("transcript_path")
+                .and_then(Value::as_str)
+                .and_then(|path| tail(std::path::Path::new(path)))
+                .and_then(|text| codex::usage(&text));
+            if let Some(usage) = usage {
+                line(&mut topics, &session, &usage).await;
+            }
+            return ExitCode::SUCCESS;
+        }
         let usage = if opencode::is_opencode(&input) || pi::is_pi(&input) {
             Usage::read_sent(&input)
         } else {
@@ -262,6 +306,28 @@ pub async fn status_line(build: Build) -> ExitCode {
         let _ = writeln!(std::io::stdout(), "{shown}");
     }
     ExitCode::SUCCESS
+}
+
+/// The last part of a plain file at `path`, from its first whole line; a pipe
+/// or a device is never opened, so it cannot hang a turn's end.
+fn tail(path: &std::path::Path) -> Option<String> {
+    use std::io::Seek as _;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let start = meta.len().saturating_sub(codex::TAIL);
+    file.seek(std::io::SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(codex::TAIL).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    Some(if start > 0 {
+        text.split_once('\n')
+            .map_or_else(String::new, |(_, rest)| rest.to_owned())
+    } else {
+        text
+    })
 }
 
 /// Becomes opencode, with the bridge's TUI plugin inside a session and

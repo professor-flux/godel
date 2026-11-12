@@ -46,7 +46,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
-| bridge | what ties an agent CLI, Claude Code, pi or opencode, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
+| bridge | what ties an agent CLI, Claude Code, pi, opencode or Codex, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -144,7 +144,7 @@ godel install       installs this binary's daemon as the user's service
                     and starts it again; run again to upgrade
 godel guide         inside a session, the bridge's one page for its agent
 godel <part> <call> one call, from the command line
-godel bridge <verb>  a session's start, for claude, pi or opencode, and its moments,
+godel bridge <verb>  a session's start, for claude, pi, opencode or codex, and its moments,
                     each a process that exits
 ```
 
@@ -568,7 +568,7 @@ The rules that span parts, each guarded in the part that keeps it:
   memories; only the user writes a project's own topics.
 - An in-house agent that godel drives with deep control.
 - Turning how godel is used into programs and tools worth keeping.
-- Bridges for agents other than Claude Code, pi and opencode.
+- Bridges for agents other than Claude Code, pi, opencode and Codex.
 - An agent's calls as its tools, rather than from a command line.
 - Waking an idle agent when something it waits on changes.
 - Frontends other than the terminal, such as a web page or a remote screen.

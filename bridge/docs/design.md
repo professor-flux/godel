@@ -1,6 +1,7 @@
 # bridge — design
 
-The bridge connects an agent CLI, Claude Code, [pi](#pi) or opencode, to godel. It records a session's
+The bridge connects an agent CLI, Claude Code, [pi](#pi), opencode or
+[Codex](#codex), to godel. It records a session's
 state in the hub as the session runs, and it teaches the agent to publish what
 only the agent knows: its reports, its tasks and its memories. So the hub holds
 what the user needs to come back to a session after a break
@@ -45,18 +46,19 @@ opencode ── a plugin event ──▶ godel bridge hook ── status, turn, 
 ```
 godel bridge claude [arg…]   exec claude with the session's settings, resuming its
                              conversation, passing arg… on
+godel bridge codex [arg…]    exec codex with the session's hooks; see Codex
 godel bridge opencode [arg…] exec opencode with the session's TUI plugin and its
                              conversation, passing arg… on
-godel bridge hook            read one moment from stdin; print what the agent is told,
+godel bridge hook [codex]    read one moment from stdin; print what the agent is told,
                              and the title it takes
-godel bridge line            read the harness's usage from stdin; print the line
+godel bridge line [codex]    read the harness's usage from stdin; print the line
 godel bridge pi [arg…]       exec pi with the session's extension; see pi
 godel guide                  print the guide's page for the session GODEL_PATH names
 ```
 
-A new session runs `godel bridge <agent>`, its agent `claude`, `pi` or `opencode`,
+A new session runs `godel bridge <agent>`, its agent `claude`, `pi`, `opencode` or `codex`,
 so a kept session starts the same way again, with what the build that starts it
-gives the agent: claude's settings, pi's extension, or opencode's plugin, as their
+gives the agent: claude's settings, pi's extension, opencode's plugin or Codex's hooks, as their
 sections below say. Inside a session
 `claude` resumes the conversation `<session>/conversation` keeps,
 with `--resume <id>`
@@ -122,13 +124,13 @@ Conversation = Claude { id : Text, transcript : Text, resuming : Bool }
 | term | definition |
 |---|---|
 | `worked` | whether a tool ran in this turn |
-| `id` | Claude Code's or pi's `session_id`, a UUID, or opencode's `session`, `ses_` and 24 alphanumerics: anything else reads as none |
-| `transcript` | the harness's `transcript_path`, the file the conversation is kept in |
-| `resuming` | whether `claude` began a resume of it that has not started; absent reads as `false` |
+| `id` | Claude Code's, pi's or Codex's `session_id`, a UUID, or opencode's `session`, `ses_` and 24 alphanumerics: anything else reads as none |
+| `transcript` | the harness's `transcript_path`, the file the conversation is kept in: pi's session file, or Codex's rollout |
+| `resuming` | whether `claude`, `pi` or `codex` began a resume of it that has not started; absent reads as `false` |
 | a message | a transcript record whose `type` is `user` or `assistant` |
 | `Mark` | `Missing` when a tool ran in the turn and no report's `Seq` follows `turn`'s |
 | `needs_you` | what is the user's to do, or empty |
-| `Usage` | what the harness gives: Claude Code's [status line](https://code.claude.com/docs/en/statusline.md), or pi's or opencode's cost and context share; a limit is absent until known, and where the harness does not report it |
+| `Usage` | what the harness gives: Claude Code's [status line](https://code.claude.com/docs/en/statusline.md), pi's or opencode's cost and context share, or what Codex's rollout records; a limit is absent until known, and where the harness does not report it |
 
 ### Claude Code's moments
 
@@ -338,6 +340,67 @@ pi has no permission prompts: a tool runs as soon as the model calls it
 ([security](https://pi.dev/docs/latest/security)). A dialog an extension opens
 is the only wait for the user, and it reads `Waiting`.
 
+### Codex
+
+Codex ([CLI](https://developers.openai.com/codex/cli)) has hooks of Claude Code's
+shape: the same event names, `session_id`, `transcript_path`, `source` and
+`tool_name` ([hooks](https://developers.openai.com/codex/hooks)). So it runs
+through the same moments, read by `codex::moment`, which adds `Interrupt`.
+What differs is how the hooks reach it, its title and its usage.
+
+```
+godel bridge codex [arg…]   exec codex -c hooks.<Event>=[…] … [resume <id>] arg…,
+                            inside a session; codex unchanged outside one
+```
+
+| Codex event | the bridge |
+|---|---|
+| `SessionStart` | `Started`, or `Compacted` where `source` is `compact` |
+| `UserPromptSubmit` | `Prompted` |
+| `PermissionRequest` | `Asked { tool }` |
+| `PostToolUse` | `Ran` |
+| `Stop` | `Stopped`, and `godel bridge line codex` |
+| `Interrupt` | `Stopped`: the user ended the turn; and `godel bridge line codex` |
+| `SessionEnd` | `Ended` |
+
+The hooks are `-c` overrides for that run alone, so nothing is written into the
+user's `~/.codex`. Codex runs a hook that is not managed only once the user
+trusts it in `/hooks`, and keys that trust to the hook's text and place. So
+each command is the same in every session, `<godel> bridge hook codex`, the
+program quoted where it needs it: it carries no `GODEL_PATH`, which the hook reads from the environment Codex passes
+on, and the user trusts the hooks once, at the first Codex session, for every
+later one until godel's path or the hooks change. Until then Codex runs and
+godel hears nothing from it. Each hook's `timeout` is 3 s, the most Codex allows
+a session's end and an interrupt, so it warns of no clamp. Codex runs a hook
+through the user's login shell, `$SHELL -lc`, so the profile's time counts
+against it, and a profile that prints breaks a `Stop` hook's output.
+
+The hook prints what the agent is told as plain text, which Codex adds to the
+model's context at a start and a compaction. Codex takes no title from a hook, so
+the session is not titled in Codex; its label shows in godel.
+
+Codex has no status line command. At each `Stop` and `Interrupt` the line reads the last
+`token_count` record in the last MiB of the rollout `transcript_path` names:
+the context share as the last request's tokens over the model's context window,
+and the plan limits by their window, 300 minutes for `limit_5h` and 10,080 for
+`limit_week`. The share is the raw one; Codex's own footer leaves out a
+baseline of 12,000 tokens, so the two differ a little. It reports no cost, so
+`cost_usd` stays absent. A tail with no `token_count` publishes nothing, so a
+known usage stays. It prints nothing, as Codex reads a `Stop` hook's output.
+
+Codex runs the agent's commands in its sandbox, which on macOS refuses a
+connection to a unix socket outside its allowlist: a probe of
+`codex sandbox -- godel hub latest …` was refused, and passed with godel's
+runtime directory allowed. So inside Codex the agent's `godel guide` and its
+publishes run only once the user approves them out of the sandbox, as Codex
+asks for any such command; the bridge leaves the user's sandbox as it is.
+
+`Conversation { id, transcript }` is kept as for Claude Code, a message being a
+`response_item` of type `message` whose role is `user` or `assistant`. A reopen
+puts `resume <id>` before arg…, marked `resuming` first. Where arg… begin with
+a word, a subcommand such as `resume`, `fork` or `exec`, or a prompt, they run
+as given and no resume is added.
+
 ### The guide
 
 `godel guide` prints one page of at most 40 lines for the session `GODEL_PATH`
@@ -436,6 +499,11 @@ rules.
 | **pi's usage reaches the hub** | a pi session with no cost or context shown | `pis_usage_is_its_cost_and_context`, `pis_line_publishes_its_usage` |
 | **The extension's file follows its text** | two builds or two programs loading each other's extension | `the_extension_runs_the_program_it_names`, `the_extensions_name_follows_its_text` |
 | **A title and what is told go out as one object** | the harness reading the output as plain text and dropping the title | `a_title_is_printed_as_one_hook_output_object` |
+| **`codex` runs Codex with the hooks, and only inside godel** | a Codex session godel never hears from, or plain `codex` changed outside godel | `codex_execs_the_agent_with_its_hooks`, `a_missing_codex_exits_127` |
+| **The hooks are one text in every session** | the user asked to trust Codex's hooks again at every session | `the_hooks_run_this_godel_the_same_in_every_session`, `a_program_with_a_quote_stays_one_word` |
+| **Each Codex event gives its moment** | a Codex session whose status the hub never shows, or a subagent's moving it | `every_codex_event_gives_its_moment`, `a_subagents_moment_moves_nothing`, `every_event_the_hooks_name_is_read`, `codex_moments_reach_the_real_hub` |
+| **A reopened Codex session resumes its conversation** | a Codex session coming back fresh, a rollout with no message or a refused resume tried at every start, or the user's own subcommand overridden | `a_reopened_codex_session_resumes_its_conversation`, `a_codex_conversation_is_its_session_and_rollout`, `a_rollout_message_is_the_users_or_the_assistants`, `a_kept_conversation_resumes_unless_the_args_name_their_own` |
+| **Codex's usage is what its rollout records** | a Codex session with no context or limits shown, or a limit read from the wrong window | `the_last_token_count_gives_the_usage`, `limits_are_read_by_their_window_not_their_place`, `a_rollout_with_no_token_count_gives_no_usage`, `codexs_line_publishes_the_usage_its_rollout_holds` |
 | **A usage is what the harness gives** | a status line read as opencode's usage, or the reverse | `the_status_line_publishes_usage`, `opencode_line_publishes_its_usage` |
 | **The opencode plugin acts only inside a godel session** | plain opencode publishing as the user | `the_plugin_needs_a_session`; the probe saw it inert without both variables |
 | **The opencode plugin acts only for its own session** | two opencode sessions, or a subagent, writing one status | `another_session_moves_nothing`, `a_child_session_moves_nothing` |
@@ -646,6 +714,23 @@ report as they stand.
   plugin, letting a running session read `Ended`, is unverified.
 - **opencode's synthetic message** exists on the TUI client and carries the start
   text; its rendering and lifetime in context were not inspected.
+- **Codex keeps a session-flag hook's trust across runs:** a probe saw Codex
+  list the `-c` hooks as new and ask to trust them; that the trust it then
+  writes holds for the next run, keyed to `<session-flags>/config.toml`, is
+  read from its source, not yet seen.
+- **Codex passes `GODEL_PATH` to its hooks:** its hooks run in the session's
+  environment, filtered by its names it never passes on, which are read from
+  its source; no run has shown it.
+- **Codex's rollout format** (`token_count`, `response_item`) is read from a
+  rollout on disk; Codex does not document it.
+- **Codex's usage can lag a turn:** Codex flushes the rollout before an
+  interrupt's and a session end's hooks, and not before `Stop`'s, so the last
+  `token_count` may reach the file after the line reads it; the next turn's
+  line catches it up.
+- **What Codex is told fits its context hook:** Codex saves a hook's context of
+  more than about 2,500 tokens to a file and shows the model a preview; the
+  start text is capped at 10,000 characters, so a tail of memories in a script
+  of many bytes to a token may go that way.
 - **opencode's TUI plugin API is young** (its OpenTUI peer moved 0.5 to 0.6); the
   adapter is kept thin: it forwards, filters by session, and applies the answer.
 
@@ -662,3 +747,7 @@ report as they stand.
 - opencode's own todo tool feeding `<session>/tasks`.
 - opencode's usage line drawn in its footer.
 - Driving opencode over ACP.
+- A Codex session titled after its label, if Codex lets a hook name its thread.
+- Codex's cost, which its rollout does not record.
+- Allowing godel's runtime directory in Codex's sandbox, so the agent's calls
+  need no approval, if the user wants their sandbox opened for it.

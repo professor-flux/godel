@@ -37,7 +37,7 @@ fn main() -> ExitCode {
 /// as blocking the agent.
 fn failure_code(words: &[String]) -> u8 {
     match words {
-        [word, verb] if word == "bridge" && (verb == "hook" || verb == "line") => 0,
+        [word, verb, ..] if word == "bridge" && (verb == "hook" || verb == "line") => 0,
         _ => FAILED,
     }
 }
@@ -68,10 +68,11 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, verb, args @ ..] if word == "bridge" && bridge::asks(verb) => {
             return Ok(match verb.as_str() {
                 "claude" => runtime.block_on(bridge::claude(args, build)),
+                "codex" => runtime.block_on(bridge::codex(args, build)),
                 "opencode" => runtime.block_on(bridge::opencode(args, build)),
                 "pi" => runtime.block_on(bridge::pi(args, build)),
-                "hook" => runtime.block_on(bridge::hook(build)),
-                _ => runtime.block_on(bridge::status_line(build)),
+                "hook" => runtime.block_on(bridge::hook(args, build)),
+                _ => runtime.block_on(bridge::status_line(args, build)),
             });
         }
         [] => view(&runtime, MAIN, build)?,

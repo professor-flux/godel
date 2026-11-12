@@ -1439,3 +1439,211 @@ fn a_hung_godel_never_holds_pi_up() {
     assert!(took < Duration::from_secs(15), "{took:?}");
     assert_eq!(did["sent"], json!([]), "{did}");
 }
+
+/// A Codex rollout's first records, its first message last.
+const CODEX_MESSAGE: &str = "{\"type\":\"session_meta\",\"payload\":{}}\n\
+     {\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\"}}\n";
+
+impl Home {
+    fn codex(&self, bin: &Path, session: Option<&str>, args: &[&str]) -> Output {
+        let mut command = self.command();
+        command
+            .args(["bridge", "codex"])
+            .args(args)
+            .env("PATH", bin);
+        if let Some(session) = session {
+            command.env("GODEL_PATH", session);
+        }
+        command.output().unwrap()
+    }
+
+    /// The arguments `bridge codex` gave the stand-in after its `-c`
+    /// overrides, and the overrides.
+    fn codex_given(&self) -> (Vec<String>, Vec<String>) {
+        let args = self.read("args");
+        let mut args: Vec<String> = args.lines().map(str::to_owned).collect();
+        let mut config = Vec::new();
+        while args.first().is_some_and(|arg| arg == "-c") {
+            config.push(args.remove(1));
+            args.remove(0);
+        }
+        (config, args)
+    }
+
+    /// Runs `bridge <verb> codex` as the session with Codex's hook input for
+    /// `event`, with the fields in `more`, and gives what it printed.
+    fn codex_hook(&self, verb: &str, event: &str, more: Value) -> String {
+        let mut input = json!({"hook_event_name": event, "cwd": "/", "model": "gpt"});
+        for (key, value) in more.as_object().unwrap() {
+            input[key] = value.clone();
+        }
+        let mut child = self
+            .command()
+            .args(["bridge", verb, "codex"])
+            .env("GODEL_PATH", SESSION)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(input.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        text(&output)
+    }
+}
+
+#[test]
+fn codex_execs_the_agent_with_its_hooks() {
+    let home = Home::new();
+    let bin = home.agent_named("codex");
+    let inside = home.codex(&bin, Some(SESSION), &["--model", "x"]);
+    assert!(inside.status.success(), "{inside:?}");
+    let (config, rest) = home.codex_given();
+    assert_eq!(rest, ["--model", "x"]);
+    assert!(
+        config.iter().any(|c| c.starts_with("hooks.SessionStart=")),
+        "{config:?}"
+    );
+    let program = env!("CARGO_BIN_EXE_godel");
+    assert!(
+        config
+            .iter()
+            .all(|c| c.contains(&format!("{program} bridge hook codex"))),
+        "{config:?}"
+    );
+    // Outside a session Codex runs as it is.
+    let outside = home.codex(&bin, None, &["--model", "x"]);
+    assert!(outside.status.success(), "{outside:?}");
+    assert_eq!(home.read("args"), "--model\nx\n");
+}
+
+#[test]
+fn a_missing_codex_exits_127() {
+    let home = Home::new();
+    let empty = home.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let output = home.codex(&empty, Some(SESSION), &[]);
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+}
+
+#[test]
+fn codex_moments_reach_the_real_hub() {
+    let mut home = Home::new();
+    home.start();
+    let printed = home.codex_hook("hook", "SessionStart", json!({"source": "startup"}));
+    // Codex reads plain text as the model's context, and takes no title.
+    assert!(printed.contains("You run in godel as /notes."), "{printed}");
+    assert!(!printed.trim_start().starts_with('{'), "{printed}");
+    assert_eq!(home.latest("status"), json!({"state": "idle"}));
+
+    home.codex_hook("hook", "UserPromptSubmit", json!({"turn_id": "t1"}));
+    home.codex_hook("hook", "PermissionRequest", json!({"tool_name": "Bash"}));
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "waiting", "waiting_on": "Bash", "worked": false})
+    );
+    home.codex_hook("hook", "PostToolUse", json!({"tool_name": "Bash"}));
+    assert_eq!(
+        home.codex_hook("hook", "Stop", json!({"stop_hook_active": false})),
+        ""
+    );
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "done", "report": "missing"})
+    );
+    home.codex_hook("hook", "UserPromptSubmit", json!({}));
+    home.codex_hook("hook", "Interrupt", json!({}));
+    assert_eq!(
+        home.latest("status"),
+        json!({"state": "done", "report": "ok"})
+    );
+    home.codex_hook("hook", "SessionEnd", json!({"reason": "other"}));
+    assert_eq!(home.latest("status"), json!({"state": "ended"}));
+}
+
+#[test]
+fn a_reopened_codex_session_resumes_its_conversation() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent_named("codex");
+    let rollout = home.transcript_of("rollout.jsonl", CODEX_MESSAGE);
+    home.codex_hook(
+        "hook",
+        "SessionStart",
+        json!({"session_id": C1, "transcript_path": rollout}),
+    );
+    assert!(
+        home.codex(&bin, Some(SESSION), &["--model", "x"])
+            .status
+            .success()
+    );
+    assert_eq!(home.codex_given().1, ["resume", C1, "--model", "x"]);
+    assert_eq!(home.latest("conversation")["resuming"], json!(true));
+
+    // A resume Codex refused, which fired no start, is not tried again.
+    assert!(home.codex(&bin, Some(SESSION), &[]).status.success());
+    assert!(home.codex_given().1.is_empty());
+
+    // A subcommand of the user's own runs as given.
+    home.codex_hook(
+        "hook",
+        "SessionStart",
+        json!({"session_id": C1, "transcript_path": rollout}),
+    );
+    assert!(
+        home.codex(&bin, Some(SESSION), &["exec", "hi"])
+            .status
+            .success()
+    );
+    assert_eq!(home.codex_given().1, ["exec", "hi"]);
+
+    // A rollout holding no message, in Codex's shape, starts fresh; a Claude
+    // Code transcript's message is none of Codex's.
+    let empty = home.transcript_of("c2.jsonl", MESSAGE);
+    home.codex_hook(
+        "hook",
+        "UserPromptSubmit",
+        json!({"session_id": C2, "transcript_path": empty}),
+    );
+    assert!(home.codex(&bin, Some(SESSION), &[]).status.success());
+    assert!(home.codex_given().1.is_empty());
+}
+
+#[test]
+fn codexs_line_publishes_the_usage_its_rollout_holds() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_hook("hook", "SessionStart", json!({}));
+    let count = json!({"type": "event_msg", "payload": {"type": "token_count",
+        "info": {"last_token_usage": {"total_tokens": 12_000}, "model_context_window": 100_000},
+        "rate_limits": {
+            "primary": {"used_percent": 21.0, "window_minutes": 300},
+            "secondary": {"used_percent": 3.0, "window_minutes": 10080}}}});
+    let rollout = home.transcript_of("rollout.jsonl", &format!("{CODEX_MESSAGE}{count}\n"));
+    let printed = home.codex_hook("line", "Stop", json!({"transcript_path": rollout}));
+    // Codex reads a Stop hook's output, so the line prints nothing.
+    assert_eq!(printed, "");
+    assert_eq!(
+        home.latest("usage"),
+        json!({"cost_usd": null, "context_pct": 12.0, "limit_5h": 21.0, "limit_week": 3.0})
+    );
+    // A rollout with no usage in its tail leaves the known one.
+    let none = home.transcript_of("none.jsonl", CODEX_MESSAGE);
+    home.codex_hook("line", "Interrupt", json!({"transcript_path": none}));
+    assert_eq!(home.latest("usage")["context_pct"], json!(12.0));
+
+    // In a rollout longer than the part read, its last count is still found,
+    // whatever character the read begins inside.
+    let pad = format!("{{\"pad\":\"{}\"}}\n", "é".repeat(4_000));
+    let long = format!(
+        "{}{}\n",
+        pad.repeat(200),
+        count.to_string().replace("12000", "50000")
+    );
+    let rollout = home.transcript_of("long.jsonl", &long);
+    home.codex_hook("line", "Stop", json!({"transcript_path": rollout}));
+    assert_eq!(home.latest("usage")["context_pct"], json!(50.0));
+}
