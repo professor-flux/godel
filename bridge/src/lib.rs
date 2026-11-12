@@ -1,4 +1,4 @@
-//! The bridge: ties one agent CLI to godel through the hub.
+//! The bridge: ties an agent CLI, Claude Code or opencode, to godel through the hub.
 //!
 //! It records a session's state as the harness reports moments, tells the
 //! agent what to publish, and names the session in the agent after its label.
@@ -9,6 +9,7 @@ mod conversation;
 mod guide;
 mod moment;
 mod name;
+pub mod opencode;
 pub mod pi;
 mod settings;
 mod told;
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wire::{Path, Segment, schema_of};
 
-pub use conversation::{Conversation, is_message, resumes};
+pub use conversation::{Conversation, is_message, names_opencode, resumes};
 pub use guide::page;
 pub use moment::{EVENTS, Moment};
 pub use name::{Named, Place, Retitle, Sibling, answer, reads_name, retitle, shown, titles};
@@ -132,8 +133,9 @@ impl Usage {
         }
     }
 
-    /// The usage the pi extension sends, already in this shape.
-    pub fn read_pi(input: &Value) -> Usage {
+    /// The usage opencode's plugin or pi's extension sends, already in this
+    /// shape; neither reports plan limits, so those stay absent.
+    pub fn read_sent(input: &Value) -> Usage {
         let number = |key: &str| input.get(key).and_then(Value::as_f64);
         Usage {
             cost_usd: number("cost_usd"),
@@ -526,4 +528,19 @@ pub async fn line<T: Topics>(topics: &mut T, session: &Session, usage: &Usage) -
     // The line shows whatever the hub does.
     let _ = topics.publish(&session.topic("usage"), value).await;
     usage.line(session)
+}
+
+/// What the hook prints for a moment opencode's plugin sent: as [`said`], in
+/// the shape the plugin reads.
+pub fn said_opencode(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+    shown: Option<&str>,
+) -> Option<String> {
+    let named = place.map(|place| &place.named);
+    let told = held.map(|held| told(session, named, held));
+    let title = retitle(moment, named, shown).map(|retitle| retitle.title().to_owned());
+    opencode::answer(told, title)
 }

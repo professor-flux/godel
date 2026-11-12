@@ -874,6 +874,201 @@ fn godel_help_names_the_guide() {
     assert!(!help.contains("godel bridge"), "{help}");
 }
 
+/// An opencode session id, opencode's own shape.
+const OWNED: &str = "ses_0123456789abcdefghijklmn";
+
+impl Home {
+    /// A stand-in `opencode` that records its arguments and the bridge's
+    /// environment.
+    fn opencode_agent(&self) -> PathBuf {
+        let bin = self.dir.path().join("openbin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("opencode");
+        let out = self.dir.path().display();
+        let body = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {out}/args\n\
+             printf '%s' \"${{OPENCODE_CLI_CONFIG_CONTENT:-}}\" > {out}/config\n\
+             printf '%s' \"${{GODEL_OPENCODE_SESSION:-}}\" > {out}/session\n"
+        );
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deadline = Instant::now() + WAIT;
+        let ran = loop {
+            match Command::new(&script).stdin(Stdio::null()).status() {
+                Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                    assert!(Instant::now() < deadline, "the stand-in stayed busy");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                ran => break ran.unwrap(),
+            }
+        };
+        assert!(ran.success());
+        for name in ["args", "config", "session"] {
+            std::fs::remove_file(self.dir.path().join(name)).unwrap();
+        }
+        bin
+    }
+
+    /// Runs `bridge opencode` with `bin` on `PATH`.
+    fn opencode(&self, bin: &Path, session: Option<&str>, args: &[&str]) -> Output {
+        let mut command = self.command();
+        command
+            .args(["bridge", "opencode"])
+            .args(args)
+            .env("PATH", bin);
+        if let Some(session) = session {
+            command.env("GODEL_PATH", session);
+        }
+        command.output().unwrap()
+    }
+
+    /// Keeps `id` as the session's conversation, as an opencode start would.
+    fn conversation(&self, id: &str) {
+        let topic = format!("{SESSION}/conversation");
+        let schema = json!({"kind": "State", "shape": {"type": "object"}}).to_string();
+        self.as_session(&["hub", "declare", &topic, &schema]);
+        self.as_session(&[
+            "hub",
+            "publish",
+            &topic,
+            &json!({"session": id}).to_string(),
+        ]);
+    }
+}
+
+#[test]
+fn opencode_execs_the_agent() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.opencode_agent();
+    assert!(
+        home.opencode(&bin, Some(SESSION), &["--model", "x"])
+            .status
+            .success()
+    );
+    let args: Vec<String> = home.read("args").lines().map(str::to_owned).collect();
+    assert_eq!(args[0], "--standalone");
+    assert_eq!(args[1], "--session");
+    assert!(args[2].starts_with("ses_"), "{args:?}");
+    assert_eq!(&args[3..], ["--model", "x"]);
+    assert_eq!(home.read("session"), args[2]);
+}
+
+#[test]
+fn a_missing_opencode_exits_127() {
+    let home = Home::new();
+    let empty = home.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(
+        home.opencode(&empty, Some(SESSION), &[]).status.code(),
+        Some(127)
+    );
+}
+
+#[test]
+fn opencode_runs_without_godel() {
+    let home = Home::new();
+    assert!(
+        home.opencode(&home.opencode_agent(), None, &[])
+            .status
+            .success()
+    );
+    assert_eq!(home.read("config"), "");
+    assert_eq!(home.read("session"), "");
+}
+
+#[test]
+fn the_plugin_lands_in_the_runtime_dir() {
+    let mut home = Home::new();
+    home.start();
+    assert!(
+        home.opencode(&home.opencode_agent(), Some(SESSION), &[])
+            .status
+            .success()
+    );
+    let config: Value = serde_json::from_str(&home.read("config")).unwrap();
+    let dir = PathBuf::from(config["plugins"][0].as_str().unwrap());
+    assert!(
+        dir.starts_with(home.dir.path().join("run")),
+        "{}",
+        dir.display()
+    );
+    let package: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
+    assert_eq!(package["exports"]["./tui"], "./tui.js");
+    assert!(
+        std::fs::read_to_string(dir.join("tui.js"))
+            .unwrap()
+            .contains("GODEL_OPENCODE_SESSION")
+    );
+}
+
+#[test]
+fn opencode_resumes_its_session() {
+    let mut home = Home::new();
+    home.start();
+    home.conversation(OWNED);
+    assert!(
+        home.opencode(&home.opencode_agent(), Some(SESSION), &[])
+            .status
+            .success()
+    );
+    assert_eq!(home.read("session"), OWNED);
+    assert_eq!(
+        home.read("args").lines().collect::<Vec<_>>(),
+        ["--standalone", "--session", OWNED]
+    );
+}
+
+#[test]
+fn a_conversation_the_args_name_wins() {
+    let mut home = Home::new();
+    home.start();
+    home.conversation(OWNED);
+    assert!(
+        home.opencode(&home.opencode_agent(), Some(SESSION), &["-c"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        home.read("args").lines().collect::<Vec<_>>(),
+        ["--standalone", "-c"]
+    );
+    assert_eq!(home.read("session"), "");
+}
+
+#[test]
+fn opencode_line_publishes_its_usage() {
+    let mut home = Home::new();
+    home.start();
+    home.moment("SessionStart");
+    let usage = json!({"agent": "opencode", "cost_usd": 0.25, "context_pct": 40.0});
+    let shown = home.verb(Some(SESSION), "line", &usage);
+    assert!(shown.status.success(), "{shown:?}");
+    assert!(text(&shown).starts_with("/notes"), "{shown:?}");
+    assert_eq!(home.latest("usage")["cost_usd"], json!(0.25));
+    assert_eq!(home.latest("usage")["context_pct"], json!(40.0));
+}
+
+#[test]
+fn a_run_that_owns_no_id_inherits_none() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.opencode_agent();
+    let output = home
+        .command()
+        .args(["bridge", "opencode", "-c"])
+        .env("PATH", &bin)
+        .env("GODEL_PATH", SESSION)
+        .env("OPENCODE_CLI_CONFIG_CONTENT", "outer")
+        .env("GODEL_OPENCODE_SESSION", "ses_outer")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(home.read("config"), "");
+    assert_eq!(home.read("session"), "");
+}
+
 /// What a pi session file's first records look like, its first message last.
 const PI_MESSAGE: &str = "{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"cwd\":\"/\"}\n\
      {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";

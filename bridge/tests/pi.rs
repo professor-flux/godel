@@ -97,7 +97,7 @@ fn a_pi_conversation_is_its_session_id_and_file() {
     input["session_file"] = json!("/s/c1.jsonl");
     assert_eq!(
         pi::conversation(&input),
-        Some(Conversation {
+        Some(Conversation::Claude {
             id: C1.into(),
             transcript: "/s/c1.jsonl".into(),
             resuming: false,
@@ -133,7 +133,7 @@ fn a_pi_message_is_a_user_or_assistant_record() {
 }
 
 fn kept() -> Conversation {
-    Conversation {
+    Conversation::Claude {
         id: C1.into(),
         transcript: "/s/c1.jsonl".into(),
         resuming: false,
@@ -188,7 +188,7 @@ fn what_the_hook_prints_for_pi_is_one_object() {
 fn pis_usage_is_its_cost_and_context() {
     let input = json!({"agent": "pi", "cost_usd": 0.42, "context_pct": 17.5});
     assert_eq!(
-        Usage::read_pi(&input),
+        Usage::read_sent(&input),
         Usage {
             cost_usd: Some(0.42),
             context_pct: Some(17.5),
@@ -196,7 +196,7 @@ fn pis_usage_is_its_cost_and_context() {
             limit_week: None,
         }
     );
-    assert_eq!(Usage::read_pi(&json!({"agent": "pi"})), Usage::default());
+    assert_eq!(Usage::read_sent(&json!({"agent": "pi"})), Usage::default());
 }
 
 #[test]

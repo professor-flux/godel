@@ -119,8 +119,8 @@ pub fn resumes(args: &[String], conversation: Option<&Conversation>) -> Vec<Stri
             .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
     };
     match conversation {
-        Some(conversation) if !args.iter().any(names) => {
-            vec!["--session".to_owned(), conversation.transcript.clone()]
+        Some(Conversation::Claude { transcript, .. }) if !args.iter().any(names) => {
+            vec!["--session".to_owned(), transcript.clone()]
         }
         _ => Vec::new(),
     }

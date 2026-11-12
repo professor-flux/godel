@@ -168,7 +168,7 @@ pub enum Effect {
 /// The agents a new session may run, each the word `godel bridge` takes,
 /// in the order Tab moves through them; the first is offered until one is
 /// started.
-const AGENTS: [&str; 2] = ["claude", "pi"];
+const AGENTS: [&str; 3] = ["claude", "pi", "opencode"];
 
 /// An agent a new session runs: one of `AGENTS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

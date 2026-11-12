@@ -258,7 +258,7 @@ async fn no_hub_still_tells_the_rules() {
 async fn a_conversation_is_kept_after_the_status() {
     let stand = Stand::start().await;
     let session = session();
-    let conversation = Conversation {
+    let conversation = Conversation::Claude {
         id: "0c72da8c-b336-4d38-9d45-ecde1d4decd9".into(),
         transcript: "/t/c1.jsonl".into(),
         resuming: false,
@@ -287,7 +287,7 @@ async fn a_refused_declare_leaves_the_others() {
         .unwrap()
         .declared
         .insert("/notes/tasks".into(), vec![json!({"kind": "Series"})]);
-    let conversation = Conversation {
+    let conversation = Conversation::Claude {
         id: "0c72da8c-b336-4d38-9d45-ecde1d4decd9".into(),
         transcript: "/t/c1.jsonl".into(),
         resuming: false,

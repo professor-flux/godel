@@ -6,18 +6,24 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
 use bridge::{
-    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, is_message, line, pi,
-    place, resumes, run, said, said_pi, settings, shown,
+    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, is_message, line,
+    names_opencode,
+    opencode::{self, file_name, plugin},
+    pi, place, resumes, run, said, said_opencode, said_pi, settings, shown,
 };
 use bridge_names_workspaces::WorkspacesNames;
 use bridge_topics_hub::HubTopics;
-use serde_json::Value;
+use serde_json::{Value, json};
 use wire::{Build, Path};
 use wire_rpc_socket::socket_path;
 
 /// The agent CLIs a session runs.
-const AGENT: &str = "claude";
+const CLAUDE: &str = "claude";
+const OPENCODE: &str = "opencode";
 const PI: &str = "pi";
+/// The package that makes opencode load the plugin as its TUI part.
+const PACKAGE: &str =
+    "{\"name\":\"godel-opencode\",\"type\":\"module\",\"exports\":{\"./tui\":\"./tui.js\"}}";
 /// How many of a transcript's records, and bytes, are read for a message; its
 /// first message comes within its first few records.
 const RECORDS_READ: usize = 1000;
@@ -31,7 +37,7 @@ const USAGE: u8 = 64;
 
 /// Whether `word` is a verb of the bridge's.
 pub fn asks(word: &str) -> bool {
-    ["claude", "pi", "hook", "line"].contains(&word)
+    ["claude", "opencode", "pi", "hook", "line"].contains(&word)
 }
 
 /// The session this process runs for, if any.
@@ -60,7 +66,7 @@ fn given() -> Option<Value> {
 /// Becomes the agent, with the bridge's settings inside a session and
 /// unchanged outside one. Inside one it resumes the session's conversation.
 pub async fn claude(args: &[String], build: Build) -> ExitCode {
-    let mut agent = Command::new(AGENT);
+    let mut agent = Command::new(CLAUDE);
     if let Some(session) = session()
         && let Ok(program) = std::env::current_exe()
     {
@@ -73,7 +79,7 @@ pub async fn claude(args: &[String], build: Build) -> ExitCode {
         agent.args(resumes(args, kept.as_ref()));
     }
     let error = agent.args(args).exec();
-    eprintln!("{AGENT} cannot be run: {error}");
+    eprintln!("{CLAUDE} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
 }
 
@@ -110,12 +116,7 @@ fn extension(program: &str) -> std::io::Result<std::path::PathBuf> {
         .ok_or_else(|| std::io::Error::other("no runtime directory"))?;
     std::fs::create_dir_all(dir)?;
     let file = dir.join(pi::file_name(&text));
-    if std::fs::read_to_string(&file).is_ok_and(|held| held == text) {
-        return Ok(file);
-    }
-    let partial = dir.join(format!("{}.{}", pi::file_name(&text), std::process::id()));
-    std::fs::write(&partial, &text)?;
-    std::fs::rename(&partial, &file)?;
+    write_whole(&file, &text)?;
     Ok(file)
 }
 
@@ -129,16 +130,21 @@ async fn conversation(
 ) -> Option<Conversation> {
     let mut topics = topics(session, build)?;
     let entry = topics.latest(&session.conversation()).await.ok()??;
-    let kept = Conversation::held(&entry.value)?;
-    if !holds_a_message(std::path::Path::new(&kept.transcript), is_message) {
+    let held = Conversation::held(&entry.value)?;
+    let Conversation::Claude { transcript, .. } = &held else {
+        return None;
+    };
+    if !holds_a_message(std::path::Path::new(transcript), is_message) {
         return None;
     }
-    if let Ok(begun) = serde_json::to_value(kept.begun()) {
+    if let Some(begun) = held.begun()
+        && let Ok(value) = serde_json::to_value(begun)
+    {
         // Unmarked, it is resumed all the same: a refusal then costs a start
         // more, where a fresh start would lose the conversation.
-        let _ = topics.publish(&session.conversation(), begun).await;
+        let _ = topics.publish(&session.conversation(), value).await;
     }
-    Some(kept)
+    Some(held)
 }
 
 /// Whether the transcript at `path` is a plain file with a message among its
@@ -163,8 +169,14 @@ pub async fn hook(build: Build) -> ExitCode {
     let (Some(session), Some(event)) = (session(), given()) else {
         return ExitCode::SUCCESS;
     };
+    let from_opencode = opencode::is_opencode(&event);
     let from_pi = pi::is_pi(&event);
-    let (moment, conversation) = if from_pi {
+    let (moment, conversation) = if from_opencode {
+        let moment = std::env::var("GODEL_OPENCODE_SESSION")
+            .ok()
+            .and_then(|owned| opencode::moment(&event, &owned));
+        (moment, opencode::conversation(&event))
+    } else if from_pi {
         (pi::moment(&event), pi::conversation(&event))
     } else {
         (Moment::read(&event), Conversation::read(&event))
@@ -182,7 +194,13 @@ pub async fn hook(build: Build) -> ExitCode {
         place(&mut names, &session, &moment).await
     };
     let (held, place) = tokio::join!(held, place);
-    let say = if from_pi { said_pi } else { said };
+    let say = if from_opencode {
+        said_opencode
+    } else if from_pi {
+        said_pi
+    } else {
+        said
+    };
     let said = say(
         &session,
         &moment,
@@ -235,8 +253,8 @@ pub async fn status_line(build: Build) -> ExitCode {
         && let Some(input) = given()
         && let Some(mut topics) = topics(&session, build)
     {
-        let usage = if pi::is_pi(&input) {
-            Usage::read_pi(&input)
+        let usage = if opencode::is_opencode(&input) || pi::is_pi(&input) {
+            Usage::read_sent(&input)
         } else {
             Usage::read(&input)
         };
@@ -244,4 +262,102 @@ pub async fn status_line(build: Build) -> ExitCode {
         let _ = writeln!(std::io::stdout(), "{shown}");
     }
     ExitCode::SUCCESS
+}
+
+/// Becomes opencode, with the bridge's TUI plugin inside a session and
+/// unchanged outside one. Inside one it resumes the session's conversation.
+pub async fn opencode(args: &[String], build: Build) -> ExitCode {
+    let mut agent = Command::new(OPENCODE);
+    if session().is_some() {
+        // The user's shared server is theirs, and its port may be taken by a
+        // session of their own; a godel session gets a private one.
+        agent
+            .arg("--standalone")
+            // A run that owns no id must not inherit one from the caller.
+            .env_remove("OPENCODE_CLI_CONFIG_CONTENT")
+            .env_remove("GODEL_OPENCODE_SESSION");
+    }
+    if let Some(session) = session()
+        && !names_opencode(args)
+    {
+        let kept = kept_opencode(&session, build).await;
+        let id = kept
+            .as_ref()
+            .map_or_else(minted, |kept| kept.id().to_owned());
+        if let Ok(program) = std::env::current_exe() {
+            match plugin_dir(&program.to_string_lossy()) {
+                Ok(dir) => {
+                    let config = json!({"plugins": [dir]}).to_string();
+                    agent.env("OPENCODE_CLI_CONFIG_CONTENT", config);
+                }
+                // opencode still runs, as it would outside godel.
+                Err(error) => eprintln!("godel's plugin for opencode cannot be written: {error}"),
+            }
+        }
+        agent
+            .env("GODEL_OPENCODE_SESSION", &id)
+            .arg("--session")
+            .arg(&id);
+    }
+    let error = agent.args(args).exec();
+    eprintln!("{OPENCODE} cannot be run: {error}");
+    ExitCode::from(NOT_RUN)
+}
+
+/// The opencode conversation the session last ran; none where it kept none, or
+/// kept another harness's.
+async fn kept_opencode(session: &Session, build: Build) -> Option<Conversation> {
+    let mut topics = topics(session, build)?;
+    let entry = topics.latest(&session.conversation()).await.ok()??;
+    match Conversation::held(&entry.value)? {
+        held @ Conversation::Opencode { .. } => Some(held),
+        _ => None,
+    }
+}
+
+/// The plugin's directory, written whole beside its place and renamed there, so
+/// no start reads half of it.
+fn plugin_dir(program: &str) -> std::io::Result<std::path::PathBuf> {
+    let text = plugin(program);
+    let socket = socket_path("hub")?;
+    let runtime = socket
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no runtime directory"))?;
+    let dir = runtime.join(file_name(&text));
+    std::fs::create_dir_all(&dir)?;
+    write_whole(&dir.join("tui.js"), &text)?;
+    write_whole(&dir.join("package.json"), PACKAGE)?;
+    Ok(dir)
+}
+
+/// Writes `text` to `path`, whole before it is renamed there.
+fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).is_ok_and(|held| held == text) {
+        return Ok(());
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("part");
+    let partial = path.with_file_name(format!("{name}.{}", std::process::id()));
+    std::fs::write(&partial, text)?;
+    std::fs::rename(&partial, path)
+}
+
+/// A fresh opencode session id: `ses_` and 24 alphanumerics, the shape opencode
+/// accepts and [`Conversation::held`] reads back.
+fn minted() -> String {
+    const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+    let mut state = nanos ^ (u64::from(std::process::id()) << 32) | 1;
+    let mut id = String::from("ses_");
+    for _ in 0..24 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        id.push(ALPHABET[(state >> 33) as usize % ALPHABET.len()] as char);
+    }
+    id
 }

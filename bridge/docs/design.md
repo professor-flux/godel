@@ -1,6 +1,6 @@
 # bridge — design
 
-The bridge connects an agent CLI, Claude Code or [pi](#pi), to godel. It records a session's
+The bridge connects an agent CLI, Claude Code, [pi](#pi) or opencode, to godel. It records a session's
 state in the hub as the session runs, and it teaches the agent to publish what
 only the agent knows: its reports, its tasks and its memories. So the hub holds
 what the user needs to come back to a session after a break
@@ -30,6 +30,14 @@ claude ── a moment ──▶ godel bridge hook ── status, turn, conversa
 agent  ── godel guide ◀── its place ◀── workspaces; its siblings' status ◀── hub
 ```
 
+opencode's TUI runs the same hook and line as its own plugin's calls:
+
+```
+opencode ── a plugin event ──▶ godel bridge hook ── status, turn, conversation ──▶ hub
+        ◀── told, title ─────────┴─────────── the session's label ◀── workspaces
+        ── a turn ends ──────▶ godel bridge line ── usage ─────────▶ hub
+```
+
 ## 1. Contract
 
 ### Commands
@@ -37,16 +45,19 @@ agent  ── godel guide ◀── its place ◀── workspaces; its siblings
 ```
 godel bridge claude [arg…]   exec claude with the session's settings, resuming its
                              conversation, passing arg… on
+godel bridge opencode [arg…] exec opencode with the session's TUI plugin and its
+                             conversation, passing arg… on
 godel bridge hook            read one moment from stdin; print what the agent is told,
                              and the title it takes
-godel bridge line            read the status line's input from stdin; print the line
+godel bridge line            read the harness's usage from stdin; print the line
 godel bridge pi [arg…]       exec pi with the session's extension; see pi
 godel guide                  print the guide's page for the session GODEL_PATH names
 ```
 
-A new session runs `godel bridge <agent>`, its agent `claude` or `pi`, so a kept
-session starts the same way again, with what the build that starts it gives the
-agent: claude's settings, or pi's extension, as pi below says. Inside a session
+A new session runs `godel bridge <agent>`, its agent `claude`, `pi` or `opencode`,
+so a kept session starts the same way again, with what the build that starts it
+gives the agent: claude's settings, pi's extension, or opencode's plugin, as their
+sections below say. Inside a session
 `claude` resumes the conversation `<session>/conversation` keeps,
 with `--resume <id>`
 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md)), while that
@@ -104,21 +115,22 @@ Report { summary : Text, produced : Text, checks : Text, needs_you : Text }
 Tasks  { tasks : [Task] }
 Task   { title : Text, state : Todo | Doing | Blocked | Done }
 Memory = Kept { title : Text, text : Text } | Deleted
-Conversation { id : Text, transcript : Text, resuming : Bool }
+Conversation = Claude { id : Text, transcript : Text, resuming : Bool }
+             | Opencode { session : Text }
 ```
 
 | term | definition |
 |---|---|
 | `worked` | whether a tool ran in this turn |
-| `id` | the harness's `session_id`, a UUID: anything else reads as none |
+| `id` | Claude Code's or pi's `session_id`, a UUID, or opencode's `session`, `ses_` and 24 alphanumerics: anything else reads as none |
 | `transcript` | the harness's `transcript_path`, the file the conversation is kept in |
 | `resuming` | whether `claude` began a resume of it that has not started; absent reads as `false` |
 | a message | a transcript record whose `type` is `user` or `assistant` |
 | `Mark` | `Missing` when a tool ran in the turn and no report's `Seq` follows `turn`'s |
 | `needs_you` | what is the user's to do, or empty |
-| `Usage` | what the harness's [status line](https://code.claude.com/docs/en/statusline.md) gives; a limit is absent until the first reply, and on plans that do not report it |
+| `Usage` | what the harness gives: Claude Code's [status line](https://code.claude.com/docs/en/statusline.md), or pi's or opencode's cost and context share; a limit is absent until known, and where the harness does not report it |
 
-### Moments
+### Claude Code's moments
 
 | harness event ([hooks](https://code.claude.com/docs/en/hooks.md)) | the bridge |
 |---|---|
@@ -135,6 +147,47 @@ is told again each time. Only the session's own moments count: a moment that
 carries a subagent's `agent_id` is ignored, so background work never moves `status`.
 `UserPromptSubmit` declares the topics too, since a declare of the same shape
 changes nothing, so a lost `SessionStart` does not leave them undeclared.
+
+### opencode's moments
+
+opencode is bridged by a TUI plugin, not by hook settings. `godel bridge opencode`
+writes the plugin under godel's runtime directory, named after a hash of its text,
+and execs `opencode --standalone --session <id>`, with
+`OPENCODE_CLI_CONFIG_CONTENT` naming the plugin and `GODEL_OPENCODE_SESSION` the
+session it owns. A private server is the session's, since the user's shared one is
+theirs and its port may be taken by a session of their own.
+
+| opencode event | the plugin forwards |
+|---|---|
+| plugin setup | `session_started` |
+| `session.inbox.enqueued` of a user's message | `prompt` |
+| `permission.asked` | `permission_asked`, with `tool` as `title`, `type` or `a tool` |
+| `session.tool.success`, `.failed` | `tool_end` |
+| `session.execution.succeeded` | `turn_end` |
+| `session.execution.failed`, `.interrupted`, `session.error` | `turn_failed` |
+| `session.compaction.ended` | `compacted` |
+| plugin cleanup, `session.deleted` | `session_end` |
+
+Each event carries the session's id and a `parent`, null for the session's own. The
+plugin forwards and carries no rule: the bridge maps the names, refuses an event of
+another session or a child's, and decides what to publish, so every rule is a pure
+Rust function. A call that has not ended in 5 s is killed, so a stuck hook never
+holds up opencode.
+
+The plugin applies the hook's answer: `told` goes as one synthetic message once the
+session exists, and `title` is set on the session. opencode titles a session itself
+after its first turn, so the plugin re-asserts the label's title at each rename.
+
+Usage is published at each turn end: cost from `session.usage.updated`, and the
+context share from the last step's tokens over the model's context limit. It
+reports no plan limits, so those stay absent. Drawing the line in opencode's footer
+is deferred.
+
+`Conversation { session }` is kept at a start and a prompt. A reopen passes the
+kept id to `--session`, which continues it or creates it. An argument that names a
+conversation (`--session`, `-s`, `--continue`, `-c`, `--fork`) wins, and the bridge
+owns no id for that run: it loads no plugin, so it is not told, not titled and not
+recorded, and it leaves the kept conversation alone.
 
 ### The session's name
 
@@ -176,7 +229,8 @@ them:
 | `--help` on each call | when the agent asks | every call's full detail |
 
 The start text is five lines, then the tasks, last report and memories, as
-data:
+data, printed as a hook's context for Claude Code and sent as one synthetic message
+for opencode:
 
 ```
 You run in godel as <project>/<label> (<session>).   or <session> alone, unnamed
@@ -382,6 +436,15 @@ rules.
 | **pi's usage reaches the hub** | a pi session with no cost or context shown | `pis_usage_is_its_cost_and_context`, `pis_line_publishes_its_usage` |
 | **The extension's file follows its text** | two builds or two programs loading each other's extension | `the_extension_runs_the_program_it_names`, `the_extensions_name_follows_its_text` |
 | **A title and what is told go out as one object** | the harness reading the output as plain text and dropping the title | `a_title_is_printed_as_one_hook_output_object` |
+| **A usage is what the harness gives** | a status line read as opencode's usage, or the reverse | `the_status_line_publishes_usage`, `opencode_line_publishes_its_usage` |
+| **The opencode plugin acts only inside a godel session** | plain opencode publishing as the user | `the_plugin_needs_a_session`; the probe saw it inert without both variables |
+| **The opencode plugin acts only for its own session** | two opencode sessions, or a subagent, writing one status | `another_session_moves_nothing`, `a_child_session_moves_nothing` |
+| **A stuck hook never holds up opencode** | a hung hub | `the_plugin_bounds_every_call`: every call dies at 5 s |
+| **A kept opencode id is only an id** | a value in a session's reach read as a flag | `an_opencode_id_that_is_no_id_is_refused` |
+| **Every kept Claude conversation still reads** | an upgrade losing every open session's history | `a_held_conversation_reads_back` |
+| **opencode's rules are testable without opencode** | rules only a JS test could reach | the plugin forwards and decides nothing; every rule is in `bridge/src/opencode.rs`, and `bridge_core_is_pure` holds the core to types |
+| **An opencode session is named after its label** | opencode's own title replacing the label's | `the_plugin_undoes_a_rename` |
+| **The exit publishes `Ended`** | a closed session reading `Working` forever | `the_plugin_forwards_every_moment` (`session_end` on cleanup) |
 
 ## 3. Behaviour
 
@@ -577,6 +640,14 @@ report as they stand.
   imports nothing but `node:child_process`.
 - **The hub's store is not encrypted,** so a secret an agent publishes would sit
   in it; the rule against that is only text.
+- **opencode's `permission.asked` payload** is taken from the API schema (`title`,
+  `type`); no probe asked for a permission.
+- **A plugin cleanup means the TUI is going:** whether a reload also disposes the
+  plugin, letting a running session read `Ended`, is unverified.
+- **opencode's synthetic message** exists on the TUI client and carries the start
+  text; its rendering and lifetime in context were not inspected.
+- **opencode's TUI plugin API is young** (its OpenTUI peer moved 0.5 to 0.6); the
+  adapter is kept thin: it forwards, filters by session, and applies the answer.
 
 ## 5. Deferred
 
@@ -587,3 +658,7 @@ report as they stand.
 - The agent's calls as tools, through wire's `Describe`. Agents use
   `godel <part> <call>` until then.
 - The board, and a key on it that deletes a memory.
+- An opencode server-part plugin, if opencode ever exposes per-session config.
+- opencode's own todo tool feeding `<session>/tasks`.
+- opencode's usage line drawn in its footer.
+- Driving opencode over ACP.
