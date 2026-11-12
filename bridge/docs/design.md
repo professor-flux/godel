@@ -18,8 +18,9 @@ wire. Its core is a pure `step`; `bridge-topics-hub` fills its `Topics` port,
 `bridge-names-workspaces` its `Names` port, and `godel` drives it.
 
 ```
-frontend ── start ──▶ workspaces ──▶ godel bridge claude ◀── conversation ──▶ hub
+frontend ── start ──▶ workspaces ──▶ godel bridge <agent> ◀── conversation ──▶ hub
                                         └─ exec ─▶ claude, with hooks and status line,
+                                                   or pi, with its extension,
                                                    resuming the session's conversation
 
 claude ── a moment ──▶ godel bridge hook ── status, turn, conversation ──▶ hub
@@ -43,9 +44,11 @@ godel bridge pi [arg…]       exec pi with the session's extension; see pi
 godel guide                  print the guide's page for the session GODEL_PATH names
 ```
 
-`claude` is the command a new session runs, so a kept session starts the same
-way again, with the settings of the build that starts it. Inside a session it
-resumes the conversation `<session>/conversation` keeps, with `--resume <id>`
+A new session runs `godel bridge <agent>`, its agent `claude` or `pi`, so a kept
+session starts the same way again, with what the build that starts it gives the
+agent: claude's settings, or pi's extension, as pi below says. Inside a session
+`claude` resumes the conversation `<session>/conversation` keeps,
+with `--resume <id>`
 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md)), while that
 conversation's transcript is a plain file holding a message among its first
 1,000 records and 16 MiB. It first marks the conversation `resuming`, and the resumed
@@ -57,7 +60,7 @@ transcript is gone, is no plain file or holds no message, or where the hub does 
 agent starts a new conversation; nor where arg… name one themselves with
 `--resume`, `-r`, `--continue`, `-c`, `--session-id`, `--from-pr`, `--teleport`
 or `--cloud`, so the agent runs that one. `hook` and `line` are
-what those settings name, each with the session's path set in its own command:
+what claude's settings name, each with the session's path set in its own command:
 
 ```
 GODEL_PATH=<session> <godel> bridge hook

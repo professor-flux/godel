@@ -165,6 +165,31 @@ pub enum Effect {
     Exit(Option<String>),
 }
 
+/// The agents a new session may run, each the word `godel bridge` takes,
+/// in the order Tab moves through them; the first is offered until one is
+/// started.
+const AGENTS: [&str; 2] = ["claude", "pi"];
+
+/// An agent a new session runs: one of `AGENTS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Agent(&'static str);
+
+impl Agent {
+    /// The agent offered until one is started.
+    pub const FIRST: Agent = Agent(AGENTS[0]);
+
+    /// The word `godel bridge` takes for it.
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+
+    /// The agent after it, and after the last the first.
+    pub fn next(self) -> Agent {
+        let mut after = AGENTS.iter().skip_while(|a| **a != self.0).skip(1);
+        Agent(after.next().copied().unwrap_or(AGENTS[0]))
+    }
+}
+
 /// What a line typed at the foot is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -178,6 +203,9 @@ pub enum Field {
     SessionLabel(Path),
     /// The folder of a new session of this label in this project.
     SessionFolder(Path, Label),
+    /// The agent of a new session of this label and folder in this project,
+    /// chosen by Tab rather than typed, so its line stays empty.
+    SessionAgent(Path, Label, Folder, Agent),
     /// The new label of this project or process.
     Rename(Path),
 }
@@ -380,6 +408,8 @@ pub struct Model {
     pub(crate) focus: BTreeMap<Path, Path>,
     /// The session last chosen in each tab, to seat while it is there.
     pub(crate) seats: BTreeMap<Path, Path>,
+    /// The agent the next new session offers first: the last one started.
+    pub(crate) agent: Agent,
     /// Every path the tree watch has sent as a session, kept after it goes,
     /// so an ended session's place can be told from an ended plain's.
     pub(crate) sessions_seen: BTreeSet<Path>,
@@ -430,6 +460,7 @@ impl Model {
             root_asked: false,
             focus: BTreeMap::new(),
             seats: BTreeMap::new(),
+            agent: Agent::FIRST,
             sessions_seen: BTreeSet::new(),
             giving_way: BTreeMap::new(),
             pending: None,

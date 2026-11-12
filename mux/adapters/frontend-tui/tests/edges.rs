@@ -566,13 +566,14 @@ async fn a_session_reaches_workspaces() {
     assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
     let none = KeyModifiers::NONE;
     let ctrl_space = || press(KeyCode::Char(' '), KeyModifiers::CONTROL);
-    // To the project's tab, then a session in it.
+    // To the project's tab, then a session in it, of the agent offered first.
     let typed = [
         ctrl_space(),
         press(KeyCode::Char('t'), none),
         ctrl_space(),
         press(KeyCode::Char('a'), none),
         press(KeyCode::Char('s'), none),
+        press(KeyCode::Enter, none),
         press(KeyCode::Enter, none),
         press(KeyCode::Enter, none),
     ];

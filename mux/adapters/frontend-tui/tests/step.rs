@@ -45,6 +45,47 @@ fn sh() -> Command {
     Command::new("sh").arg("-i")
 }
 
+/// What a session of `agent` runs.
+fn bridge(agent: &str) -> Command {
+    Command::new("godel").arg("bridge").arg(agent)
+}
+
+/// The command of the start among `effects`.
+fn started(effects: &[Effect]) -> Command {
+    calls(effects)
+        .into_iter()
+        .find_map(|op| match op {
+            Op::Start { command, .. } => Some(command),
+            _ => None,
+        })
+        .expect("a start")
+}
+
+/// The agent the form offers, at its agent step for session `s` in `/g`,
+/// whose line holds no text.
+fn offered(model: &Model) -> &'static str {
+    match model.mode() {
+        Mode::Line(Field::SessionAgent(project, label, folder, agent), text) => {
+            assert_eq!((project, label.as_str()), (&p("/g"), "s"));
+            assert_eq!(folder.as_path().display().to_string(), "/repo");
+            assert!(text.is_empty(), "{text:?}");
+            agent.name()
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The keys to a new session `s`'s agent step, its label and folder taken.
+fn to_agent() -> Vec<Input> {
+    vec![
+        prefix(),
+        key('a'),
+        key('s'),
+        code(KeyCode::Enter),
+        code(KeyCode::Enter),
+    ]
+}
+
 fn changed(path: &str, status: Status) -> Input {
     Input::Watched(Event::Changed(Process {
         path: p(path),
@@ -1418,6 +1459,9 @@ fn a_session_starts_in_its_project_with_its_folder_and_is_seated() {
         &Mode::Line(Field::SessionFolder(p("/g"), label), "/repo".into())
     );
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started(&effects), bridge("claude"));
     let start = calls(&effects)
         .into_iter()
         .find(|op| matches!(op, Op::Start { .. }))
@@ -1449,6 +1493,51 @@ fn a_session_starts_in_its_project_with_its_folder_and_is_seated() {
     assert_eq!(model.pending(), None);
     assert_eq!(model.focus(), Some(&p("/g/k3")));
     assert_eq!(asked, Some(area_of(&model, &p("/g/k3"))), "the seat's area");
+}
+
+/// The agent step follows the folder: Tab moves to the next agent and from
+/// the last to the first, a key typed or a paste changes nothing, and Enter
+/// starts the session as `godel bridge <agent>`.
+#[test]
+fn a_session_runs_the_agent_chosen() {
+    let (model, effects) = feed(in_project(&[("/g/a", RUNNING)]), to_agent());
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(offered(&model), "claude");
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(offered(&model), "pi");
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(offered(&model), "claude");
+    let typed = [
+        code(KeyCode::Tab),
+        key('x'),
+        code(KeyCode::Backspace),
+        Input::Paste("claude".into()),
+    ];
+    let (model, effects) = feed(model, typed);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(offered(&model), "pi");
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started(&effects), bridge("pi"));
+    assert_eq!(model.mode(), &Mode::Work);
+}
+
+/// The form offers the agent of the last session this frontend asked to
+/// start, `claude` until it asks; an agent chosen and then cancelled is not
+/// kept.
+#[test]
+fn the_agent_last_started_is_offered_first() {
+    let mut cancelled = to_agent();
+    cancelled.extend([code(KeyCode::Tab), code(KeyCode::Esc)]);
+    let (model, effects) = feed(in_project(&[("/g/a", RUNNING)]), cancelled);
+    assert_eq!((calls(&effects), model.mode()), (vec![], &Mode::Work));
+    let (model, _) = feed(model, to_agent());
+    assert_eq!(offered(&model), "claude");
+    let (model, effects) = feed(model, [code(KeyCode::Tab), code(KeyCode::Enter)]);
+    assert_eq!(started(&effects), bridge("pi"));
+    let (model, _) = feed(model, to_agent());
+    assert_eq!(offered(&model), "pi");
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started(&effects), bridge("pi"));
 }
 
 /// A session goes in a project, so away from one it asks for one.
@@ -1506,6 +1595,7 @@ fn a_refused_session_leaves_no_tab_and_no_pending() {
         prefix(),
         key('a'),
         key('s'),
+        code(KeyCode::Enter),
         code(KeyCode::Enter),
         code(KeyCode::Enter),
     ];
@@ -2764,7 +2854,7 @@ fn col_of(model: &Model, path: &str) -> Option<u16> {
 fn new_session(model: Model) -> (Model, Option<Size>, Vec<Effect>) {
     let mut inputs = vec![prefix(), key('a')];
     inputs.extend("new".chars().map(key));
-    inputs.extend([code(KeyCode::Enter), code(KeyCode::Enter)]);
+    inputs.extend((0..3).map(|_| code(KeyCode::Enter)));
     let (model, effects) = feed(model, inputs);
     let start = calls(&effects)
         .into_iter()

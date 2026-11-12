@@ -11,7 +11,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Borders;
 use wire::Path;
 
-use super::model::{Mode, Model, Pane, PaneState};
+use super::model::{Field, Mode, Model, Pane, PaneState};
 
 /// What a foot item does when pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +121,11 @@ const LINE_ITEMS: &[Item] = &[
     item("Enter", "ok", Press::Key(KeyCode::Enter)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
+const AGENT_ITEMS: &[Item] = &[
+    item("Tab", "next agent", Press::Key(KeyCode::Tab)),
+    item("Enter", "start", Press::Key(KeyCode::Enter)),
+    item("Esc", "cancel", Press::Key(KeyCode::Esc)),
+];
 const CONFIRM_ITEMS: &[Item] = &[
     item("y", "end", Press::Key(KeyCode::Char('y'))),
     item("other", "cancels", Press::Key(KeyCode::Esc)),
@@ -147,6 +152,7 @@ fn items(model: &Model) -> &'static [Item] {
         Mode::Prefix => MENU_ITEMS,
         Mode::InPanel => PANEL_ITEMS,
         Mode::Arrange => ARRANGE_ITEMS,
+        Mode::Line(Field::SessionAgent(..), _) => AGENT_ITEMS,
         Mode::Line(..) => LINE_ITEMS,
         Mode::Confirm(_) => CONFIRM_ITEMS,
     }

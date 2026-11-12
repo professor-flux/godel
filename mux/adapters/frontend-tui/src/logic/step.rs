@@ -20,8 +20,8 @@ use workspaces::{
 use super::chrome::{MENU_ITEMS, Press, Spot, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
-    Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply, Retry,
-    Selection, TermSize, Tree, Wait, viewed_arrangement,
+    Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
+    Retry, Selection, TermSize, Tree, Wait, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -40,15 +40,12 @@ const PARTS: [&str; 9] = [
 const FIRST_WAIT: u64 = 100;
 /// The longest wait.
 const LAST_WAIT: u64 = 5000;
-/// What a new session runs, by name: the bridge, which becomes the agent.
-const SESSION_COMMAND: [&str; 3] = ["godel", "bridge", "claude"];
 /// The rows one notch of the wheel moves.
 const NOTCH: usize = 3;
 
-fn session_command() -> Command {
-    let [program, args @ ..] = SESSION_COMMAND;
-    args.iter()
-        .fold(Command::new(program), |c, arg| c.arg(*arg))
+/// What a new session of `agent` runs: the bridge, which becomes the agent.
+fn session_command(agent: Agent) -> Command {
+    Command::new("godel").arg("bridge").arg(agent.name())
 }
 
 /// The frontend of view `name` on a terminal of `size`, or why it cannot start.
@@ -205,6 +202,20 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         Mode::Prefix => in_menu(model, &key, fx),
         Mode::InPanel => in_panel(model, &key, fx),
         Mode::Arrange => in_arrange(model, &key, fx),
+        // The agent is chosen, not typed: Tab moves it, and keys typed do nothing.
+        Mode::Line(Field::SessionAgent(project, label, folder, agent), text) => {
+            let agent = if key.code == KeyCode::Tab {
+                agent.next()
+            } else {
+                agent
+            };
+            let field = Field::SessionAgent(project, label, folder, agent);
+            match key.code {
+                KeyCode::Enter => line_done(model, field, &text, fx),
+                KeyCode::Esc => {}
+                _ => model.mode = Mode::Line(field, text),
+            }
+        }
         Mode::Line(field, mut text) => match key.code {
             KeyCode::Enter => line_done(model, field, &text, fx),
             KeyCode::Esc => {}
@@ -844,21 +855,26 @@ fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) 
         }
         Field::SessionFolder(project, label) => {
             if let Some(folder) = folder_typed(model, text) {
-                // Laid out as the seat, by its label, as it will be once started.
-                let new = stand_in(model, &project);
-                let size = model
-                    .layout_seating(&new, label.as_str())
-                    .and_then(|l| area_of(&l, &new))
-                    .and_then(|a| size_of(&a));
-                fx.push(Effect::Call(Op::Start {
-                    parent: project,
-                    label,
-                    command: session_command(),
-                    kind: Kind::Session,
-                    folder: Some(folder),
-                    size,
-                }));
+                let field = Field::SessionAgent(project, label, folder, model.agent);
+                model.mode = Mode::Line(field, String::new());
             }
+        }
+        Field::SessionAgent(project, label, folder, agent) => {
+            model.agent = agent;
+            // Laid out as the seat, by its label, as it will be once started.
+            let new = stand_in(model, &project);
+            let size = model
+                .layout_seating(&new, label.as_str())
+                .and_then(|l| area_of(&l, &new))
+                .and_then(|a| size_of(&a));
+            fx.push(Effect::Call(Op::Start {
+                parent: project,
+                label,
+                command: session_command(agent),
+                kind: Kind::Session,
+                folder: Some(folder),
+                size,
+            }));
         }
         Field::Rename(path) => {
             if let Some(label) = label_typed(model, text)
@@ -922,6 +938,7 @@ fn start_line(model: &mut Model, workspace: &Path, text: &str, fx: &mut Vec<Effe
 fn on_paste(model: &mut Model, text: &str, fx: &mut Vec<Effect>) {
     match &mut model.mode {
         Mode::Work => send(model, |m| Some(encode_paste(text, m)), fx),
+        Mode::Line(Field::SessionAgent(..), _) => {}
         Mode::Line(_, line) => line.extend(text.chars().filter(|c| !c.is_control())),
         _ => {}
     }

@@ -165,6 +165,26 @@ fn wide_tabs(cols: u16) -> Model {
     )
 }
 
+/// From `wide_tabs`, the keys to the agent step of a new session `s` in
+/// the wide-named project.
+fn agent_step() -> Vec<Input> {
+    agent_step_of("s")
+}
+
+/// From `wide_tabs`, the keys to the agent step of a new session `label` in
+/// the wide-named project.
+fn agent_step_of(label: &str) -> Vec<Input> {
+    let mut keys = vec![
+        Input::Key(PREFIX),
+        letter('t'),
+        Input::Key(PREFIX),
+        letter('a'),
+    ];
+    keys.extend(label.chars().map(letter));
+    keys.extend([code(KeyCode::Enter), code(KeyCode::Enter)]);
+    keys
+}
+
 fn buffer_of(model: &Model, cols: u16) -> Buffer {
     let mut terminal = Terminal::new(TestBackend::new(cols, ROWS)).expect("a terminal");
     terminal.draw(|frame| draw(model, frame)).expect("a draw");
@@ -184,6 +204,7 @@ fn every_foot_item_is_pressed_where_it_is_drawn() {
         vec![error(), Input::Key(PREFIX), letter('m')],
         vec![Input::Key(PREFIX), letter('s')],
         vec![Input::Key(PREFIX), letter('e')],
+        agent_step(),
     ];
     for cols in 1..=130 {
         for inputs in &modes {
@@ -635,6 +656,76 @@ fn the_cursor_shows_only_where_keys_go() {
     assert_eq!(cursor(&work), (true, Position::new(LEFT + 1, TOP)));
     let panel = feed(work, [Input::Key(PREFIX), code(KeyCode::Char('p'))]);
     assert!(!cursor(&panel).0);
+}
+
+/// The agent step's foot names the agent and its keys, a press on its Tab
+/// moves to the next agent, and no cursor is drawn: the agent is chosen, not
+/// typed.
+#[test]
+fn the_agent_is_chosen_at_the_foot() {
+    let agent = |model: &Model| match model.mode() {
+        Mode::Line(Field::SessionAgent(.., agent), text) if text.is_empty() => agent.name(),
+        other => panic!("{other:?}"),
+    };
+    let foot_row = |model: &Model| {
+        let drawn = buffer(model);
+        (0..COLS)
+            .map(|x| symbol(&drawn, x, ROWS - 1))
+            .collect::<String>()
+    };
+    let model = feed(wide_tabs(COLS), agent_step());
+    assert_eq!(agent(&model), "claude");
+    let shown = foot_row(&model);
+    for words in [
+        "agent of s: claude",
+        "Tab  next agent",
+        "Enter  start",
+        "Esc  cancel",
+    ] {
+        assert!(shown.contains(words), "{words:?} in {shown:?}");
+    }
+    let at = column_of(&model, "Tab");
+    let (model, effects) = step(model, press(at, ROWS - 1));
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Call(Op::Start { .. })))
+    );
+    assert_eq!(agent(&model), "pi");
+    assert!(foot_row(&model).contains("agent of s: pi"));
+    let mut terminal = Terminal::new(TestBackend::new(COLS, ROWS)).expect("a terminal");
+    terminal.hide_cursor().expect("hidden");
+    terminal.draw(|frame| draw(&model, frame)).expect("a draw");
+    assert!(
+        !terminal.backend().cursor_visible(),
+        "a cursor at the agent"
+    );
+
+    // A press on Esc cancels, and one on Enter starts the agent shown, not
+    // the one kept.
+    let at = column_of(&model, "Esc");
+    let (cancelled, effects) = step(model, press(at, ROWS - 1));
+    assert_eq!(cancelled.mode(), &Mode::Work);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Call(_))));
+    let mut keys = agent_step();
+    keys.push(code(KeyCode::Tab));
+    let model = feed(wide_tabs(COLS), keys);
+    let at = column_of(&model, "Enter");
+    let (model, effects) = step(model, press(at, ROWS - 1));
+    let command = effects.into_iter().find_map(|e| match e {
+        Effect::Call(Op::Start { command, .. }) => Some(command),
+        _ => None,
+    });
+    assert_eq!(command, Some(Command::new("godel").arg("bridge").arg("pi")));
+    assert_eq!(model.mode(), &Mode::Work);
+
+    // A label too long to show beside the keys gives way to the agent.
+    let long = "s".repeat(60);
+    let model = feed(wide_tabs(COLS), agent_step_of(&long));
+    assert_eq!(agent(&model), "claude");
+    let shown = foot_row(&model);
+    assert!(shown.starts_with("agent: claude"), "{shown:?}");
+    assert!(shown.contains("Tab"), "{shown:?}");
 }
 
 #[test]

@@ -10,8 +10,8 @@ pub mod terminal;
 pub use logic::draw::draw;
 pub use logic::encode::{Modes, encode_key, encode_mouse, encode_paste};
 pub use logic::model::{
-    Effect, Field, Held, Input, Mode, Model, Op, PANEL_WIDTH, PREFIX, Pane, PaneState, Panel,
-    Reply, SCROLLBACK, Selection, TermSize,
+    Agent, Effect, Field, Held, Input, Mode, Model, Op, PANEL_WIDTH, PREFIX, Pane, PaneState,
+    Panel, Reply, SCROLLBACK, Selection, TermSize,
 };
 pub use logic::step::{start, step};
 pub use run::run;
