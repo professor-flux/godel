@@ -222,7 +222,7 @@ async fn a_project_is_no_process() {
 async fn an_old_level_session_holds_nothing_new() {
     let fx = Fixture::new();
     let root = fx.config.root.as_path().to_string_lossy();
-    let [_, placed] = older_shapes();
+    let [_, placed, _] = older_shapes();
     let older = serde_json::json!([
         { "path": "/main", "command": { "argv": ["sh", "-c", "exec sleep 1000"], "env": [] },
           "kind": "Session", "folder": root },
@@ -276,6 +276,8 @@ async fn a_start_below_a_session_before_the_read_fails() {
                 command: Command::new("agent"),
                 kind: Kind::Session,
                 folder: root,
+                identity: None,
+                handing: false,
             }),
         ),
     ]);

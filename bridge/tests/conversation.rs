@@ -1,6 +1,9 @@
 //! The conversation a session runs, kept so a reopened session resumes it.
 
-use bridge::{Conversation, Moment, Session, is_message, kept, names_opencode, resumes};
+use bridge::{
+    Conversation, Moment, Session, forks_claude, is_message, kept, names_claude, names_opencode,
+    resumes,
+};
 use serde_json::json;
 use wire::Path;
 
@@ -267,4 +270,32 @@ fn opencodes_own_flags_are_recognised() {
     assert!(names_opencode(&words(&["--session", "ses_x"])));
     assert!(names_opencode(&words(&["--session=x"])));
     assert!(!names_opencode(&words(&["--model", "x"])));
+}
+
+#[test]
+fn claudes_own_flags_are_recognised() {
+    for named in [
+        &["--resume"][..],
+        &["-r", "x"],
+        &["--continue"],
+        &["-c"],
+        &["--session-id", ID],
+        &["--session-id=x"],
+        &["--from-pr", "1"],
+        &["--teleport"],
+        &["--cloud"],
+    ] {
+        assert!(names_claude(&words(named)), "{named:?}");
+    }
+    assert!(!names_claude(&words(&["--model", "x"])));
+    assert!(!names_claude(&words(&[])));
+}
+
+#[test]
+fn claudes_fork_flag_is_recognised() {
+    assert!(forks_claude(&words(&["--fork-session"])));
+    assert!(forks_claude(&words(&["--model", "x", "--fork-session"])));
+    assert!(!forks_claude(&words(&["--model", "x"])));
+    // A fork names no conversation: it forks the one resumed.
+    assert!(!names_claude(&words(&["--fork-session"])));
 }

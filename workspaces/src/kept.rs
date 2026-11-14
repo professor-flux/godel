@@ -11,7 +11,7 @@ use serde_json::Value;
 use wire::Path;
 
 use crate::ports::Entry;
-use crate::{Command, Folder, Kind, Label, Process, Project};
+use crate::{Command, Folder, Identity, Kind, Label, Process, Project, Refused};
 
 /// What is kept of one process.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +24,12 @@ pub struct Record {
     pub kind: Kind,
     /// Where it starts.
     pub folder: Folder,
+    /// What names it to its agent, once the agent has said; only a session
+    /// has one.
+    pub identity: Option<Identity>,
+    /// Whether its identity is the one it hands over, to the next session
+    /// of its agent that starts in its folder.
+    pub handing: bool,
 }
 
 impl Record {
@@ -34,6 +40,8 @@ impl Record {
             command: process.command.clone(),
             kind: process.kind,
             folder: process.folder.clone(),
+            identity: None,
+            handing: false,
         }
     }
 }
@@ -97,7 +105,8 @@ struct KeptProject {
 }
 
 // One kept process: its place in the tree, what the user sees, what it
-// runs, what it is and where it starts.
+// runs, what it is, where it starts, what names it to its agent, and
+// whether that name is handed over.
 #[derive(Serialize, Deserialize, JsonSchema)]
 struct KeptProcess {
     #[schemars(with = "String")]
@@ -106,6 +115,15 @@ struct KeptProcess {
     command: KeptCommand,
     kind: KeptKind,
     folder: String,
+    identity: Option<KeptIdentity>,
+    handing: bool,
+}
+
+// An agent's name and the id of its conversation.
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct KeptIdentity {
+    agent: String,
+    id: String,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -114,12 +132,33 @@ enum KeptKind {
     Session,
 }
 
-// The shapes older builds kept a tree in: before nodes had labels and
-// projects existed, and before that, before processes had kinds and
-// folders. Each keeps its type's name, which its schema's title is.
+// The shapes older builds kept a tree in: before processes had identities,
+// before nodes had labels and projects existed, and before that, before
+// processes had kinds and folders. Each keeps its type's name, which its
+// schema's title is.
 mod older {
-    use super::{JsonSchema, KeptCommand, KeptKind, Path};
+    use super::{JsonSchema, KeptCommand, KeptKind, KeptProject, Path};
     use serde::{Deserialize, Serialize};
+
+    pub(super) mod labelled {
+        use super::{Deserialize, JsonSchema, KeptCommand, KeptKind, KeptProject, Path, Serialize};
+
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        pub(crate) enum KeptNode {
+            Project(KeptProject),
+            Process(KeptProcess),
+        }
+
+        #[derive(Serialize, Deserialize, JsonSchema)]
+        pub(crate) struct KeptProcess {
+            #[schemars(with = "String")]
+            pub(crate) path: Path,
+            pub(crate) label: String,
+            pub(crate) command: KeptCommand,
+            pub(crate) kind: KeptKind,
+            pub(crate) folder: String,
+        }
+    }
 
     pub(super) mod placed {
         use super::{Deserialize, JsonSchema, KeptCommand, KeptKind, Path, Serialize};
@@ -182,6 +221,24 @@ impl From<Command> for KeptCommand {
     }
 }
 
+impl From<older::labelled::KeptNode> for KeptNode {
+    /// A node kept before processes had identities: it has none.
+    fn from(node: older::labelled::KeptNode) -> KeptNode {
+        match node {
+            older::labelled::KeptNode::Project(p) => KeptNode::Project(p),
+            older::labelled::KeptNode::Process(p) => KeptNode::Process(KeptProcess {
+                path: p.path,
+                label: p.label,
+                command: p.command,
+                kind: p.kind,
+                folder: p.folder,
+                identity: None,
+                handing: false,
+            }),
+        }
+    }
+}
+
 fn folder(text: String) -> Result<Folder, &'static str> {
     Folder::parse(text).map_err(|_| "a folder is absolute")
 }
@@ -213,6 +270,9 @@ impl TryFrom<Vec<KeptNode>> for Kept {
                         KeptKind::Session => Kind::Session,
                     },
                     folder: folder(p.folder)?,
+                    // An identity that is no identity is read as none.
+                    identity: p.identity.and_then(|i| Identity::new(&i.agent, &i.id)),
+                    handing: p.handing,
                 };
                 Ok((p.path, Node::Process(record)))
             }
@@ -240,6 +300,11 @@ impl From<Kept> for Vec<KeptNode> {
                         Kind::Session => KeptKind::Session,
                     },
                     folder: record.folder.into(),
+                    identity: record.identity.map(|i| KeptIdentity {
+                        agent: i.agent().to_owned(),
+                        id: i.id().to_owned(),
+                    }),
+                    handing: record.handing,
                 }),
             })
             .collect()
@@ -266,10 +331,11 @@ pub fn shape() -> Value {
 
 /// The JSON Schemas of the shapes older builds kept a tree in, the oldest
 /// first.
-pub fn older_shapes() -> [Value; 2] {
+pub fn older_shapes() -> [Value; 3] {
     [
         wire::schema_of::<Vec<older::oldest::KeptProcess>>(),
         wire::schema_of::<Vec<older::placed::KeptProcess>>(),
+        wire::schema_of::<Vec<older::labelled::KeptNode>>(),
     ]
 }
 
@@ -288,7 +354,13 @@ fn read(entry: &Entry, root: &Folder) -> Option<Kept> {
     if entry.shape == shape() {
         return serde_json::from_value(entry.value.clone()).ok();
     }
-    let [oldest, placed] = older_shapes();
+    let [oldest, placed, labelled] = older_shapes();
+    if entry.shape == labelled {
+        let nodes: Vec<older::labelled::KeptNode> =
+            serde_json::from_value(entry.value.clone()).ok()?;
+        let nodes = nodes.into_iter().map(KeptNode::from).collect::<Vec<_>>();
+        return Kept::try_from(nodes).ok();
+    }
     let processes: Vec<older::placed::KeptProcess> = if entry.shape == placed {
         serde_json::from_value(entry.value.clone()).ok()?
     } else if entry.shape == oldest {
@@ -313,6 +385,8 @@ fn read(entry: &Entry, root: &Folder) -> Option<Kept> {
             command: p.command,
             kind: p.kind,
             folder: p.folder,
+            identity: None,
+            handing: false,
         })
     });
     Kept::try_from(nodes.collect::<Vec<_>>()).ok()
@@ -447,9 +521,91 @@ impl Keeping {
         self.changes
     }
 
-    /// Keeps the process `record` at `path`.
+    /// Keeps the process `record` at `path`, with the identity and handing
+    /// already kept there: only [`Keeping::own`], [`Keeping::hand`] and
+    /// [`Keeping::take`] change those.
     pub(crate) fn keep(&mut self, path: &Path, record: &Record) {
-        self.keep_node(path, Node::Process(record.clone()));
+        let mut record = record.clone();
+        if let Some(kept) = self.kept(path) {
+            record.identity.clone_from(&kept.identity);
+            record.handing = kept.handing;
+        }
+        self.keep_node(path, Node::Process(record));
+    }
+
+    /// The path of the session `identity` names.
+    pub(crate) fn whose(&self, identity: &Identity) -> Option<Path> {
+        self.kept.iter().find_map(|(path, node)| match node {
+            Node::Process(record) if record.identity.as_ref() == Some(identity) => {
+                Some(path.clone())
+            }
+            _ => None,
+        })
+    }
+
+    /// Names the session kept at `path` `identity`, which it no longer
+    /// hands over; `Taken` if another node has it.
+    pub(crate) fn own(&mut self, path: &Path, identity: Identity) -> Result<(), Refused> {
+        if self.whose(&identity).is_some_and(|owner| owner != *path) {
+            return Err(Refused::Taken);
+        }
+        self.reidentify(path, |record| {
+            record.identity = Some(identity);
+            record.handing = false;
+        });
+        Ok(())
+    }
+
+    /// The session kept at `path` hands over its identity; `NotHere` if it
+    /// has none.
+    pub(crate) fn hand(&mut self, path: &Path) -> Result<(), Refused> {
+        if self
+            .kept(path)
+            .is_none_or(|record| record.identity.is_none())
+        {
+            return Err(Refused::NotHere);
+        }
+        self.reidentify(path, |record| record.handing = true);
+        Ok(())
+    }
+
+    /// The one session handing over an identity of `identity`'s agent in
+    /// `folder` is named `identity` and hands over no more; none if there
+    /// is no such session, or more than one. `Taken` if another node has
+    /// `identity`.
+    pub(crate) fn take(
+        &mut self,
+        identity: Identity,
+        folder: &Folder,
+    ) -> Result<Option<Path>, Refused> {
+        let mut handing = self.kept.iter().filter_map(|(path, node)| match node {
+            Node::Process(record)
+                if record.handing
+                    && record.kind == Kind::Session
+                    && &record.folder == folder
+                    && record
+                        .identity
+                        .as_ref()
+                        .is_some_and(|own| own.agent() == identity.agent()) =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        });
+        let (Some(path), None) = (handing.next(), handing.next()) else {
+            return Ok(None);
+        };
+        self.own(&path, identity)?;
+        Ok(Some(path))
+    }
+
+    /// Changes what is kept of the process at `path`, if it is.
+    fn reidentify(&mut self, path: &Path, change: impl FnOnce(&mut Record)) {
+        if let Some(Node::Process(record)) = self.kept.get(path) {
+            let mut record = record.clone();
+            change(&mut record);
+            self.keep_node(path, Node::Process(record));
+        }
     }
 
     /// Keeps the project `shelf` at `path`.
@@ -580,12 +736,25 @@ impl Keeping {
         for (path, node) in &mut held {
             if let Node::Process(record) = node
                 && let Some(Node::Process(kept)) = read.get(path).filter(|_| found.contains(path))
-                && (&kept.label, kept.kind, &kept.folder)
-                    != (&record.label, record.kind, &record.folder)
+                && (
+                    &kept.label,
+                    kept.kind,
+                    &kept.folder,
+                    &kept.identity,
+                    kept.handing,
+                ) != (
+                    &record.label,
+                    record.kind,
+                    &record.folder,
+                    &record.identity,
+                    record.handing,
+                )
             {
                 record.label = kept.label.clone();
                 record.kind = kept.kind;
                 record.folder = kept.folder.clone();
+                record.identity.clone_from(&kept.identity);
+                record.handing = kept.handing;
                 placed.push((path.clone(), record.clone()));
             }
         }
@@ -629,6 +798,8 @@ mod tests {
             command,
             kind: Kind::Plain,
             folder: root(),
+            identity: None,
+            handing: false,
         }
     }
 
@@ -739,7 +910,7 @@ mod tests {
 
     #[test]
     fn the_oldest_entry_reads_as_plain_in_the_root() {
-        let [oldest, _] = older_shapes();
+        let [oldest, _, _] = older_shapes();
         let older = Entry {
             version: 1,
             shape: oldest,
@@ -755,7 +926,7 @@ mod tests {
 
     #[test]
     fn an_entry_without_labels_takes_each_from_its_last_segment() {
-        let [_, placed] = older_shapes();
+        let [_, placed, _] = older_shapes();
         let older = Entry {
             version: 2,
             shape: placed,
@@ -781,6 +952,74 @@ mod tests {
         };
         assert_eq!(main.kind, Kind::Session);
         assert_eq!(main.folder, Folder::parse("/repos/godel").unwrap());
+    }
+
+    #[test]
+    fn an_entry_without_identities_reads_as_having_none() {
+        let [_, _, labelled] = older_shapes();
+        let older = Entry {
+            version: 3,
+            shape: labelled,
+            value: serde_json::json!([
+                { "Project": { "path": "/p", "label": "godel", "folder": "/repos/godel" } },
+                { "Process": { "path": "/p/s", "label": "main",
+                  "command": { "argv": ["claude"], "env": [] },
+                  "kind": "Session", "folder": "/repos/godel" } },
+            ]),
+        };
+        let kept = read(&older, &root()).unwrap();
+        let [(_, Node::Project(_)), (_, Node::Process(session))] = kept.0.as_slice() else {
+            panic!("{:?}", kept.0);
+        };
+        assert_eq!((&session.identity, session.handing), (&None, false));
+        assert_eq!(session.label.as_str(), "main");
+    }
+
+    #[test]
+    fn what_is_kept_again_keeps_the_identity() {
+        let mut keeping = Keeping::default();
+        assert!(keeping.read(None, &root()).saved.is_empty());
+        let session = Record {
+            kind: Kind::Session,
+            ..r(Command::new("agent"))
+        };
+        keeping.keep(&p("/p/s"), &session);
+        let identity = Identity::new("claude", "one").unwrap();
+        keeping.own(&p("/p/s"), identity.clone()).unwrap();
+        keeping.hand(&p("/p/s")).unwrap();
+        // A record built from a holder knows neither.
+        keeping.keep(&p("/p/s"), &session);
+        let kept = keeping.kept(&p("/p/s")).unwrap();
+        assert_eq!((&kept.identity, kept.handing), (&Some(identity), true));
+        // It is kept as the agent's name and id, and whether it is handing.
+        let value = serde_json::to_value(Kept::of([(p("/p/s"), Node::Process(kept.clone()))]));
+        let value = value.unwrap();
+        assert_eq!(
+            value[0]["Process"]["identity"],
+            serde_json::json!({ "agent": "claude", "id": "one" })
+        );
+        assert_eq!(value[0]["Process"]["handing"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn a_kept_identity_that_is_none_is_read_as_none() {
+        let kept = Kept::try_from(vec![KeptNode::Process(KeptProcess {
+            path: p("/a"),
+            label: "a".to_owned(),
+            command: Command::new("a").into(),
+            kind: KeptKind::Session,
+            folder: "/root".to_owned(),
+            identity: Some(KeptIdentity {
+                agent: "claude".to_owned(),
+                id: "two words".to_owned(),
+            }),
+            handing: false,
+        })])
+        .expect("a kept tree is read");
+        let [(_, Node::Process(record))] = kept.0.as_slice() else {
+            panic!("{:?}", kept.0);
+        };
+        assert_eq!(record.identity, None);
     }
 
     #[test]
@@ -813,6 +1052,8 @@ mod tests {
             label: l("main"),
             kind: Kind::Session,
             folder: Folder::parse("/work").unwrap(),
+            identity: None,
+            handing: false,
             ..r(Command::new("agent"))
         };
         let mut keeping = Keeping::default();
@@ -853,6 +1094,8 @@ mod tests {
                     "command": { "argv": ["a"], "env": [["K", "V"]] },
                     "kind": "Plain",
                     "folder": "/root",
+                    "identity": null,
+                    "handing": false,
                 } },
                 { "Project": { "path": "/p", "label": "godel", "folder": "/repos/godel" } },
             ])

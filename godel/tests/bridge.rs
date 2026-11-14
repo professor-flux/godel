@@ -65,9 +65,26 @@ impl Home {
             .env_remove("XDG_STATE_HOME")
             .env_remove("XDG_DATA_HOME")
             .env_remove("GODEL_PATH")
+            // Claude Code reads its settings there; the test's are in its home.
+            .env_remove("CLAUDE_CONFIG_DIR")
+            // Codex reads its hooks and finds its server there; the test's
+            // are in its home.
+            .env_remove("CODEX_HOME")
+            // opencode reads its config folder from these; the test's is in its home.
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("XDG_CONFIG_HOME")
             // A test run from inside a godel session inherits it.
             .env_remove("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
             .stdin(Stdio::null());
+        // A test run from inside an agent inherits its id.
+        for name in [
+            "CLAUDE_CODE_SESSION_ID",
+            "PI_SESSION_ID",
+            "OPENCODE_SESSION_ID",
+            "CODEX_SESSION_ID",
+        ] {
+            command.env_remove(name);
+        }
         command
     }
 
@@ -113,9 +130,16 @@ impl Home {
 
     /// Runs `verb` as the session, or outside one, with `input` on stdin.
     fn verb(&self, session: Option<&str>, verb: &str, input: &Value) -> Output {
+        self.bridge(session, &[verb], input)
+    }
+
+    /// Runs `bridge <words>` as the session, or outside one, with `input` on
+    /// stdin.
+    fn bridge(&self, session: Option<&str>, words: &[&str], input: &Value) -> Output {
         let mut command = self.command();
         command
-            .args(["bridge", verb])
+            .arg("bridge")
+            .args(words)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -188,12 +212,16 @@ impl Home {
         path
     }
 
-    /// The arguments the stand-in agent was given after the settings.
+    /// The arguments the stand-in agent was given, a fresh conversation's
+    /// minted id read as `ID`.
     fn given(&self) -> Vec<String> {
         let args = self.read("args");
-        let args: Vec<String> = args.lines().map(str::to_owned).collect();
-        assert_eq!(args[0], "--settings");
-        args[2..].to_vec()
+        let mut args: Vec<String> = args.lines().map(str::to_owned).collect();
+        if args.first().is_some_and(|flag| flag == "--session-id") {
+            assert!(is_uuid_v4(&args[1]), "{args:?}");
+            args[1] = "ID".to_owned();
+        }
+        args
     }
 
     /// The value of the session's topic `name`, as the user reads it.
@@ -316,18 +344,29 @@ impl Home {
         command.output().unwrap()
     }
 
-    /// The `SessionStart` hook's command and the status line's, as
-    /// `bridge claude` wrote them into the settings it gave the agent.
-    fn written(&self) -> (String, String) {
-        let args = self.read("args");
-        let args: Vec<_> = args.lines().collect();
-        assert_eq!(args[0], "--settings");
-        let settings: Value = serde_json::from_str(args[1]).unwrap();
+    /// Installs godel's hooks into Claude Code's settings in the test's
+    /// home, and gives the `SessionStart` hook's command and the status
+    /// line's.
+    fn installed(&self) -> (String, String) {
+        let output = self.godel(&["install", "claude"]);
+        assert!(output.status.success(), "{output:?}");
+        let file = self.dir.path().join("home/.claude/settings.json");
+        let settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         let command = |value: &Value| value.as_str().unwrap().to_owned();
         (
             command(&settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]),
             command(&settings["statusLine"]["command"]),
         )
+    }
+
+    /// The id `bridge claude` gave the stand-in agent for a fresh
+    /// conversation.
+    fn minted(&self) -> String {
+        let args = self.read("args");
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[0], "--session-id", "{args:?}");
+        args[1].to_owned()
     }
 
     /// Runs `line` as the harness runs a hook's command, with `sh -c`, and
@@ -563,41 +602,18 @@ fn a_backgrounded_session_still_acts_as_itself() {
     let mut home = Home::new();
     home.start();
     let bin = home.agent();
-    assert!(home.claude(&bin, Some(SESSION)).status.success());
-    let (hook, status_line) = home.written();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let (hook, status_line) = home.installed();
+    assert!(home.claude(&bin, Some(&session)).status.success());
+    let id = home.minted();
 
-    // A background job keeps the settings, but not the session's environment.
-    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
-    let told = home.shell(&hook, None, &start);
-    assert!(
-        text(&told).contains("You run in godel as /notes."),
-        "{told:?}"
-    );
-    assert_eq!(home.latest("status"), json!({"state": "idle"}));
-
-    let usage = json!({"cost": {"total_cost_usd": 0.5}});
-    let line = home.shell(&status_line, None, &usage);
-    assert!(text(&line).starts_with("/notes"), "{line:?}");
-    assert_eq!(home.latest("usage")["cost_usd"], json!(0.5));
-}
-
-#[test]
-fn a_hook_calls_as_the_session_its_settings_name() {
-    let mut home = Home::new();
-    home.start();
-    let bin = home.agent();
-    // A path the shell would split, expand, substitute or end a quote at, if
-    // unquoted.
-    let session = "/it's a $HOME/`x`\n\\";
-    assert!(home.claude(&bin, Some(session)).status.success());
-    let (hook, status_line) = home.written();
-
-    // The environment names another session, as the agent's daemon would
-    // if a session started it; the settings' own path wins.
-    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
-    home.shell(&hook, Some(SESSION), &start);
-    let usage = json!({"cost": {"total_cost_usd": 0.5}});
-    home.shell(&status_line, Some(SESSION), &usage);
+    // A background job keeps the agent's settings, but not the session's
+    // environment, which names another session here; the id in its input
+    // names its own.
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": id});
+    let (title, _) = titled(&text(&home.shell(&hook, Some(SESSION), &start)));
+    assert_eq!(title, json!("notes/scribe"));
     let latest = |name: &str| {
         let topic = format!("{session}/{name}");
         let read = home.godel(&["hub", "latest", &topic, "--json"]);
@@ -606,6 +622,10 @@ fn a_hook_calls_as_the_session_its_settings_name() {
         entry["value"].clone()
     };
     assert_eq!(latest("status"), json!({"state": "idle"}));
+
+    let usage = json!({"session_id": id, "cost": {"total_cost_usd": 0.5}});
+    let line = home.shell(&status_line, Some(SESSION), &usage);
+    assert!(text(&line).starts_with(&session), "{line:?}");
     assert_eq!(latest("usage")["cost_usd"], json!(0.5));
     for name in ["status", "usage"] {
         let other = home.godel(&["hub", "latest", &format!("{SESSION}/{name}")]);
@@ -614,18 +634,26 @@ fn a_hook_calls_as_the_session_its_settings_name() {
 }
 
 #[test]
-fn a_backgrounded_session_is_still_named() {
+fn the_installed_status_line_prints_godels_line_inside_godel_and_theirs_outside() {
     let mut home = Home::new();
     home.start();
-    let bin = home.agent();
     let project = home.make("notes");
     let session = home.start_session(&project, "scribe");
-    assert!(home.claude(&bin, Some(&session)).status.success());
-    let (hook, _) = home.written();
+    own(&home, &session, "claude", C1);
+    let file = home.dir.path().join("home/.claude/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let theirs = json!({"statusLine": {"type": "command", "command": "printf 'mine'"}});
+    std::fs::write(&file, theirs.to_string()).unwrap();
+    let (_, status_line) = home.installed();
 
-    let start = json!({"hook_event_name": "SessionStart", "source": "startup"});
-    let (title, _) = titled(&text(&home.shell(&hook, None, &start)));
-    assert_eq!(title, json!("notes/scribe"));
+    let inside = json!({"session_id": C1, "context_window": {"used_percentage": 5}});
+    let line = home.shell(&status_line, None, &inside);
+    assert!(text(&line).contains("context 5%"), "{line:?}");
+    assert!(!text(&line).contains("mine"), "{line:?}");
+
+    let outside = json!({"session_id": C2, "context_window": {"used_percentage": 5}});
+    let line = home.shell(&status_line, None, &outside);
+    assert_eq!(text(&line), "mine");
 }
 
 #[test]
@@ -646,22 +674,423 @@ fn a_failed_call_still_exits_zero() {
     assert!(line.status.success());
 }
 
+/// Has `session` own the id `id` of `agent`.
+fn own(home: &Home, session: &str, agent: &str, id: &str) {
+    let identity = json!({"agent": agent, "id": id}).to_string();
+    let owned = home
+        .command()
+        .env("GODEL_PATH", session)
+        .args(["workspaces", "own", &identity])
+        .output()
+        .unwrap();
+    assert!(owned.status.success(), "{owned:?}");
+}
+
+#[test]
+fn a_hook_resolves_its_session_from_the_input_id() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    own(&home, &session, "claude", C1);
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1});
+    let told = home.bridge(None, &["hook", "--by-id", "claude"], &start);
+    assert!(told.status.success(), "{told:?}");
+    let (title, _) = titled(&text(&told));
+    assert_eq!(title, json!("notes/scribe"));
+    let topic = format!("{session}/status");
+    let read = home.godel(&["hub", "latest", &topic, "--json"]);
+    assert!(read.status.success(), "{read:?}");
+    let entry: Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(entry["value"], json!({"state": "idle"}));
+}
+
+#[test]
+fn a_hook_with_an_unknown_id_prints_nothing_and_exits_0() {
+    let mut home = Home::new();
+    home.start();
+    let codex = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C2});
+    let claude = moment_of("SessionStart");
+    // `GODEL_PATH` names a session, and is never read.
+    for (agent, input) in [("codex", &codex), ("claude", &claude), ("pi", &claude)] {
+        let told = home.bridge(Some(SESSION), &["hook", "--by-id", agent], input);
+        assert_eq!(told.status.code(), Some(0), "{told:?}");
+        assert_eq!(text(&told), "", "{agent}");
+    }
+    let unnamed = home.bridge(Some(SESSION), &["hook", "--by-id"], &codex);
+    assert_eq!(unnamed.status.code(), Some(0), "{unnamed:?}");
+    assert_eq!(text(&unnamed), "");
+    let status = home.godel(&["hub", "latest", &format!("{SESSION}/status")]);
+    assert!(!status.status.success(), "{status:?}");
+}
+
+/// Runs `bridge hook --by-id codex` with `input`, and how long it took once
+/// it was reading its input, as `timed_moment` times it.
+fn timed_by_id(home: &Home, input: &Value) -> (Output, Duration) {
+    let mut child = home
+        .command()
+        .args(["bridge", "hook", "--by-id", "codex"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&[b' '; PIPE_FILL]).unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let began = Instant::now();
+    let output = child.wait_with_output().unwrap();
+    (output, began.elapsed())
+}
+
+#[test]
+fn a_hook_with_no_daemon_exits_0_within_a_second() {
+    let home = Home::new();
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1});
+    let (output, took) = timed_by_id(&home, &start);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output), "");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
+/// A stand-in workspaces that answers `whose` with `/notes` after `delay`
+/// and never answers anything else.
+struct Slow {
+    describe: wire::Describe,
+    delay: Duration,
+}
+
+impl wire_rpc_socket::Handler for Slow {
+    fn describe(&self) -> &wire::Describe {
+        &self.describe
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        _caller: wire::Path,
+        _params: serde_json::Map<String, Value>,
+    ) -> Result<wire_rpc_socket::Answer, wire::Fault> {
+        if method != "whose" {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(self.delay).await;
+        Ok(wire_rpc_socket::Answer::Value(json!(SESSION)))
+    }
+}
+
+/// The build of the godel binary the tests run, as it reads its own.
+fn godels_build() -> wire::Build {
+    use std::os::unix::fs::MetadataExt as _;
+    let exe = std::fs::metadata(env!("CARGO_BIN_EXE_godel")).unwrap();
+    wire::Build(format!(
+        "{}-{}.{}",
+        exe.size(),
+        exe.mtime(),
+        exe.mtime_nsec()
+    ))
+}
+
+/// Serves, in the home's runtime directory, a hub that takes connections and
+/// never answers, and a workspaces that answers `whose` after `delay` where
+/// one is given, or else takes connections and never answers.
+fn hung_daemon(home: &Home, whose_after: Option<Duration>) -> tokio::runtime::Runtime {
+    let dir = home.dir.path().join("run").join("godel");
+    std::fs::create_dir_all(&dir).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let silent = |socket: PathBuf| async move {
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        let mut held = Vec::new();
+        while let Ok((io, _)) = listener.accept().await {
+            held.push(io);
+        }
+    };
+    let _guard = runtime.enter();
+    runtime.spawn(silent(dir.join("hub.sock")));
+    match whose_after {
+        Some(delay) => {
+            let listener = tokio::net::UnixListener::bind(dir.join("workspaces.sock")).unwrap();
+            let slow = Slow {
+                describe: workspaces::calls::describe(),
+                delay,
+            };
+            runtime.spawn(wire_rpc_socket::serve(
+                listener,
+                godels_build(),
+                Arc::new(slow),
+            ));
+        }
+        None => {
+            runtime.spawn(silent(dir.join("workspaces.sock")));
+        }
+    }
+    runtime
+}
+
+#[test]
+fn a_by_id_hook_ends_within_codexs_limit_whatever_the_daemon_does() {
+    // Codex ends a hook at 3 s, its login shell's start counted, so the hook
+    // keeps a margin.
+    let limit = Duration::from_millis(2800);
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1});
+    // Workspaces never answers.
+    let home = Home::new();
+    let _daemon = hung_daemon(&home, None);
+    let (output, took) = timed_by_id(&home, &start);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(text(&output), "");
+    assert!(took < limit, "{took:?}");
+    // Workspaces answers whose late, and then nothing answers.
+    let home = Home::new();
+    let _daemon = hung_daemon(&home, Some(Duration::from_millis(950)));
+    let (output, took) = timed_by_id(&home, &start);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(took < limit, "{took:?}");
+}
+
+#[test]
+fn a_codex_hook_still_reads_godel_path() {
+    let mut home = Home::new();
+    home.start();
+    // The input's id and the environment's are no session's; the hook's
+    // `GODEL_PATH` still names its session.
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C2});
+    let mut command = home.command();
+    command
+        .args(["bridge", "hook", "codex"])
+        .env("GODEL_PATH", SESSION)
+        .env("CODEX_SESSION_ID", C2)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(start.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        text(&output).contains("You run in godel as /notes."),
+        "{output:?}"
+    );
+    assert_eq!(home.latest("status"), json!({"state": "idle"}));
+}
+
+const C3: &str = "9b1c34f0-5a7e-4c2b-8d1e-3f6a2b7c8d90";
+
+/// The session workspaces names the id `id` of `agent` under, or null.
+fn whose(home: &Home, agent: &str, id: &str) -> Value {
+    let identity = json!({"agent": agent, "id": id}).to_string();
+    let found = home.godel(&["workspaces", "whose", &identity, "--json"]);
+    assert!(found.status.success(), "{found:?}");
+    serde_json::from_slice(&found.stdout).unwrap()
+}
+
+/// The folder of the project `make` made for `label`.
+fn folder_of(home: &Home, label: &str) -> String {
+    home.dir.path().join(label).to_str().unwrap().to_owned()
+}
+
+/// Runs `bridge hook --by-id <agent>` outside any session's `GODEL_PATH`,
+/// and gives what it printed; it always exits 0.
+fn by_id(home: &Home, agent: &str, input: &Value) -> String {
+    let told = home.bridge(None, &["hook", "--by-id", agent], input);
+    assert_eq!(told.status.code(), Some(0), "{told:?}");
+    text(&told)
+}
+
+/// Has `session` hand its identity over, as the session.
+fn hand(home: &Home, session: &str) {
+    let handed = home
+        .command()
+        .env("GODEL_PATH", session)
+        .args(["workspaces", "hand"])
+        .output()
+        .unwrap();
+    assert!(handed.status.success(), "{handed:?}");
+}
+
+/// Claude Code's or Codex's input at the session's end, for `reason`.
+fn ended(id: &str, reason: &str, cwd: &str) -> Value {
+    json!({"hook_event_name": "SessionEnd", "session_id": id, "reason": reason, "cwd": cwd})
+}
+
+/// Claude Code's or Codex's input at the session's start, from `source`.
+fn begun(id: &str, source: &str, cwd: &str, transcript: &Path) -> Value {
+    json!({
+        "hook_event_name": "SessionStart",
+        "session_id": id,
+        "source": source,
+        "cwd": cwd,
+        "transcript_path": transcript,
+    })
+}
+
+#[test]
+fn clear_hands_the_session_to_the_new_id() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "claude", C1);
+    let transcript = home.transcript("new.jsonl");
+
+    by_id(&home, "claude", &ended(C1, "clear", &folder));
+    // Until it is taken, the old id still names the session.
+    assert_eq!(whose(&home, "claude", C1), json!(session));
+    // A fresh start is no handover.
+    let fresh = by_id(&home, "claude", &begun(C3, "startup", &folder, &transcript));
+    assert_eq!(fresh, "");
+    assert_eq!(whose(&home, "claude", C3), Value::Null);
+
+    let told = by_id(&home, "claude", &begun(C2, "clear", &folder, &transcript));
+    assert!(
+        told.contains(&format!("You run in godel as notes/scribe ({session}).")),
+        "{told}"
+    );
+    assert_eq!(whose(&home, "claude", C1), Value::Null);
+    assert_eq!(whose(&home, "claude", C2), json!(session));
+    let topic = format!("{session}/conversation");
+    let read = home.godel(&["hub", "latest", &topic, "--json"]);
+    assert!(read.status.success(), "{read:?}");
+    let entry: Value = serde_json::from_slice(&read.stdout).unwrap();
+    assert_eq!(entry["value"]["id"], json!(C2));
+    assert_eq!(entry["value"]["transcript"], json!(transcript));
+}
+
+#[test]
+fn a_resume_inside_a_pane_hands_the_session_to_the_resumed_id() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "claude", C1);
+    let transcript = home.transcript("resumed.jsonl");
+
+    by_id(&home, "claude", &ended(C1, "resume", &folder));
+    let told = by_id(&home, "claude", &begun(C2, "resume", &folder, &transcript));
+    assert!(
+        told.contains(&format!("You run in godel as notes/scribe ({session}).")),
+        "{told}"
+    );
+    assert_eq!(whose(&home, "claude", C1), Value::Null);
+    assert_eq!(whose(&home, "claude", C2), json!(session));
+}
+
+#[test]
+fn a_start_in_another_folder_takes_nothing() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "claude", C1);
+    let transcript = home.transcript("new.jsonl");
+
+    by_id(&home, "claude", &ended(C1, "clear", &folder));
+    let elsewhere = folder_of(&home, "elsewhere");
+    let told = by_id(
+        &home,
+        "claude",
+        &begun(C2, "clear", &elsewhere, &transcript),
+    );
+    assert_eq!(told, "");
+    assert_eq!(whose(&home, "claude", C2), Value::Null);
+    assert_eq!(whose(&home, "claude", C1), json!(session));
+}
+
+#[test]
+fn a_fresh_start_with_no_handover_takes_nothing() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "claude", C1);
+    let transcript = home.transcript("new.jsonl");
+
+    // The session ends for another reason than a clear: it hands nothing.
+    by_id(&home, "claude", &ended(C1, "prompt_input_exit", &folder));
+    for source in ["clear", "resume", "startup", "compact"] {
+        let told = by_id(&home, "claude", &begun(C2, source, &folder, &transcript));
+        assert_eq!(told, "", "{source}");
+        assert_eq!(whose(&home, "claude", C2), Value::Null, "{source}");
+    }
+    assert_eq!(whose(&home, "claude", C1), json!(session));
+}
+
+#[test]
+fn a_resume_of_an_id_another_session_owns_moves_nothing() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let handing = home.start_session(&project, "scribe");
+    let other = home.start_session(&project, "critic");
+    let folder = folder_of(&home, "notes");
+    own(&home, &handing, "claude", C1);
+    own(&home, &other, "claude", C3);
+    let transcript = home.transcript("other.jsonl");
+
+    by_id(&home, "claude", &ended(C1, "resume", &folder));
+    let told = by_id(&home, "claude", &begun(C3, "resume", &folder, &transcript));
+    // It is the other session's conversation, so it runs as that session.
+    assert!(
+        told.contains(&format!("You run in godel as notes/critic ({other}).")),
+        "{told}"
+    );
+    assert_eq!(whose(&home, "claude", C3), json!(other));
+    assert_eq!(whose(&home, "claude", C1), json!(handing));
+    // The handing session still takes the next clear's id.
+    by_id(&home, "claude", &begun(C2, "clear", &folder, &transcript));
+    assert_eq!(whose(&home, "claude", C2), json!(handing));
+}
+
+#[test]
+fn codex_takes_a_handed_session_at_a_clear_or_resume_start() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "codex", C1);
+    let transcript = home.transcript("rollout.jsonl");
+
+    // Codex ends a session for one reason, `other`, whatever ends it: no
+    // end of Codex's hands over.
+    by_id(&home, "codex", &ended(C1, "other", &folder));
+    let told = by_id(&home, "codex", &begun(C2, "clear", &folder, &transcript));
+    assert_eq!(told, "");
+    assert_eq!(whose(&home, "codex", C2), Value::Null);
+    assert_eq!(whose(&home, "codex", C1), json!(session));
+
+    for (source, id, held) in [("clear", C2, C1), ("resume", C3, C2)] {
+        hand(&home, &session);
+        let told = by_id(&home, "codex", &begun(id, source, &folder, &transcript));
+        assert!(
+            told.contains(&format!("You run in godel as notes/scribe ({session}).")),
+            "{source}: {told}"
+        );
+        assert_eq!(whose(&home, "codex", id), json!(session), "{source}");
+        assert_eq!(whose(&home, "codex", held), Value::Null, "{source}");
+    }
+    // A fork, which may leave its parent running, is not a handover.
+    hand(&home, &session);
+    let forked = by_id(&home, "codex", &begun(C1, "fork", &folder, &transcript));
+    assert_eq!(forked, "");
+    assert_eq!(whose(&home, "codex", C1), Value::Null);
+    assert_eq!(whose(&home, "codex", C3), json!(session));
+}
+
 #[test]
 fn claude_execs_the_agent() {
     let home = Home::new();
     let bin = home.agent();
     let inside = home.claude(&bin, Some(SESSION));
     assert!(inside.status.success(), "{inside:?}");
-    let args = home.read("args");
-    let args: Vec<_> = args.lines().collect();
-    assert_eq!(args[0], "--settings");
-    let settings: Value = serde_json::from_str(args[1]).unwrap();
-    let hook = settings["hooks"]["Stop"][0]["hooks"][0]["command"].as_str();
-    assert!(
-        hook.is_some_and(|c| c.ends_with(" bridge hook")),
-        "{hook:?}"
-    );
-    assert_eq!(args[2..], ["--model", "x"]);
+    // No settings are passed: godel's hooks are the user's own, installed.
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 
     let outside = home.claude(&bin, None);
     assert!(outside.status.success(), "{outside:?}");
@@ -684,6 +1113,199 @@ fn a_missing_claude_exits_127() {
     std::fs::create_dir(&empty).unwrap();
     let output = home.claude(&empty, Some(SESSION));
     assert_eq!(output.status.code(), Some(127), "{output:?}");
+}
+
+/// Whether `id` is a UUID of version 4, in its lowercase text.
+fn is_uuid_v4(id: &str) -> bool {
+    let groups: Vec<&str> = id.split('-').collect();
+    groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
+        && id
+            .chars()
+            .all(|c| c == '-' || c.is_ascii_digit() || ('a'..='f').contains(&c))
+        && groups[2].starts_with('4')
+        && groups[3].starts_with(['8', '9', 'a', 'b'])
+}
+
+impl Home {
+    /// A stand-in `claude` that, as it starts, records its arguments and the
+    /// session workspaces names the id it was given under.
+    fn asking_agent(&self) -> PathBuf {
+        self.asking_agent_named("claude")
+    }
+
+    /// `asking_agent` for the agent CLI `name`.
+    fn asking_agent_named(&self, name: &str) -> PathBuf {
+        let bin = self.agent_named(name);
+        let out = self.dir.path().display();
+        let godel = env!("CARGO_BIN_EXE_godel");
+        // `printf`, as `sh`'s `echo` may read a backslash as an escape.
+        let body = format!(
+            r#"#!/bin/sh
+for a in "$@"; do printf '%s\n' "$a"; done > {out}/args
+'{godel}' workspaces whose "{{\"agent\":\"{name}\",\"id\":\"$2\"}}" --json > {out}/whose
+"#
+        );
+        let partial = bin.join(format!("{name}.new"));
+        std::fs::write(&partial, body).unwrap();
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&partial, bin.join(name)).unwrap();
+        bin
+    }
+}
+
+#[test]
+fn a_new_claude_session_is_registered_before_claude_starts() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.asking_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launched = home.claude(&bin, Some(&session));
+    assert!(launched.status.success(), "{launched:?}");
+    let id = home.minted();
+    assert!(is_uuid_v4(&id), "{id}");
+    let seen: Value = serde_json::from_str(&home.read("whose")).unwrap();
+    assert_eq!(seen, json!(session));
+    assert_eq!(whose(&home, "claude", &id), json!(session));
+
+    // A second start mints another.
+    assert!(home.claude(&bin, Some(&session)).status.success());
+    assert_ne!(home.minted(), id);
+}
+
+#[test]
+fn a_resumed_claude_session_registers_the_kept_id() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let transcript = home.transcript("c1.jsonl");
+    let input = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": C1,
+        "transcript_path": transcript,
+    });
+    home.hook_as(&session, &input);
+    assert_eq!(whose(&home, "claude", C1), Value::Null);
+    assert!(home.claude(&bin, Some(&session)).status.success());
+    assert_eq!(home.given(), ["--resume", C1, "--model", "x"]);
+    assert_eq!(whose(&home, "claude", C1), json!(session));
+}
+
+#[test]
+fn a_conversation_claudes_args_name_is_neither_minted_nor_registered() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launched = home
+        .command()
+        .args(["bridge", "claude", "--session-id", C2])
+        .env("PATH", &bin)
+        .env("GODEL_PATH", &session)
+        .output()
+        .unwrap();
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(home.read("args"), format!("--session-id\n{C2}\n"));
+    says_unregistered(&launched, "claude");
+    assert_eq!(whose(&home, "claude", C2), Value::Null);
+}
+
+#[test]
+fn a_forked_claude_session_resumes_the_kept_one_and_registers_nothing() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launch = |home: &Home| {
+        let launched = home
+            .command()
+            .args(["bridge", "claude", "--fork-session"])
+            .env("PATH", &bin)
+            .env("GODEL_PATH", &session)
+            .output()
+            .unwrap();
+        assert!(launched.status.success(), "{launched:?}");
+        says_unregistered(&launched, "claude");
+    };
+    // With nothing kept, the agent gets the flag alone, as Claude Code
+    // forks only a resume.
+    launch(&home);
+    assert_eq!(home.read("args"), "--fork-session\n");
+
+    let transcript = home.transcript("c1.jsonl");
+    let input = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": C1,
+        "transcript_path": transcript,
+    });
+    home.hook_as(&session, &input);
+    launch(&home);
+    // The fork runs under an id of Claude Code's drawing, so the kept one,
+    // which the fork leaves, is not registered.
+    assert_eq!(home.given(), ["--resume", C1, "--fork-session"]);
+    assert_eq!(whose(&home, "claude", C1), Value::Null);
+}
+
+#[test]
+fn an_id_that_cannot_be_registered_still_starts_claude() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let other = home.start_session(&project, "other");
+    let transcript = home.transcript("c1.jsonl");
+    let input = json!({
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": C1,
+        "transcript_path": transcript,
+    });
+    home.hook_as(&session, &input);
+    own(&home, &other, "claude", C1);
+    home.installed();
+    let launched = home.claude(&bin, Some(&session));
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(home.given(), ["--resume", C1, "--model", "x"]);
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.contains(C1), "{err}");
+    assert_eq!(whose(&home, "claude", C1), json!(other));
+    drop(home);
+
+    // With no daemon at all.
+    let home = Home::new();
+    let bin = home.agent();
+    home.installed();
+    let launched = home.claude(&bin, Some(SESSION));
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
+#[test]
+fn claude_says_when_godels_hooks_are_not_installed() {
+    let home = Home::new();
+    let bin = home.agent();
+    let warning = "godel's hooks are not installed for claude; run godel install claude";
+    let launched = home.claude(&bin, Some(SESSION));
+    assert!(launched.status.success(), "{launched:?}");
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert!(err.lines().any(|line| line == warning), "{err}");
+
+    home.installed();
+    let launched = home.claude(&bin, Some(SESSION));
+    assert!(!String::from_utf8_lossy(&launched.stderr).contains(warning));
+
+    // Outside a session nothing is said.
+    let file = home.dir.path().join("home/.claude/settings.json");
+    std::fs::remove_file(file).unwrap();
+    let outside = home.claude(&bin, None);
+    assert!(outside.stderr.is_empty(), "{outside:?}");
 }
 
 #[test]
@@ -721,7 +1343,7 @@ fn a_resume_that_never_started_is_not_tried_again() {
 
     // The stand-in fired no moment, as an agent that refused the id would not.
     assert!(home.claude(&bin, Some(SESSION)).status.success());
-    assert_eq!(home.given(), ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 
     // A resume that starts keeps the conversation again.
     home.in_conversation("SessionStart", C1, &transcript);
@@ -738,7 +1360,7 @@ fn a_transcript_with_no_message_starts_fresh() {
     let empty = home.transcript_of("empty.jsonl", records);
     home.in_conversation("SessionStart", C1, &empty);
     assert!(home.claude(&bin, Some(SESSION)).status.success());
-    assert_eq!(home.given(), ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 }
 
 #[test]
@@ -750,7 +1372,7 @@ fn a_lost_transcript_starts_fresh() {
     home.in_conversation("SessionStart", C1, &gone);
     assert_eq!(home.latest("conversation")["id"], json!(C1));
     assert!(home.claude(&bin, Some(SESSION)).status.success());
-    assert_eq!(home.given(), ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 }
 
 #[test]
@@ -759,7 +1381,7 @@ fn a_new_session_starts_fresh() {
     home.start();
     let bin = home.agent();
     assert!(home.claude(&bin, Some(SESSION)).status.success());
-    assert_eq!(home.given(), ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 }
 
 #[test]
@@ -787,7 +1409,7 @@ fn a_transcript_that_is_no_file_starts_fresh_at_once() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(home.given(), ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 }
 
 /// `godel guide`, run as `session`, or outside any session.
@@ -857,6 +1479,36 @@ fn godel_guide_outside_a_session_says_so() {
 }
 
 #[test]
+fn godel_guide_names_the_session_its_agent_id_names() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let scribe = home.start_session(&project, "scribe");
+    own(&home, &scribe, "pi", "pi-1");
+    let named = home
+        .command()
+        .env("PI_SESSION_ID", "pi-1")
+        .arg("guide")
+        .output()
+        .unwrap();
+    assert!(named.status.success(), "{named:?}");
+    let report = format!("godel hub publish {scribe}/report '");
+    assert!(text(&named).contains(&report), "{named:?}");
+    let unknown = home
+        .command()
+        .env("PI_SESSION_ID", "pi-2")
+        .arg("guide")
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(1), "{unknown:?}");
+    let said = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        said.contains("pi session pi-2 is not a godel session; run it from a godel pane"),
+        "{said}"
+    );
+}
+
+#[test]
 fn godel_guide_without_a_daemon_still_teaches() {
     let home = Home::new();
     let output = guide(&home, Some(SESSION));
@@ -876,19 +1528,25 @@ fn godel_help_names_the_guide() {
 
 /// An opencode session id, opencode's own shape.
 const OWNED: &str = "ses_0123456789abcdefghijklmn";
+const OTHER: &str = "ses_abcdefghijklmnopqrstuvwx";
+const THIRD: &str = "ses_ZYXWVUTSRQPONMLKJIHGFEDC";
 
 impl Home {
-    /// A stand-in `opencode` that records its arguments and the bridge's
-    /// environment.
+    /// A stand-in `opencode` that records its arguments and the environment
+    /// godel might give it, and, as it starts, the session workspaces names
+    /// the id after `--session` under.
     fn opencode_agent(&self) -> PathBuf {
         let bin = self.dir.path().join("openbin");
         std::fs::create_dir_all(&bin).unwrap();
         let script = bin.join("opencode");
         let out = self.dir.path().display();
+        let godel = env!("CARGO_BIN_EXE_godel");
         let body = format!(
             "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {out}/args\n\
              printf '%s' \"${{OPENCODE_CLI_CONFIG_CONTENT:-}}\" > {out}/config\n\
-             printf '%s' \"${{GODEL_OPENCODE_SESSION:-}}\" > {out}/session\n"
+             printf '%s' \"${{GODEL_OPENCODE_SESSION:-}}\" > {out}/session\n\
+             if [ \"$1\" = --session ]; then '{godel}' workspaces whose \
+             \"{{\\\"agent\\\":\\\"opencode\\\",\\\"id\\\":\\\"$2\\\"}}\" --json > {out}/whose 2>/dev/null; fi\nexit 0\n"
         );
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -903,8 +1561,8 @@ impl Home {
             }
         };
         assert!(ran.success());
-        for name in ["args", "config", "session"] {
-            std::fs::remove_file(self.dir.path().join(name)).unwrap();
+        for name in ["args", "config", "session", "whose"] {
+            let _ = std::fs::remove_file(self.dir.path().join(name));
         }
         bin
     }
@@ -922,36 +1580,69 @@ impl Home {
         command.output().unwrap()
     }
 
-    /// Keeps `id` as the session's conversation, as an opencode start would.
-    fn conversation(&self, id: &str) {
-        let topic = format!("{SESSION}/conversation");
+    /// Installs godel's plugin for opencode into the test's home, and gives
+    /// the `tui.js` it wrote.
+    fn opencode_installed(&self) -> PathBuf {
+        let output = self.godel(&["install", "opencode"]);
+        assert!(output.status.success(), "{output:?}");
+        self.dir
+            .path()
+            .join("home/.config/opencode/godel-opencode/tui.js")
+    }
+
+    /// Keeps `id` as the conversation of `session`, as an opencode start would.
+    fn kept_by(&self, session: &str, id: &str) {
+        let topic = format!("{session}/conversation");
         let schema = json!({"kind": "State", "shape": {"type": "object"}}).to_string();
-        self.as_session(&["hub", "declare", &topic, &schema]);
-        self.as_session(&[
-            "hub",
-            "publish",
-            &topic,
-            &json!({"session": id}).to_string(),
-        ]);
+        let declared = self
+            .command()
+            .env("GODEL_PATH", session)
+            .args(["hub", "declare", &topic, &schema])
+            .output()
+            .unwrap();
+        assert!(declared.status.success(), "{declared:?}");
+        let published = self
+            .command()
+            .env("GODEL_PATH", session)
+            .args([
+                "hub",
+                "publish",
+                &topic,
+                &json!({"session": id}).to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert!(published.status.success(), "{published:?}");
     }
 }
 
 #[test]
-fn opencode_execs_the_agent() {
+fn opencode_execs_the_agent_under_an_id_it_registered() {
     let mut home = Home::new();
     home.start();
     let bin = home.opencode_agent();
-    assert!(
-        home.opencode(&bin, Some(SESSION), &["--model", "x"])
-            .status
-            .success()
-    );
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    home.opencode_installed();
+    let inside = home.opencode(&bin, Some(&session), &["--model", "x"]);
+    assert!(inside.status.success(), "{inside:?}");
     let args: Vec<String> = home.read("args").lines().map(str::to_owned).collect();
-    assert_eq!(args[0], "--standalone");
-    assert_eq!(args[1], "--session");
-    assert!(args[2].starts_with("ses_"), "{args:?}");
-    assert_eq!(&args[3..], ["--model", "x"]);
-    assert_eq!(home.read("session"), args[2]);
+    // A shared server: no private one, and no config of the launcher's own.
+    assert_eq!(args[0], "--session", "{args:?}");
+    let id = args[1].clone();
+    assert!(id.starts_with("ses_") && id.len() == 28, "{id}");
+    assert_eq!(&args[2..], ["--model", "x"]);
+    assert_eq!(home.read("config"), "");
+    assert_eq!(home.read("session"), "");
+    // The session answered to the id as opencode started.
+    let seen: Value = serde_json::from_str(&home.read("whose")).unwrap();
+    assert_eq!(seen, json!(session));
+    assert_eq!(whose(&home, "opencode", &id), json!(session));
+    assert!(inside.stderr.is_empty(), "{inside:?}");
+
+    // A second start mints another.
+    assert!(home.opencode(&bin, Some(&session), &[]).status.success());
+    assert_ne!(home.read("args").lines().nth(1).unwrap(), id);
 }
 
 #[test]
@@ -968,73 +1659,118 @@ fn a_missing_opencode_exits_127() {
 #[test]
 fn opencode_runs_without_godel() {
     let home = Home::new();
-    assert!(
-        home.opencode(&home.opencode_agent(), None, &[])
-            .status
-            .success()
-    );
+    let outside = home.opencode(&home.opencode_agent(), None, &["--model", "x"]);
+    assert!(outside.status.success(), "{outside:?}");
+    assert_eq!(home.read("args"), "--model\nx\n");
     assert_eq!(home.read("config"), "");
     assert_eq!(home.read("session"), "");
+    assert!(outside.stderr.is_empty(), "{outside:?}");
 }
 
 #[test]
-fn the_plugin_lands_in_the_runtime_dir() {
+fn a_resumed_opencode_session_registers_the_kept_id() {
     let mut home = Home::new();
     home.start();
-    assert!(
-        home.opencode(&home.opencode_agent(), Some(SESSION), &[])
-            .status
-            .success()
-    );
-    let config: Value = serde_json::from_str(&home.read("config")).unwrap();
-    let dir = PathBuf::from(config["plugins"][0].as_str().unwrap());
-    assert!(
-        dir.starts_with(home.dir.path().join("run")),
-        "{}",
-        dir.display()
-    );
-    let package: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("package.json")).unwrap()).unwrap();
-    assert_eq!(package["exports"]["./tui"], "./tui.js");
-    assert!(
-        std::fs::read_to_string(dir.join("tui.js"))
-            .unwrap()
-            .contains("GODEL_OPENCODE_SESSION")
-    );
-}
-
-#[test]
-fn opencode_resumes_its_session() {
-    let mut home = Home::new();
-    home.start();
-    home.conversation(OWNED);
-    assert!(
-        home.opencode(&home.opencode_agent(), Some(SESSION), &[])
-            .status
-            .success()
-    );
-    assert_eq!(home.read("session"), OWNED);
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    home.kept_by(&session, OWNED);
+    home.opencode_installed();
+    let launched = home.opencode(&home.opencode_agent(), Some(&session), &[]);
+    assert!(launched.status.success(), "{launched:?}");
     assert_eq!(
         home.read("args").lines().collect::<Vec<_>>(),
-        ["--standalone", "--session", OWNED]
+        ["--session", OWNED]
     );
+    assert_eq!(whose(&home, "opencode", OWNED), json!(session));
+    assert!(launched.stderr.is_empty(), "{launched:?}");
 }
 
 #[test]
-fn a_conversation_the_args_name_wins() {
+fn a_conversation_opencodes_args_name_is_neither_minted_nor_registered() {
     let mut home = Home::new();
     home.start();
-    home.conversation(OWNED);
-    assert!(
-        home.opencode(&home.opencode_agent(), Some(SESSION), &["-c"])
-            .status
-            .success()
-    );
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    home.kept_by(&session, OWNED);
+    home.opencode_installed();
+    let bin = home.opencode_agent();
+    for named in [
+        &["-c"][..],
+        &["--continue"],
+        &["--session", OTHER],
+        &["-s", OTHER],
+        &["--fork", "-s", OTHER],
+    ] {
+        let launched = home.opencode(&bin, Some(&session), named);
+        assert!(launched.status.success(), "{named:?}: {launched:?}");
+        let want: String = named.iter().map(|word| format!("{word}\n")).collect();
+        assert_eq!(home.read("args"), want);
+        says_unregistered(&launched, "opencode");
+        assert_eq!(whose(&home, "opencode", OTHER), Value::Null);
+        assert_eq!(whose(&home, "opencode", OWNED), Value::Null);
+    }
+}
+
+#[test]
+fn an_id_that_cannot_be_registered_still_starts_opencode() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let other = home.start_session(&project, "other");
+    home.kept_by(&session, OWNED);
+    own(&home, &other, "opencode", OWNED);
+    home.opencode_installed();
+    let launched = home.opencode(&home.opencode_agent(), Some(&session), &["--model", "x"]);
+    assert!(launched.status.success(), "{launched:?}");
     assert_eq!(
         home.read("args").lines().collect::<Vec<_>>(),
-        ["--standalone", "-c"]
+        ["--session", OWNED, "--model", "x"]
     );
-    assert_eq!(home.read("session"), "");
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.contains(OWNED), "{err}");
+    assert_eq!(whose(&home, "opencode", OWNED), json!(other));
+    drop(home);
+
+    // With no daemon at all.
+    let home = Home::new();
+    home.opencode_installed();
+    let launched = home.opencode(&home.opencode_agent(), Some(SESSION), &[]);
+    assert!(launched.status.success(), "{launched:?}");
+    assert!(home.read("args").starts_with("--session\nses_"));
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
+#[test]
+fn opencode_says_when_godels_plugin_is_not_installed() {
+    let home = Home::new();
+    let bin = home.opencode_agent();
+    let warning = "godel's plugin is not installed for opencode; run godel install opencode";
+    let launched = home.opencode(&bin, Some(SESSION), &[]);
+    assert!(launched.status.success(), "{launched:?}");
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert!(err.lines().any(|line| line == warning), "{err}");
+
+    let file = home.opencode_installed();
+    let launched = home.opencode(&bin, Some(SESSION), &[]);
+    assert!(!String::from_utf8_lossy(&launched.stderr).contains(warning));
+
+    // Another godel's plugin is not this one's, and a plugin no `cli.json`
+    // lists is not loaded.
+    std::fs::write(&file, bridge::opencode::installed("/elsewhere/godel")).unwrap();
+    let launched = home.opencode(&bin, Some(SESSION), &[]);
+    assert!(String::from_utf8_lossy(&launched.stderr).contains(warning));
+    home.opencode_installed();
+    let cli = home.dir.path().join("home/.config/opencode/cli.json");
+    std::fs::write(&cli, "{}\n").unwrap();
+    let launched = home.opencode(&bin, Some(SESSION), &[]);
+    assert!(String::from_utf8_lossy(&launched.stderr).contains(warning));
+
+    // Outside a session nothing is said.
+    let outside = home.opencode(&bin, None, &[]);
+    assert!(outside.stderr.is_empty(), "{outside:?}");
 }
 
 #[test]
@@ -1050,23 +1786,413 @@ fn opencode_line_publishes_its_usage() {
     assert_eq!(home.latest("usage")["context_pct"], json!(40.0));
 }
 
+/// Stands in for opencode's TUI: loads each plugin in `plugins`, each with a
+/// context of its own, and plays `steps` to them all. A step is `route` (the
+/// session the TUI shows, or null), `event` (a server event, its type and
+/// data), `pause` or `end` (the TUI exits, which runs each plugin's cleanup).
+/// The TUI is started as `opencode --session <launched>` where `launched` is
+/// not empty. `roots` names the main session of each child. A start text is
+/// refused for a session until its `session.created`, where `late` is set.
+const OPENCODE_HARNESS: &str = r#"
+const [, , plugins, launched, steps, roots, late] = process.argv;
+process.argv = [process.argv[0], "opencode", ...(launched ? ["--session", launched] : [])];
+const did = { sent: [], titles: [] };
+const made = new Set();
+const main = JSON.parse(roots);
+let route = { type: "home" };
+const handlers = [];
+const cleanups = [];
+for (const [index, path] of JSON.parse(plugins).entries()) {
+  const { default: plugin } = await import(path);
+  const ctx = {
+    ui: { router: { current: () => route } },
+    client: {
+      session: {
+        synthetic: async ({ sessionID, text }) => {
+          if (late === "late" && !made.has(sessionID)) throw new Error("no such session");
+          did.sent.push({ from: index, session: sessionID, text });
+        },
+        update: async ({ sessionID, title }) => { did.titles.push({ from: index, session: sessionID, title }); },
+      },
+    },
+    data: {
+      listen: (handler) => { handlers.push(handler); return () => {}; },
+      session: { root: (id) => main[id] ?? id, get: () => undefined },
+      location: { default: () => ({}), model: { sync: async () => {}, list: () => [] } },
+    },
+  };
+  cleanups.push(await plugin.setup(ctx));
+}
+for (const [kind, one, two] of JSON.parse(steps)) {
+  if (kind === "route") route = one === null ? { type: "home" } : { type: "session", sessionID: one };
+  if (kind === "pause") await new Promise((resolve) => setTimeout(resolve, 1000));
+  if (kind === "end") {
+    for (const cleanup of cleanups) await cleanup?.();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  if (kind === "event") {
+    if (one === "session.created") made.add(two.sessionID);
+    for (const handler of handlers) await handler({ details: { type: one, data: two } });
+  }
+}
+// A child a hung godel left would keep node waiting on its output.
+process.stdout.write(JSON.stringify(did), () => process.exit(0));
+"#;
+
+impl Home {
+    /// Runs the plugins at `plugins`, each a `tui.js`, in the stand-in TUI,
+    /// started on `launched` where it is not empty, through `steps`, and
+    /// gives what they did to opencode. The TUI inherits `env`, and `options`
+    /// are the main session of each child, and `late` for a start text that
+    /// is refused until its session is created.
+    fn in_opencode(
+        &self,
+        plugins: &[&Path],
+        launched: &str,
+        env: &[(&str, &str)],
+        steps: &Value,
+        options: (&Value, &str),
+    ) -> Value {
+        let harness = self.dir.path().join("oc-harness.mjs");
+        std::fs::write(&harness, OPENCODE_HARNESS).unwrap();
+        // The plugin imports opencode's own package, which the stand-in gives.
+        let loaded: Vec<String> = plugins
+            .iter()
+            .enumerate()
+            .map(|(index, plugin)| {
+                let dir = self.dir.path().join(format!("oc-plugin-{index}"));
+                let modules = dir.join("node_modules/@opencode/plugin");
+                std::fs::create_dir_all(&modules).unwrap();
+                std::fs::write(dir.join("package.json"), r#"{"type":"module"}"#).unwrap();
+                std::fs::write(
+                    modules.join("package.json"),
+                    r#"{"name":"@opencode/plugin","type":"module","exports":{"./tui":"./tui.js"}}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    modules.join("tui.js"),
+                    "export const Plugin = { define: (plugin) => plugin };\n",
+                )
+                .unwrap();
+                std::fs::copy(plugin, dir.join("tui.js")).unwrap();
+                dir.join("tui.js").to_str().unwrap().to_owned()
+            })
+            .collect();
+        let mut node = self.environment(Command::new("node"));
+        node.arg(&harness)
+            .arg(serde_json::to_string(&loaded).unwrap())
+            .arg(launched)
+            .arg(steps.to_string())
+            .arg(options.0.to_string())
+            .arg(options.1)
+            .env("PATH", std::env::var_os("PATH").unwrap());
+        for (name, value) in env {
+            node.env(name, value);
+        }
+        let output = node
+            .output()
+            .expect("node runs the stand-in opencode; the tests need it on PATH");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    /// A godel that records every call the plugin makes, in `log` as one line
+    /// of its words and one of its input, and answers a hook with `answer`.
+    fn recording_godel(&self, answer: &str) -> PathBuf {
+        let fake = self.dir.path().join("fake");
+        let out = self.dir.path().display();
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {out}/log\n\
+                 printf '%s\\n' \"$(cat)\" >> {out}/log\n\
+                 env > {out}/env\n\
+                 if [ \"$2\" = hook ]; then printf '%s' '{answer}'; fi\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    /// The calls `recording_godel` recorded: each its words and its input.
+    fn calls(&self) -> Vec<(String, Value)> {
+        let Ok(log) = std::fs::read_to_string(self.dir.path().join("log")) else {
+            return Vec::new();
+        };
+        let lines: Vec<&str> = log.lines().collect();
+        lines
+            .chunks(2)
+            .map(|call| (call[0].to_owned(), serde_json::from_str(call[1]).unwrap()))
+            .collect()
+    }
+
+    /// A plugin text running `program`, written to a file of its own.
+    fn plugin_running(&self, program: &Path) -> PathBuf {
+        let file = self.dir.path().join("plugin-under-test.js");
+        std::fs::write(
+            &file,
+            bridge::opencode::installed(program.to_str().unwrap()),
+        )
+        .unwrap();
+        file
+    }
+}
+
+/// A server event of `kind` for `session`, as the plugin is told it.
+fn happens(kind: &str, session: &str, more: Value) -> Value {
+    let mut data = json!({"sessionID": session});
+    for (key, value) in more.as_object().unwrap() {
+        data[key] = value.clone();
+    }
+    json!(["event", kind, data])
+}
+
+fn user_prompt(session: &str) -> Value {
+    happens(
+        "session.inbox.enqueued",
+        session,
+        json!({"item": {"type": "user"}}),
+    )
+}
+
 #[test]
-fn a_run_that_owns_no_id_inherits_none() {
+fn opencode_moments_carry_their_session() {
+    let home = Home::new();
+    let plugin = home.plugin_running(&home.recording_godel(""));
+    let steps = json!([
+        user_prompt(OWNED),
+        happens("session.usage.updated", OWNED, json!({"cost": 0.5})),
+        happens("session.execution.succeeded", OWNED, json!({})),
+        // A child session, and a session of another TUI's, whose events are
+        // the server's too.
+        happens("session.tool.success", OTHER, json!({})),
+    ]);
+    // The TUI inherits a path and an id of an outer session; the plugin reads
+    // neither.
+    let env = [
+        ("GODEL_PATH", "/elsewhere"),
+        ("GODEL_OPENCODE_SESSION", OTHER),
+    ];
+    home.in_opencode(&[&plugin], OWNED, &env, &steps, (&json!({}), ""));
+    let calls = home.calls();
+    let words: Vec<&str> = calls.iter().map(|(words, _)| words.as_str()).collect();
+    // The start, the prompt and the turn's end are the by-id hook's, and the
+    // line is the by-id line's.
+    assert_eq!(
+        words,
+        [
+            "bridge hook --by-id opencode",
+            "bridge hook --by-id opencode",
+            "bridge hook --by-id opencode",
+            "bridge line --by-id opencode",
+        ]
+    );
+    let events: Vec<_> = calls[..3]
+        .iter()
+        .map(|(_, input)| input["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(events, ["session_started", "prompt", "turn_end"]);
+    for (_, input) in &calls {
+        assert_eq!(input["agent"], json!("opencode"), "{input}");
+        assert_eq!(input["session"], json!(OWNED), "{input}");
+    }
+    assert_eq!(calls[3].1["cost_usd"], json!(0.5));
+}
+
+#[test]
+fn a_plugin_reports_only_the_sessions_its_tui_hosts() {
+    let home = Home::new();
+    let plugin = home.plugin_running(&home.recording_godel(""));
+    let steps = json!([
+        // Another terminal's session on the same server: not this TUI's.
+        user_prompt(OTHER),
+        happens("session.execution.succeeded", OTHER, json!({})),
+        // A subagent of the TUI's own session, the way a main one's events go.
+        happens("session.tool.success", "ses_child", json!({})),
+        // Until this TUI shows it, as it does by opening it.
+        ["route", OTHER],
+        user_prompt(OTHER),
+        // A session of no kind: an event that names none.
+        ["event", "session.error", {}],
+    ]);
+    let roots = json!({"ses_child": OWNED});
+    home.in_opencode(&[&plugin], OWNED, &[], &steps, (&roots, ""));
+    let seen: Vec<(String, String)> = home
+        .calls()
+        .into_iter()
+        .map(|(_, input)| {
+            (
+                input["session"].as_str().unwrap().to_owned(),
+                input["event"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (OWNED.to_owned(), "session_started".to_owned()),
+            ("ses_child".to_owned(), "tool_end".to_owned()),
+            (OTHER.to_owned(), "session_started".to_owned()),
+            (OTHER.to_owned(), "prompt".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_start_text_waits_for_a_fresh_session_to_exist() {
+    let home = Home::new();
+    let plugin = home.plugin_running(&home.recording_godel(r#"{"told":"hello","title":"t"}"#));
+    // The TUI starts on an id that opencode has not created yet.
+    let steps = json!([
+        user_prompt(OWNED),
+        happens("session.created", OWNED, json!({})),
+        happens("session.created", OWNED, json!({})),
+        happens("session.renamed", OWNED, json!({"title": "something else"})),
+    ]);
+    let did = home.in_opencode(&[&plugin], OWNED, &[], &steps, (&json!({}), "late"));
+    let sent = did["sent"].as_array().unwrap();
+    assert_eq!(
+        sent.len(),
+        1,
+        "told once, when the session was there: {did}"
+    );
+    assert_eq!(sent[0]["text"], json!("hello"));
+    // The label is the session's title, again after opencode names it.
+    assert_eq!(did["titles"].as_array().unwrap().len(), 3, "{did}");
+}
+
+#[test]
+fn two_sessions_on_one_server_resolve_apart() {
     let mut home = Home::new();
     home.start();
-    let bin = home.opencode_agent();
-    let output = home
-        .command()
-        .args(["bridge", "opencode", "-c"])
-        .env("PATH", &bin)
-        .env("GODEL_PATH", SESSION)
-        .env("OPENCODE_CLI_CONFIG_CONTENT", "outer")
-        .env("GODEL_OPENCODE_SESSION", "ses_outer")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(home.read("config"), "");
-    assert_eq!(home.read("session"), "");
+    let project = home.make("notes");
+    let first = home.start_session(&project, "one");
+    let second = home.start_session(&project, "two");
+    let third = home.start_session(&project, "three");
+    own(&home, &first, "opencode", OWNED);
+    own(&home, &second, "opencode", OTHER);
+    own(&home, &third, "opencode", THIRD);
+    let plugin = home.opencode_installed();
+    // One TUI, one plugin, for the session it started on and the one it was
+    // then taken to; a third session of the server's is another TUI's.
+    let steps = json!([
+        user_prompt(OWNED),
+        happens("session.usage.updated", OWNED, json!({"cost": 0.5})),
+        happens("session.execution.succeeded", OWNED, json!({})),
+        ["route", OTHER],
+        user_prompt(OTHER),
+        happens("session.usage.updated", OTHER, json!({"cost": 0.25})),
+        user_prompt(THIRD),
+    ]);
+    let did = home.in_opencode(&[&plugin], OWNED, &[], &steps, (&json!({}), ""));
+    assert_eq!(home.latest_in(&second, "status")["state"], json!("working"));
+    assert_ne!(
+        home.latest_in(&first, "status")["state"],
+        json!("working"),
+        "its turn ended"
+    );
+    assert_eq!(home.latest_in(&first, "usage")["cost_usd"], json!(0.5));
+    // Each session was told its own place, once, as itself.
+    let sent = did["sent"].as_array().unwrap();
+    assert_eq!(sent.len(), 2, "{did}");
+    for (told, session, label) in [(0, OWNED, "notes/one"), (1, OTHER, "notes/two")] {
+        assert_eq!(sent[told]["session"], json!(session), "{did}");
+        let text = sent[told]["text"].as_str().unwrap();
+        assert!(
+            text.contains(&format!("You run in godel as {label} (")),
+            "{text}"
+        );
+    }
+    // The conversations kept are each its own, and the third was never started.
+    assert_eq!(
+        home.latest_in(&first, "conversation")["session"],
+        json!(OWNED)
+    );
+    assert_eq!(
+        home.latest_in(&second, "conversation")["session"],
+        json!(OTHER)
+    );
+    let unhosted = home.godel(&["hub", "latest", &format!("{third}/status"), "--json"]);
+    assert!(
+        !unhosted.status.success()
+            || serde_json::from_slice::<Value>(&unhosted.stdout)
+                .unwrap()
+                .get("value")
+                .is_none_or(Value::is_null),
+        "{unhosted:?}"
+    );
+}
+
+#[test]
+fn the_plugin_does_nothing_for_an_opencode_godel_does_not_own() {
+    let mut home = Home::new();
+    home.start();
+    let plugin = home.opencode_installed();
+    let steps = json!([
+        user_prompt(OWNED),
+        happens("session.execution.succeeded", OWNED, json!({})),
+    ]);
+    // An inherited path is no session of the plugin's, and the id is no one's.
+    let env = [("GODEL_PATH", SESSION)];
+    let did = home.in_opencode(&[&plugin], OWNED, &env, &steps, (&json!({}), ""));
+    assert_eq!(did["sent"], json!([]), "{did}");
+    let status = home.godel(&["hub", "latest", &format!("{SESSION}/status"), "--json"]);
+    assert!(
+        !status.status.success()
+            || serde_json::from_slice::<Value>(&status.stdout)
+                .unwrap()
+                .get("value")
+                .is_none_or(Value::is_null),
+        "{status:?}"
+    );
+    drop(home);
+
+    // With no daemon at all, in the time of a start.
+    let home = Home::new();
+    let plugin = home.opencode_installed();
+    let started = Instant::now();
+    let did = home.in_opencode(&[&plugin], OWNED, &[], &steps, (&json!({}), ""));
+    assert_eq!(did["sent"], json!([]), "{did}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn an_opencode_plugin_started_before_the_upgrade_still_reaches_the_hub() {
+    let mut home = Home::new();
+    home.start();
+    // The plugin a launch wrote before the upgrade, as it was: it reads
+    // `GODEL_PATH` and `GODEL_OPENCODE_SESSION`, speaks to the bare hook, and
+    // is the only plugin its private server loads.
+    let old = home.dir.path().join("opencode-old.js");
+    let program = serde_json::to_string(env!("CARGO_BIN_EXE_godel")).unwrap();
+    let text =
+        include_str!("fixtures/opencode-launch.js").replacen("\"@GODEL_PROGRAM@\"", &program, 1);
+    std::fs::write(&old, text).unwrap();
+    let steps = json!([user_prompt(OWNED)]);
+    let env = [("GODEL_PATH", SESSION), ("GODEL_OPENCODE_SESSION", OWNED)];
+    let did = home.in_opencode(&[&old], "", &env, &steps, (&json!({}), ""));
+    let told = did["sent"][0]["text"].as_str().unwrap();
+    assert!(told.contains("You run in godel as /notes."), "{did}");
+    assert_eq!(home.latest("status")["state"], json!("working"));
+
+    // With the global plugin loaded beside it, which that session's id does
+    // not belong to, the moment is told once: the old plugin by its path, the
+    // new by an id godel does not own, which it ignores.
+    let new = home.opencode_installed();
+    let steps = json!([
+        user_prompt(OWNED),
+        happens("session.execution.succeeded", OWNED, json!({})),
+    ]);
+    let both = home.in_opencode(&[&old, &new], OWNED, &env, &steps, (&json!({}), ""));
+    let from: Vec<u64> = both["sent"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|sent| sent["from"].as_u64().unwrap())
+        .collect();
+    assert_eq!(from, [0], "only the old plugin tells: {both}");
+    assert_eq!(home.latest("status")["state"], json!("done"));
 }
 
 /// What a pi session file's first records look like, its first message last.
@@ -1085,48 +2211,156 @@ impl Home {
         command.output().unwrap()
     }
 
-    /// The extension `bridge pi` gave the stand-in, and the arguments after it.
-    fn pi_given(&self) -> (PathBuf, Vec<String>) {
-        let args = self.read("args");
-        let args: Vec<String> = args.lines().map(str::to_owned).collect();
-        assert_eq!(args[0], "-e", "{args:?}");
-        (PathBuf::from(&args[1]), args[2..].to_vec())
+    /// Installs godel's extension for pi into the test's home.
+    fn pi_installed(&self) {
+        let output = self.godel(&["install", "pi"]);
+        assert!(output.status.success(), "{output:?}");
     }
 
     /// Sends the pi extension's `event`, with the fields in `more`, as the
     /// session, and gives what the hook printed.
     fn pi_moment(&self, event: &str, more: Value) -> String {
+        self.pi_moment_as(SESSION, event, more)
+    }
+
+    /// `pi_moment` as `session`, through the hook a session launched before
+    /// the upgrade has, which reads its path.
+    fn pi_moment_as(&self, session: &str, event: &str, more: Value) -> String {
         let mut input = json!({"agent": "pi", "event": event});
         for (key, value) in more.as_object().unwrap() {
             input[key] = value.clone();
         }
-        let output = self.verb(Some(SESSION), "hook", &input);
+        let output = self.verb(Some(session), "hook", &input);
         assert!(output.status.success(), "{output:?}");
         text(&output)
     }
 }
 
 #[test]
-fn pi_execs_the_agent_with_its_extension() {
-    let home = Home::new();
-    let bin = home.agent_named("pi");
-    let inside = home.pi(&bin, Some(SESSION));
+fn pi_execs_the_agent_under_an_id_it_registered() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.asking_agent_named("pi");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    home.pi_installed();
+    let inside = home.pi(&bin, Some(&session));
     assert!(inside.status.success(), "{inside:?}");
-    let (extension, rest) = home.pi_given();
-    assert_eq!(rest, ["--model", "x"]);
-    let name = extension.file_name().unwrap().to_str().unwrap();
-    assert!(name.starts_with("pi-") && name.ends_with(".js"), "{name}");
-    let written = std::fs::read_to_string(&extension).unwrap();
-    let program = serde_json::to_string(env!("CARGO_BIN_EXE_godel")).unwrap();
-    assert!(written.contains(&program), "the extension runs this godel");
-    assert!(
-        extension.starts_with(home.dir.path().join("run").join("godel")),
-        "{extension:?}"
-    );
+    // No `-e`: the extension is pi's own, installed once.
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
+    let id = home.minted();
+    assert!(is_uuid_v4(&id), "{id}");
+    // The session answered to the id as pi started.
+    let seen: Value = serde_json::from_str(&home.read("whose")).unwrap();
+    assert_eq!(seen, json!(session));
+    assert_eq!(whose(&home, "pi", &id), json!(session));
+    assert!(inside.stderr.is_empty(), "{inside:?}");
+
+    // A second start mints another.
+    assert!(home.pi(&bin, Some(&session)).status.success());
+    assert_ne!(home.minted(), id);
+
     // Outside a session pi runs as it is.
     let outside = home.pi(&bin, None);
     assert!(outside.status.success(), "{outside:?}");
     assert_eq!(home.read("args"), "--model\nx\n");
+    assert!(outside.stderr.is_empty(), "{outside:?}");
+}
+
+#[test]
+fn a_conversation_pis_args_name_is_neither_minted_nor_registered() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent_named("pi");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    home.pi_installed();
+    for named in [
+        &["--session-id", C2][..],
+        &["--session", "/s/c.jsonl"],
+        &["--continue"],
+        &["--resume"],
+        &["--fork", "/s/c.jsonl"],
+    ] {
+        let launched = home
+            .command()
+            .args(["bridge", "pi"])
+            .args(named)
+            .env("PATH", &bin)
+            .env("GODEL_PATH", &session)
+            .output()
+            .unwrap();
+        assert!(launched.status.success(), "{named:?}: {launched:?}");
+        let want: String = named.iter().map(|word| format!("{word}\n")).collect();
+        assert_eq!(home.read("args"), want);
+        says_unregistered(&launched, "pi");
+        assert_eq!(whose(&home, "pi", C2), Value::Null);
+    }
+}
+
+#[test]
+fn an_id_that_cannot_be_registered_still_starts_pi() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent_named("pi");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let other = home.start_session(&project, "other");
+    let file = home.transcript_of("c1.jsonl", PI_MESSAGE);
+    home.pi_moment_as(
+        &session,
+        "session_start",
+        json!({"session_id": C1, "session_file": file}),
+    );
+    own(&home, &other, "pi", C1);
+    home.pi_installed();
+    let launched = home.pi(&bin, Some(&session));
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(
+        home.given(),
+        ["--session", file.to_str().unwrap(), "--model", "x"]
+    );
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.contains(C1), "{err}");
+    assert_eq!(whose(&home, "pi", C1), json!(other));
+    drop(home);
+
+    // With no daemon at all.
+    let home = Home::new();
+    let bin = home.agent_named("pi");
+    home.pi_installed();
+    let launched = home.pi(&bin, Some(SESSION));
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert_eq!(err.lines().count(), 1, "{err}");
+}
+
+#[test]
+fn pi_says_when_godels_extension_is_not_installed() {
+    let home = Home::new();
+    let bin = home.agent_named("pi");
+    let warning = "godel's extension is not installed for pi; run godel install pi";
+    let launched = home.pi(&bin, Some(SESSION));
+    assert!(launched.status.success(), "{launched:?}");
+    let err = String::from_utf8_lossy(&launched.stderr);
+    assert!(err.lines().any(|line| line == warning), "{err}");
+
+    home.pi_installed();
+    let launched = home.pi(&bin, Some(SESSION));
+    assert!(!String::from_utf8_lossy(&launched.stderr).contains(warning));
+
+    // Another godel's extension is not this one's.
+    let file = home.dir.path().join("home/.pi/agent/extensions/godel.ts");
+    std::fs::write(&file, bridge::pi::installed("/elsewhere/godel")).unwrap();
+    let launched = home.pi(&bin, Some(SESSION));
+    assert!(String::from_utf8_lossy(&launched.stderr).contains(warning));
+
+    // Outside a session nothing is said.
+    std::fs::remove_file(file).unwrap();
+    let outside = home.pi(&bin, None);
+    assert!(outside.stderr.is_empty(), "{outside:?}");
 }
 
 #[test]
@@ -1188,14 +2422,16 @@ fn a_reopened_pi_session_resumes_its_conversation() {
         home.latest("conversation"),
         json!({"id": C1, "transcript": file, "resuming": false})
     );
+    home.pi_installed();
     assert!(home.pi(&bin, Some(SESSION)).status.success());
     let resumed = file.to_str().unwrap();
-    assert_eq!(home.pi_given().1, ["--session", resumed, "--model", "x"]);
+    assert_eq!(home.given(), ["--session", resumed, "--model", "x"]);
     assert_eq!(home.latest("conversation")["resuming"], json!(true));
 
-    // A resume pi refused, which fired no start, is not tried again.
+    // A resume pi refused, which fired no start, is not tried again; it
+    // starts under a new id.
     assert!(home.pi(&bin, Some(SESSION)).status.success());
-    assert_eq!(home.pi_given().1, ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 
     // A session file holding no message, in pi's shape, starts fresh; a
     // Claude Code transcript's message is none of pi's.
@@ -1205,7 +2441,7 @@ fn a_reopened_pi_session_resumes_its_conversation() {
         json!({"session_id": C2, "session_file": empty}),
     );
     assert!(home.pi(&bin, Some(SESSION)).status.success());
-    assert_eq!(home.pi_given().1, ["--model", "x"]);
+    assert_eq!(home.given(), ["--session-id", "ID", "--model", "x"]);
 }
 
 #[test]
@@ -1225,13 +2461,16 @@ fn pis_line_publishes_its_usage() {
 
 /// A stand-in pi for the extension, run by node: it loads the extension,
 /// fires each event given in turn with a session context, and prints what
-/// the extension did to pi.
+/// the extension did to pi. A step that names an id as its third word is a
+/// switch to a new session, as pi's `/new` makes it: the extension is loaded
+/// afresh, as pi loads it for each session, and the id is the new session's.
 const PI_HARNESS: &str = r#"
-const [, , extension, id, file, steps] = process.argv;
+const [, , extension, first, file, steps] = process.argv;
 const { default: load } = await import(extension);
-const handlers = {};
+let handlers = {};
 const did = { sent: [], names: [], status: [], handlers: 0, on: [] };
 let name;
+let id = first;
 const pi = {
   on: (event, handler) => { (handlers[event] ??= []).push(handler); did.handlers += 1; did.on.push(event); },
   sendMessage: (message) => did.sent.push(message),
@@ -1246,7 +2485,13 @@ const ctx = {
   getContextUsage: () => ({ percent: 12 }),
 };
 await load(pi);
-for (const [event, payload] of JSON.parse(steps)) {
+for (const [event, payload, next] of JSON.parse(steps)) {
+  if (next !== undefined) {
+    id = next;
+    handlers = {};
+    await load(pi);
+  }
+  if (event === "pause") await new Promise((resolve) => setTimeout(resolve, 1000));
   for (const handler of handlers[event] ?? []) await handler(payload, ctx);
 }
 // A child a hung godel left would keep node waiting on its output.
@@ -1254,9 +2499,10 @@ process.stdout.write(JSON.stringify(did), () => process.exit(0));
 "#;
 
 impl Home {
-    /// Runs the extension at `extension` in the stand-in pi, as `session`,
-    /// through `steps`, and gives what it did to pi.
-    fn in_pi(&self, extension: &Path, session: Option<&str>, steps: &Value) -> Value {
+    /// Runs the extension at `extension` in the stand-in pi, as the pi
+    /// session `id`, through `steps`, and gives what it did to pi. `path` is
+    /// the `GODEL_PATH` pi inherits, if any.
+    fn in_pi(&self, extension: &Path, id: &str, path: Option<&str>, steps: &Value) -> Value {
         let harness = self.dir.path().join("harness.mjs");
         std::fs::write(&harness, PI_HARNESS).unwrap();
         // node reads a `.mjs` file as a module wherever it lies.
@@ -1266,12 +2512,12 @@ impl Home {
         let mut node = self.environment(Command::new("node"));
         node.arg(&harness)
             .arg(&module)
-            .arg(C1)
+            .arg(id)
             .arg(&file)
             .arg(steps.to_string())
             .env("PATH", std::env::var_os("PATH").unwrap());
-        if let Some(session) = session {
-            node.env("GODEL_PATH", session);
+        if let Some(path) = path {
+            node.env("GODEL_PATH", path);
         }
         let output = node
             .output()
@@ -1280,19 +2526,136 @@ impl Home {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
-    /// The extension `bridge pi` writes for this godel.
+    /// The extension `godel install pi` writes for this godel.
     fn pi_extension(&self) -> PathBuf {
-        let bin = self.agent_named("pi");
-        assert!(self.pi(&bin, Some(SESSION)).status.success());
-        self.pi_given().0
+        self.pi_installed();
+        self.dir.path().join("home/.pi/agent/extensions/godel.ts")
     }
+
+    /// `latest` of the topic `name` of `session`.
+    fn latest_in(&self, session: &str, name: &str) -> Value {
+        let output = self.godel(&["hub", "latest", &format!("{session}/{name}"), "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        let entry: Value = serde_json::from_slice(&output.stdout).unwrap();
+        entry["value"].clone()
+    }
+
+    /// A session of the project `notes`, as the pi session `id`, with an
+    /// extension installed.
+    fn pi_session(&mut self, id: &str) -> (String, PathBuf) {
+        let project = self.make("notes");
+        let session = self.start_session(&project, "scribe");
+        own(self, &session, "pi", id);
+        let extension = self.pi_extension();
+        (session, extension)
+    }
+}
+
+#[test]
+fn pi_moments_carry_the_pi_session() {
+    let home = Home::new();
+    // A godel that records what the extension runs it with.
+    let fake = home.dir.path().join("fake");
+    let out = home.dir.path().display();
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > {out}/words-$2\ncat > {out}/input-$2\n\
+             env > {out}/env\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let extension = home.dir.path().join("fake.ts");
+    std::fs::write(&extension, bridge::pi::installed(fake.to_str().unwrap())).unwrap();
+    let steps = json!([["session_start", {"reason": "startup"}]]);
+    home.in_pi(&extension, C1, None, &steps);
+    // The hook is the by-id one, for pi, however the extension was started.
+    assert!(
+        home.read("words-hook")
+            .starts_with("bridge\nhook\n--by-id\npi\n")
+    );
+    let input: Value = serde_json::from_str(&home.read("input-hook")).unwrap();
+    assert_eq!(input["agent"], json!("pi"));
+    assert_eq!(input["event"], json!("session_start"));
+    assert_eq!(input["session"], json!(C1));
+    assert_eq!(input["session_id"], json!(C1));
+    assert_eq!(input.get("handed"), None, "{input}");
+    // It names no `GODEL_PATH` of its own.
+    let env = home.read("env");
+    assert!(
+        !env.lines().any(|line| line.starts_with("GODEL_PATH=")),
+        "{env}"
+    );
+
+    // Every one of them carries it: a call that has no context of its own,
+    // after one that had, and the status line's, which is `line --by-id pi`.
+    let steps = json!([
+        ["session_start", {}],
+        ["tool_execution_end", {}],
+        ["agent_settled", {}],
+    ]);
+    home.in_pi(&extension, C2, None, &steps);
+    let input: Value = serde_json::from_str(&home.read("input-hook")).unwrap();
+    assert_eq!(input["event"], json!("agent_settled"));
+    assert_eq!(input["session"], json!(C2));
+    let steps = json!([
+        ["session_start", {}],
+        ["message_end", {"message": {"role": "assistant"}}],
+        // The line is not waited for, so the stand-in waits for it.
+        ["pause", {}],
+    ]);
+    home.in_pi(&extension, C2, None, &steps);
+    assert!(
+        home.read("words-line")
+            .starts_with("bridge\nline\n--by-id\npi\n")
+    );
+    let input: Value = serde_json::from_str(&home.read("input-line")).unwrap();
+    assert_eq!(input["session"], json!(C2));
+}
+
+#[test]
+fn a_pi_new_session_hands_over_by_its_old_id() {
+    let mut home = Home::new();
+    home.start();
+    let (session, extension) = home.pi_session(C1);
+    // pi's `/new` shuts the first session down and loads the extension afresh
+    // for the second, which holds no memory of the first.
+    let steps = json!([
+        ["session_start", {"reason": "startup"}],
+        ["session_start", {"reason": "new"}, C2],
+        ["before_agent_start", {"messageType": "user"}],
+    ]);
+    let did = home.in_pi(&extension, C1, None, &steps);
+    assert_eq!(whose(&home, "pi", C2), json!(session));
+    assert_eq!(whose(&home, "pi", C1), Value::Null, "the old id is let go");
+    // The new conversation goes on as the session: told again, and working.
+    assert_eq!(did["sent"].as_array().unwrap().len(), 2, "{did}");
+    assert_eq!(
+        home.latest_in(&session, "status")["state"],
+        json!("working")
+    );
+
+    // A start that is not a `new` hands nothing over, and a new session whose
+    // old id godel does not know takes nothing.
+    let strange = json!([["session_start", {"reason": "startup"}, "other"]]);
+    home.in_pi(&extension, C2, None, &strange);
+    assert_eq!(whose(&home, "pi", "other"), Value::Null);
+    let steps = json!([
+        ["session_start", {"reason": "startup"}, "unknown"],
+        ["session_start", {"reason": "new"}, "next"],
+    ]);
+    let did = home.in_pi(&extension, "unknown", None, &steps);
+    assert_eq!(did["sent"], json!([]), "{did}");
+    assert_eq!(whose(&home, "pi", "next"), Value::Null);
+    assert_eq!(whose(&home, "pi", C2), json!(session));
 }
 
 #[test]
 fn the_extension_carries_pis_events_to_the_hub() {
     let mut home = Home::new();
     home.start();
-    let extension = home.pi_extension();
+    let (session, extension) = home.pi_session(C1);
     let steps = json!([
         ["session_start", {"reason": "startup"}],
         ["before_agent_start", {"messageType": "custom"}],
@@ -1302,7 +2665,7 @@ fn the_extension_carries_pis_events_to_the_hub() {
         ["turn_end", {"outcome": "error"}],
         ["agent_settled", {"aborted": false}],
     ]);
-    let did = home.in_pi(&extension, Some(SESSION), &steps);
+    let did = home.in_pi(&extension, C1, None, &steps);
     let sent = did["sent"].as_array().unwrap();
     assert_eq!(sent.len(), 1, "told once, at the start: {did}");
     assert_eq!(sent[0]["customType"], json!("godel"));
@@ -1311,42 +2674,59 @@ fn the_extension_carries_pis_events_to_the_hub() {
         sent[0]["content"]
             .as_str()
             .unwrap()
-            .contains("You run in godel as /notes."),
+            .contains("You run in godel as notes/scribe"),
         "{did}"
     );
     let file = home.dir.path().join("pi.jsonl");
     assert_eq!(
-        home.latest("conversation"),
+        home.latest_in(&session, "conversation"),
         json!({"id": C1, "transcript": file, "resuming": false})
     );
     // The two replies the session holds, and the one that just ended, which
     // pi keeps only after its handlers.
-    assert_eq!(home.latest("usage")["cost_usd"], json!(1.75));
-    assert_eq!(home.latest("usage")["context_pct"], json!(12.0));
+    assert_eq!(home.latest_in(&session, "usage")["cost_usd"], json!(1.75));
+    assert_eq!(
+        home.latest_in(&session, "usage")["context_pct"],
+        json!(12.0)
+    );
     let status = did["status"].as_array().unwrap();
     assert!(
         status
             .iter()
-            .all(|set| set[0] == json!("godel") && set[1].as_str().unwrap().contains("/notes")),
+            .all(|set| set[0] == json!("godel") && set[1].as_str().unwrap().contains(&session)),
         "{did}"
     );
     assert!(!status.is_empty(), "the footer is set: {did}");
     // The last turn's error fails the run.
-    assert_eq!(home.latest("status"), json!({"state": "failed"}));
+    assert_eq!(
+        home.latest_in(&session, "status"),
+        json!({"state": "failed"})
+    );
 
     // A prompt begins a turn, a tool works in it, and a run that settles
     // with no report since the prompt owes one: the report before it is the
     // last turn's.
     let report = json!({"summary": "s", "produced": "p", "checks": "c", "needs_you": ""});
-    home.as_session(&["hub", "publish", "/notes/report", &report.to_string()]);
+    let output = home
+        .command()
+        .env("GODEL_PATH", &session)
+        .args([
+            "hub",
+            "publish",
+            &format!("{session}/report"),
+            &report.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
     let run = json!([
         ["before_agent_start", {"messageType": "user"}],
         ["tool_execution_end", {"toolName": "bash", "isError": false}],
         ["agent_settled", {"aborted": false}],
     ]);
-    home.in_pi(&extension, Some(SESSION), &run);
+    home.in_pi(&extension, C1, None, &run);
     assert_eq!(
-        home.latest("status"),
+        home.latest_in(&session, "status"),
         json!({"state": "done", "report": "missing"})
     );
 
@@ -1355,9 +2735,9 @@ fn the_extension_carries_pis_events_to_the_hub() {
         ["ui_prompt_start", {"title": "Allow?", "kind": "confirm"}],
         ["session_compact", {"reason": "threshold"}],
     ]);
-    let did = home.in_pi(&extension, Some(SESSION), &compacted);
+    let did = home.in_pi(&extension, C1, None, &compacted);
     assert_eq!(
-        home.latest("status"),
+        home.latest_in(&session, "status"),
         json!({"state": "waiting", "waiting_on": "Allow?", "worked": false})
     );
     let sent = did["sent"].as_array().unwrap();
@@ -1371,15 +2751,18 @@ fn the_extension_carries_pis_events_to_the_hub() {
     );
 
     let quit = json!([["session_shutdown", {"reason": "quit"}]]);
-    home.in_pi(&extension, Some(SESSION), &quit);
-    assert_eq!(home.latest("status"), json!({"state": "ended"}));
+    home.in_pi(&extension, C1, None, &quit);
+    assert_eq!(
+        home.latest_in(&session, "status"),
+        json!({"state": "ended"})
+    );
 }
 
 #[test]
 fn the_extension_listens_to_every_event_it_reads() {
     let home = Home::new();
     let extension = home.pi_extension();
-    let did = home.in_pi(&extension, Some(SESSION), &json!([]));
+    let did = home.in_pi(&extension, C1, None, &json!([]));
     let mut on: Vec<String> = serde_json::from_value(did["on"].clone()).unwrap();
     on.sort();
     // The events it sends, the turn whose error fails a run, and each reply's
@@ -1396,21 +2779,74 @@ fn the_extension_names_the_session_after_its_label() {
     home.start();
     let project = home.make("proj");
     let session = home.start_session(&project, "s");
+    own(&home, &session, "pi", C1);
     let extension = home.pi_extension();
-    let did = home.in_pi(&extension, Some(&session), &json!([["session_start", {}]]));
+    let did = home.in_pi(&extension, C1, None, &json!([["session_start", {}]]));
     assert_eq!(did["names"], json!(["proj/s"]), "{did}");
     let told = did["sent"][0]["content"].as_str().unwrap();
     assert!(told.contains("You run in godel as proj/s"), "{told}");
 }
 
 #[test]
-fn the_extension_does_nothing_outside_godel() {
+fn the_extension_does_nothing_for_a_pi_godel_does_not_own() {
+    let mut home = Home::new();
+    home.start();
+    let (session, extension) = home.pi_session(C1);
+    // An id godel does not know, in a pi that inherited a session's path: the
+    // path is no business of the installed extension's.
+    let steps = json!([
+        ["session_start", {"reason": "startup"}],
+        ["before_agent_start", {"messageType": "user"}],
+        ["agent_settled", {}],
+    ]);
+    let did = home.in_pi(&extension, C2, Some(&session), &steps);
+    assert_eq!(did["sent"], json!([]), "{did}");
+    assert_eq!(did["names"], json!([]), "{did}");
+    assert_eq!(did["status"], json!([]), "{did}");
+    let status = home.godel(&["hub", "latest", &format!("{session}/status"), "--json"]);
+    assert!(
+        !status.status.success(),
+        "nothing was published: {status:?}"
+    );
+
+    // Nor with no daemon at all.
     let home = Home::new();
     let extension = home.pi_extension();
-    for session in [None, Some("/")] {
-        let did = home.in_pi(&extension, session, &json!([]));
-        assert_eq!(did["handlers"], json!(0), "{session:?}: {did}");
-    }
+    let did = home.in_pi(&extension, C1, None, &json!([["session_start", {}]]));
+    assert_eq!(did["sent"], json!([]), "{did}");
+}
+
+#[test]
+fn an_extension_started_before_the_upgrade_still_reaches_the_hub() {
+    let mut home = Home::new();
+    home.start();
+    // The extension a launch wrote before the upgrade, as it was: it reads
+    // `GODEL_PATH`, speaks to the bare hook, and sends no session.
+    let old = home.dir.path().join("pi-old.js");
+    let program = serde_json::to_string(env!("CARGO_BIN_EXE_godel")).unwrap();
+    let text = include_str!("fixtures/pi-launch.js").replacen("\"@GODEL_PROGRAM@\"", &program, 1);
+    std::fs::write(&old, text).unwrap();
+    let steps = json!([
+        ["session_start", {"reason": "startup"}],
+        ["before_agent_start", {"messageType": "user"}],
+    ]);
+    let did = home.in_pi(&old, C1, Some(SESSION), &steps);
+    let told = did["sent"][0]["content"].as_str().unwrap();
+    assert!(told.contains("You run in godel as /notes."), "{did}");
+    assert_eq!(home.latest("status")["state"], json!("working"));
+
+    // With the global extension installed beside it, in a session that now
+    // owns the id, each moment is told once: the old extension by its path,
+    // the new by the id, and neither stands in for the other.
+    let project = home.make("proj");
+    let session = home.start_session(&project, "s");
+    own(&home, &session, "pi", C1);
+    let new = home.pi_extension();
+    let by_id = home.in_pi(&new, C1, Some(&session), &json!([["session_start", {}]]));
+    assert_eq!(by_id["sent"].as_array().unwrap().len(), 1, "{by_id}");
+    let by_path = home.in_pi(&old, C1, Some("/notes"), &json!([["session_start", {}]]));
+    assert_eq!(by_path["sent"].as_array().unwrap().len(), 1, "{by_path}");
+    assert_eq!(home.latest_in(&session, "status")["state"], json!("idle"));
 }
 
 #[test]
@@ -1422,7 +2858,7 @@ fn a_hung_godel_never_holds_pi_up() {
     std::fs::write(&hung, "#!/bin/sh\nsleep 8 &\nexec sleep 8\n").unwrap();
     std::fs::set_permissions(&hung, std::fs::Permissions::from_mode(0o755)).unwrap();
     let extension = home.dir.path().join("hung.js");
-    std::fs::write(&extension, bridge::pi::extension(hung.to_str().unwrap())).unwrap();
+    std::fs::write(&extension, bridge::pi::installed(hung.to_str().unwrap())).unwrap();
     // Calls pi does not wait on queue up before a start it does: the start
     // waits one deadline, not one for each.
     let steps = json!([
@@ -1433,11 +2869,34 @@ fn a_hung_godel_never_holds_pi_up() {
         ["session_start", {}],
     ]);
     let began = Instant::now();
-    let did = home.in_pi(&extension, Some(SESSION), &steps);
+    let did = home.in_pi(&extension, C1, None, &steps);
     let took = began.elapsed();
     // One 5 s deadline, against the 25 s that five in turn would take.
     assert!(took < Duration::from_secs(15), "{took:?}");
     assert_eq!(did["sent"], json!([]), "{did}");
+}
+
+#[test]
+fn a_resumed_pi_session_registers_the_kept_id() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent_named("pi");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let file = home.transcript_of("c1.jsonl", PI_MESSAGE);
+    home.pi_moment_as(
+        &session,
+        "session_start",
+        json!({"session_id": C1, "session_file": file}),
+    );
+    assert_eq!(whose(&home, "pi", C1), Value::Null);
+    home.pi_installed();
+    assert!(home.pi(&bin, Some(&session)).status.success());
+    assert_eq!(
+        home.given(),
+        ["--session", file.to_str().unwrap(), "--model", "x"]
+    );
+    assert_eq!(whose(&home, "pi", C1), json!(session));
 }
 
 /// A Codex rollout's first records, its first message last.
@@ -1457,22 +2916,49 @@ impl Home {
         command.output().unwrap()
     }
 
-    /// The arguments `bridge codex` gave the stand-in after its `-c`
-    /// overrides, and the overrides.
-    fn codex_given(&self) -> (Vec<String>, Vec<String>) {
-        let args = self.read("args");
-        let mut args: Vec<String> = args.lines().map(str::to_owned).collect();
-        let mut config = Vec::new();
-        while args.first().is_some_and(|arg| arg == "-c") {
-            config.push(args.remove(1));
-            args.remove(0);
-        }
-        (config, args)
+    /// The arguments `bridge codex` gave the stand-in.
+    fn codex_given(&self) -> Vec<String> {
+        self.read("args").lines().map(str::to_owned).collect()
+    }
+
+    /// Where codex's shared server listens, in the test's home.
+    fn codex_socket(&self) -> PathBuf {
+        self.dir
+            .path()
+            .join("home/.codex/app-server-control/app-server-control.sock")
+    }
+
+    /// Serves codex's shared server in the test's home, where it hands out the
+    /// thread `T1`; what it was asked is in the file `server`, a line for
+    /// each request, `<method> <params>`.
+    fn codex_server(&self) {
+        let socket = self.codex_socket();
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let log = self.dir.path().join("server");
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || serve_codex(stream, &log));
+            }
+        });
+    }
+
+    /// Installs godel's hooks into codex's `hooks.json` in the test's home.
+    fn codex_installed(&self) -> Output {
+        let output = self.godel(&["install", "codex"]);
+        assert!(output.status.success(), "{output:?}");
+        output
     }
 
     /// Runs `bridge <verb> codex` as the session with Codex's hook input for
     /// `event`, with the fields in `more`, and gives what it printed.
     fn codex_hook(&self, verb: &str, event: &str, more: Value) -> String {
+        self.codex_hook_in(SESSION, verb, event, more)
+    }
+
+    /// `codex_hook` as `session`.
+    fn codex_hook_in(&self, session: &str, verb: &str, event: &str, more: Value) -> String {
         let mut input = json!({"hook_event_name": event, "cwd": "/", "model": "gpt"});
         for (key, value) in more.as_object().unwrap() {
             input[key] = value.clone();
@@ -1480,7 +2966,7 @@ impl Home {
         let mut child = self
             .command()
             .args(["bridge", verb, "codex"])
-            .env("GODEL_PATH", SESSION)
+            .env("GODEL_PATH", session)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1496,28 +2982,138 @@ impl Home {
 }
 
 #[test]
-fn codex_execs_the_agent_with_its_hooks() {
-    let home = Home::new();
+fn a_new_codex_session_is_registered_and_resumed_by_id() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_server();
+    home.codex_installed();
+    let bin = home.asking_agent_named("codex");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launched = home.codex(&bin, Some(&session), &["--model", "x"]);
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(text_of(&launched.stderr), "");
+    assert_eq!(home.codex_given(), ["resume", T1, "--model", "x"]);
+    // Codex, as it starts, already finds its session by the thread's id.
+    let seen: Value = serde_json::from_str(&home.read("whose")).unwrap();
+    assert_eq!(seen, json!(session));
+    assert_eq!(whose(&home, "codex", T1), json!(session));
+    // The thread was started in the session's folder and named as godel
+    // shows the session.
+    let asked = asked(&home);
+    let methods: Vec<&str> = asked.iter().map(|(method, _)| method.as_str()).collect();
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "thread/name/set"
+        ]
+    );
+    assert_eq!(asked[2].1, json!({"cwd": folder_of(&home, "notes")}));
+    assert_eq!(asked[3].1, json!({"threadId": T1, "name": "notes/scribe"}));
+}
+
+#[test]
+fn a_codex_prompt_is_resumed_in_the_new_thread() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_server();
+    home.codex_installed();
     let bin = home.agent_named("codex");
-    let inside = home.codex(&bin, Some(SESSION), &["--model", "x"]);
-    assert!(inside.status.success(), "{inside:?}");
-    let (config, rest) = home.codex_given();
-    assert_eq!(rest, ["--model", "x"]);
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launched = home.codex(&bin, Some(&session), &["-m", "x", "some prompt"]);
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(home.codex_given(), ["resume", T1, "-m", "x", "some prompt"]);
+    assert_eq!(whose(&home, "codex", T1), json!(session));
+}
+
+#[test]
+fn the_codex_launcher_passes_no_config_overrides() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_installed();
+    let bin = home.agent_named("codex");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    // With the shared server, and without it.
+    for served in [false, true] {
+        if served {
+            home.codex_server();
+        }
+        let launched = home.codex(&bin, Some(&session), &["--model", "x"]);
+        assert!(launched.status.success(), "{launched:?}");
+        let given = home.codex_given();
+        assert!(given.contains(&"x".to_owned()), "{given:?}");
+        for arg in &given {
+            assert!(
+                arg != "-c" && arg != "--config" && !arg.contains("hooks"),
+                "{given:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_codex_that_finds_no_server_runs_as_it_is_and_says_so() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_installed();
+    let bin = home.asking_agent_named("codex");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launched = home.codex(&bin, Some(&session), &["--model", "x"]);
+    assert!(launched.status.success(), "{launched:?}");
+    assert_eq!(home.codex_given(), ["--model", "x"]);
+    let said = text_of(&launched.stderr);
     assert!(
-        config.iter().any(|c| c.starts_with("hooks.SessionStart=")),
-        "{config:?}"
+        said.lines()
+            .any(|line| line
+                == "codex's shared server is not reachable; this session runs unregistered, and its godel calls do not act as the session"),
+        "{said}"
     );
-    let program = env!("CARGO_BIN_EXE_godel");
-    assert!(
-        config
-            .iter()
-            .all(|c| c.contains(&format!("{program} bridge hook codex"))),
-        "{config:?}"
-    );
-    // Outside a session Codex runs as it is.
-    let outside = home.codex(&bin, None, &["--model", "x"]);
-    assert!(outside.status.success(), "{outside:?}");
-    assert_eq!(home.read("args"), "--model\nx\n");
+    assert_eq!(whose(&home, "codex", T1), Value::Null);
+}
+
+#[test]
+fn codex_says_when_godels_hooks_are_not_installed() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agent_named("codex");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let note = "godel's hooks are not installed for codex; run godel install codex";
+    let before = home.codex(&bin, Some(&session), &[]);
+    assert!(before.status.success(), "{before:?}");
+    assert!(text_of(&before.stderr).contains(note), "{before:?}");
+    home.codex_installed();
+    let after = home.codex(&bin, Some(&session), &[]);
+    assert!(!text_of(&after.stderr).contains(note), "{after:?}");
+    // Outside a session there is nothing to install for.
+    let outside = home.codex(&bin, None, &[]);
+    assert_eq!(text_of(&outside.stderr), "");
+}
+
+#[test]
+fn a_codex_whose_args_name_a_thread_starts_and_registers_none() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_server();
+    home.codex_installed();
+    let bin = home.agent_named("codex");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    for args in [&["resume", "--last"][..], &["fork", C2], &["exec", "hi"]] {
+        let launched = home.codex(&bin, Some(&session), args);
+        assert!(launched.status.success(), "{launched:?}");
+        assert_eq!(home.codex_given(), args);
+        says_unregistered(&launched, "codex");
+    }
+    assert_eq!(asked(&home), []);
+    assert_eq!(whose(&home, "codex", C2), Value::Null);
+    assert_eq!(whose(&home, "codex", T1), Value::Null);
 }
 
 #[test]
@@ -1565,51 +3161,116 @@ fn codex_moments_reach_the_real_hub() {
 }
 
 #[test]
-fn a_reopened_codex_session_resumes_its_conversation() {
+fn a_reopened_codex_session_resumes_its_conversation_and_registers_it() {
     let mut home = Home::new();
     home.start();
+    home.codex_installed();
     let bin = home.agent_named("codex");
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
     let rollout = home.transcript_of("rollout.jsonl", CODEX_MESSAGE);
-    home.codex_hook(
-        "hook",
-        "SessionStart",
-        json!({"session_id": C1, "transcript_path": rollout}),
+    let start = json!({"session_id": C1, "transcript_path": rollout});
+    // As a session started before the upgrade sent it, by GODEL_PATH.
+    home.codex_hook_in(&session, "hook", "SessionStart", start.clone());
+    assert_eq!(whose(&home, "codex", C1), Value::Null);
+    let launched = home.codex(&bin, Some(&session), &["--model", "x"]);
+    assert!(launched.status.success(), "{launched:?}");
+    // No server was there to start a thread, and none was needed.
+    assert_eq!(text_of(&launched.stderr), "");
+    assert_eq!(home.codex_given(), ["resume", C1, "--model", "x"]);
+    assert_eq!(whose(&home, "codex", C1), json!(session));
+    assert_eq!(
+        home.latest_in(&session, "conversation")["resuming"],
+        json!(true)
     );
-    assert!(
-        home.codex(&bin, Some(SESSION), &["--model", "x"])
-            .status
-            .success()
-    );
-    assert_eq!(home.codex_given().1, ["resume", C1, "--model", "x"]);
-    assert_eq!(home.latest("conversation")["resuming"], json!(true));
 
-    // A resume Codex refused, which fired no start, is not tried again.
-    assert!(home.codex(&bin, Some(SESSION), &[]).status.success());
-    assert!(home.codex_given().1.is_empty());
-
-    // A subcommand of the user's own runs as given.
-    home.codex_hook(
-        "hook",
-        "SessionStart",
-        json!({"session_id": C1, "transcript_path": rollout}),
-    );
-    assert!(
-        home.codex(&bin, Some(SESSION), &["exec", "hi"])
-            .status
-            .success()
-    );
-    assert_eq!(home.codex_given().1, ["exec", "hi"]);
+    // A resume Codex refused, which fired no start, is not tried again: the
+    // session starts a thread of its own.
+    home.codex_server();
+    assert!(home.codex(&bin, Some(&session), &[]).status.success());
+    assert_eq!(home.codex_given(), ["resume", T1]);
+    assert_eq!(asked(&home).len(), 4);
 
     // A rollout holding no message, in Codex's shape, starts fresh; a Claude
     // Code transcript's message is none of Codex's.
     let empty = home.transcript_of("c2.jsonl", MESSAGE);
-    home.codex_hook(
+    home.codex_hook_in(
+        &session,
         "hook",
         "UserPromptSubmit",
         json!({"session_id": C2, "transcript_path": empty}),
     );
-    assert!(home.codex(&bin, Some(SESSION), &[]).status.success());
-    assert!(home.codex_given().1.is_empty());
+    assert!(home.codex(&bin, Some(&session), &[]).status.success());
+    assert_eq!(home.codex_given(), ["resume", T1]);
+    assert_eq!(asked(&home).len(), 8);
+}
+
+/// Runs `bridge line --by-id codex` outside any session, with `input` on
+/// stdin, and gives what it printed; it always exits 0.
+fn codex_line_by_id(home: &Home, extra: &[&str], input: &Value) -> String {
+    let mut child = home
+        .command()
+        .args(["bridge", "line", "--by-id", "codex"])
+        .args(extra)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    text(&output)
+}
+
+#[test]
+fn codexs_installed_line_publishes_the_rollouts_usage_and_prints_nothing() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    own(&home, &session, "codex", C1);
+    let count = json!({"type": "event_msg", "payload": {"type": "token_count",
+        "info": {"last_token_usage": {"total_tokens": 12_000}, "model_context_window": 100_000},
+        "rate_limits": {
+            "primary": {"used_percent": 21.0, "window_minutes": 300},
+            "secondary": {"used_percent": 3.0, "window_minutes": 10080}}}});
+    let rollout = home.transcript_of("rollout.jsonl", &format!("{CODEX_MESSAGE}{count}\n"));
+    let stop = |id: &str, event: &str| json!({"hook_event_name": event, "session_id": id, "transcript_path": rollout});
+    // The session's topics are declared by its start.
+    by_id(
+        &home,
+        "codex",
+        &json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1}),
+    );
+    // An id no session owns publishes nothing, prints nothing, and does not
+    // run a `--then` of a user's.
+    let unowned = codex_line_by_id(&home, &["--then", "echo theirs"], &stop(C2, "Stop"));
+    assert_eq!(unowned, "");
+    assert_eq!(home.latest_in(&session, "usage"), Value::Null);
+
+    for event in ["Stop", "Interrupt"] {
+        let printed = codex_line_by_id(&home, &[], &stop(C1, event));
+        assert_eq!(printed, "", "{event}");
+        assert_eq!(
+            home.latest_in(&session, "usage"),
+            json!({"cost_usd": null, "context_pct": 12.0, "limit_5h": 21.0, "limit_week": 3.0}),
+            "{event}"
+        );
+    }
+    // A rollout with no usage in it leaves the known one.
+    let none = home.transcript_of("none.jsonl", CODEX_MESSAGE);
+    let input = json!({"hook_event_name": "Stop", "session_id": C1, "transcript_path": none});
+    assert_eq!(
+        codex_line_by_id(&home, &["--then", "echo theirs"], &input),
+        ""
+    );
+    assert_eq!(
+        home.latest_in(&session, "usage")["context_pct"],
+        json!(12.0)
+    );
 }
 
 #[test]
@@ -1646,4 +3307,152 @@ fn codexs_line_publishes_the_usage_its_rollout_holds() {
     let rollout = home.transcript_of("long.jsonl", &long);
     home.codex_hook("line", "Stop", json!({"transcript_path": rollout}));
     assert_eq!(home.latest("usage")["context_pct"], json!(50.0));
+}
+
+/// The thread the fake shared server starts.
+const T1: &str = "019a1d01-6441-75d3-9f12-ccece89962c3";
+
+/// One client of the fake shared server of codex's: the WebSocket upgrade,
+/// then JSON-RPC in masked text frames, each request answered and logged.
+fn serve_codex(mut stream: std::os::unix::net::UnixStream, log: &Path) {
+    use std::io::{BufRead as _, BufReader, Read as _};
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            return;
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let upgraded =
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+    stream.write_all(upgraded.as_bytes()).unwrap();
+    let reply = |stream: &mut std::os::unix::net::UnixStream, id: &Value, result: Value| {
+        let text = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+        assert!(text.len() < 126);
+        let mut out = vec![0x81, text.len() as u8];
+        out.extend_from_slice(text.as_bytes());
+        stream.write_all(&out).unwrap();
+    };
+    loop {
+        let mut head = [0u8; 2];
+        if reader.read_exact(&mut head).is_err() {
+            return;
+        }
+        let mut length = usize::from(head[1] & 0x7f);
+        if length == 126 {
+            let mut more = [0u8; 2];
+            reader.read_exact(&mut more).unwrap();
+            length = usize::from(u16::from_be_bytes(more));
+        }
+        let mut mask = [0u8; 4];
+        reader.read_exact(&mut mask).unwrap();
+        let mut payload = vec![0u8; length];
+        reader.read_exact(&mut payload).unwrap();
+        for (i, byte) in payload.iter_mut().enumerate() {
+            *byte ^= mask[i % 4];
+        }
+        if head[0] & 0x0f != 1 {
+            continue;
+        }
+        let request: Value = serde_json::from_slice(&payload).unwrap();
+        let method = request["method"].as_str().unwrap();
+        let mut logged = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        writeln!(logged, "{method} {}", request["params"]).unwrap();
+        match method {
+            "initialize" => reply(&mut stream, &request["id"], json!({"userAgent": "fake"})),
+            "thread/start" => reply(&mut stream, &request["id"], json!({"thread": {"id": T1}})),
+            "thread/name/set" => reply(&mut stream, &request["id"], json!({})),
+            _ => {}
+        }
+    }
+}
+
+/// How the shared server was asked, one `method params` line per request;
+/// empty where it was never reached.
+fn asked(home: &Home) -> Vec<(String, Value)> {
+    let Ok(text) = std::fs::read_to_string(home.dir.path().join("server")) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(|line| {
+            let (method, params) = line.split_once(' ').unwrap();
+            (method.to_owned(), serde_json::from_str(params).unwrap())
+        })
+        .collect()
+}
+
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn an_agent_never_inherits_godel_path() {
+    let mut home = Home::new();
+    home.start();
+    home.codex_server();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let ids = [
+        "CLAUDE_CODE_SESSION_ID",
+        "PI_SESSION_ID",
+        "OPENCODE_SESSION_ID",
+        "CODEX_SESSION_ID",
+    ];
+    for agent in ["claude", "pi", "opencode", "codex"] {
+        let bin = home.dir.path().join(format!("{agent}-bin"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join(agent);
+        let record = home.dir.path().join(format!("{agent}.env"));
+        let partial = bin.join(format!("{agent}.new"));
+        std::fs::write(
+            &partial,
+            format!("#!/bin/sh\n/usr/bin/env > {}\n", record.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&partial, &script).unwrap();
+
+        let mut command = home.command();
+        command
+            .args(["bridge", agent])
+            .env("PATH", &bin)
+            .env("GODEL_PATH", &session);
+        for name in ids {
+            command.env(name, "stray");
+        }
+        let launched = command.output().unwrap();
+        assert!(launched.status.success(), "{agent}: {launched:?}");
+        let seen = std::fs::read_to_string(&record).unwrap();
+        for line in seen.lines() {
+            let name = line.split('=').next().unwrap();
+            assert!(
+                name != "GODEL_PATH" && !ids.contains(&name),
+                "{agent} inherited {line}"
+            );
+        }
+    }
+}
+
+/// That a launcher, whose arguments name a conversation of their own, said
+/// once that it runs unregistered, and that the agent's godel calls do not act
+/// as the session.
+fn says_unregistered(launched: &Output, agent: &str) {
+    let said = text_of(&launched.stderr);
+    let lines: Vec<&str> = said
+        .lines()
+        .filter(|line| line.contains("this session runs unregistered"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{said}");
+    assert!(lines[0].contains(agent), "{said}");
+    assert!(
+        lines[0].contains("its godel calls do not act as the session"),
+        "{said}"
+    );
 }

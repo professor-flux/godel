@@ -26,6 +26,8 @@ fn kept(fx: &Fixture, processes: &[(&Path, &str, &Command)]) -> Value {
             command: (*c).clone(),
             kind: Kind::Plain,
             folder: root(fx),
+            identity: None,
+            handing: false,
         };
         ((*path).clone(), Node::Process(record))
     }));
@@ -96,6 +98,8 @@ async fn the_tree_is_kept_after_each_call() {
         command: b.clone(),
         kind: Kind::Plain,
         folder: root(&fx),
+        identity: None,
+        handing: false,
     };
     with.push((pb.clone(), Node::Process(b_record)));
     assert_eq!(
@@ -316,6 +320,8 @@ async fn a_start_before_the_read_runs() {
             command: command.clone(),
             kind: Kind::Plain,
             folder: root(&fx),
+            identity: None,
+            handing: false,
         })
     };
     let all = Kept::of([
@@ -406,7 +412,7 @@ async fn an_older_kept_shape_is_read() {
         "path": "/old",
         "command": { "argv": ["sleep", "1000"], "env": [["MARKER", "old"]] },
     }]);
-    let [oldest, _] = older_shapes();
+    let [oldest, _, _] = older_shapes();
     let tree = FakeTree::holding(3, oldest, older);
     let ws = fx.open_with(tree.clone()).await;
     let mut watch = Watch::open(&ws, &user(), &user()).await;
@@ -448,7 +454,7 @@ async fn an_unlabelled_kept_shape_is_read_with_labels() {
         { "path": "/godel-main/board", "command": { "argv": ["board"], "env": [] },
           "kind": "Plain", "folder": root },
     ]);
-    let [_, placed] = older_shapes();
+    let [_, placed, _] = older_shapes();
     let tree = FakeTree::holding(2, placed, older);
     let ws = fx.open_with(tree.clone()).await;
     let mut watch = Watch::open(&ws, &user(), &user()).await;

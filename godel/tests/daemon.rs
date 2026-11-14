@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(20);
 /// The label of the one process a test runs, directly under `/`.
 const KEPT: &str = "kept";
+/// The variables an agent passes its own session id in.
+const AGENT_IDS: [&str; 4] = [
+    "CLAUDE_CODE_SESSION_ID",
+    "PI_SESSION_ID",
+    "OPENCODE_SESSION_ID",
+    "CODEX_SESSION_ID",
+];
 
 /// A throwaway home; its `daemon` is stopped when it drops.
 struct Home {
@@ -19,6 +26,8 @@ struct Home {
     daemon: Option<Child>,
     /// The path workspaces drew for the process the test started.
     kept: Option<String>,
+    /// The projects the test made, ended when the test ends.
+    made: Vec<String>,
 }
 
 impl Home {
@@ -40,6 +49,7 @@ impl Home {
             dir,
             daemon: None,
             kept: None,
+            made: Vec::new(),
         }
     }
 
@@ -61,7 +71,58 @@ impl Home {
             .env_remove("XDG_DATA_HOME")
             .env_remove("GODEL_PATH")
             .stdin(Stdio::null());
+        // A test run from inside an agent inherits its id.
+        for name in AGENT_IDS {
+            command.env_remove(name);
+        }
         command
+    }
+
+    /// Makes a project and a session in it, and gives the session's path.
+    fn start_session(&mut self, label: &str) -> String {
+        let folder = self.dir.path().join(label);
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.to_str().unwrap();
+        let made = self.godel(&["workspaces", "make", label, folder, "--json"]);
+        assert_eq!(code(&made), Some(0), "{made:?}");
+        let project: serde_json::Value = serde_json::from_slice(&made.stdout).unwrap();
+        let project = project["path"].as_str().unwrap().to_owned();
+        let command = r#"{"argv":["sleep","300"],"env":[]}"#;
+        let words = [
+            "workspaces",
+            "start",
+            &project,
+            "agent",
+            command,
+            r#""Session""#,
+            "--json",
+        ];
+        let started = self.godel(&words);
+        assert_eq!(code(&started), Some(0), "{started:?}");
+        self.made.push(project);
+        let process: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+        process["path"].as_str().unwrap().to_owned()
+    }
+
+    /// Has `session` own the id `id` of `agent`.
+    fn own(&self, session: &str, agent: &str, id: &str) {
+        let identity = serde_json::json!({"agent": agent, "id": id}).to_string();
+        let owned = self
+            .command()
+            .env("GODEL_PATH", session)
+            .args(["workspaces", "own", &identity])
+            .output()
+            .unwrap();
+        assert_eq!(code(&owned), Some(0), "{owned:?}");
+    }
+
+    /// Runs `words` with the variables `vars` set.
+    fn carrying(&self, vars: &[(&str, &str)], words: &[&str]) -> Output {
+        let mut command = self.command();
+        for (name, value) in vars {
+            command.env(name, value);
+        }
+        command.args(words).output().unwrap()
     }
 
     fn godel(&self, words: &[&str]) -> Output {
@@ -129,6 +190,11 @@ impl Drop for Home {
         // A failed test must leave no holder in the user's real slice.
         if let (Some(_), Some(kept)) = (&self.daemon, &self.kept) {
             let _ = self.command().args(["workspaces", "end", kept]).output();
+        }
+        if self.daemon.is_some() {
+            for made in &self.made {
+                let _ = self.command().args(["workspaces", "end", made]).output();
+            }
         }
         self.stop();
     }
@@ -278,7 +344,7 @@ fn a_reader_that_leaves_ends_a_call_cleanly() {
 }
 
 #[test]
-fn a_command_calls_as_godel_path() {
+fn a_plain_process_calls_as_godel_path() {
     let mut home = Home::new();
     home.start();
     let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
@@ -290,6 +356,96 @@ fn a_command_calls_as_godel_path() {
         .unwrap();
     assert_eq!(code(&outsider), Some(1), "{outsider:?}");
     assert_eq!(code(&home.godel(&["workspaces", "end", &kept])), Some(0));
+}
+
+#[test]
+fn an_owned_agent_id_calls_as_its_session() {
+    let mut home = Home::new();
+    home.start();
+    let session = home.start_session("notes");
+    home.own(&session, "codex", "th-1");
+    // `hand` is made only by the session itself: as `/` it is refused.
+    assert_eq!(code(&home.godel(&["workspaces", "hand"])), Some(1));
+    let handed = home.carrying(&[("CODEX_SESSION_ID", "th-1")], &["workspaces", "hand"]);
+    assert_eq!(code(&handed), Some(0), "{handed:?}");
+    // The id wins over a `GODEL_PATH` that names another path.
+    let named = home.carrying(
+        &[("CODEX_SESSION_ID", "th-1"), ("GODEL_PATH", "/other")],
+        &["workspaces", "hand"],
+    );
+    assert_eq!(code(&named), Some(0), "{named:?}");
+}
+
+#[test]
+fn an_unknown_agent_id_is_refused_not_root() {
+    let mut home = Home::new();
+    home.start();
+    let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
+    let refused = home.carrying(
+        &[("CODEX_SESSION_ID", "th-unknown")],
+        &["workspaces", "end", &kept],
+    );
+    assert_eq!(code(&refused), Some(1), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("codex") && said.contains("th-unknown"),
+        "{said}"
+    );
+    assert!(said.contains("not a godel session"), "{said}");
+    // Nothing was ended: the root still ends it.
+    assert_eq!(code(&home.godel(&["workspaces", "end", &kept])), Some(0));
+}
+
+#[test]
+fn an_unknown_agent_id_calls_as_godel_path_where_it_is_set() {
+    let mut home = Home::new();
+    home.start();
+    let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
+    let vars = [("CODEX_SESSION_ID", "th-unknown"), ("GODEL_PATH", "/other")];
+    let outsider = home.carrying(&vars, &["workspaces", "end", &kept]);
+    assert_eq!(code(&outsider), Some(1), "{outsider:?}");
+    let said = String::from_utf8_lossy(&outsider.stderr);
+    assert!(!said.contains("not a godel session"), "{said}");
+    let vars = [("CODEX_SESSION_ID", "th-unknown"), ("GODEL_PATH", "/")];
+    let root = home.carrying(&vars, &["workspaces", "end", &kept]);
+    assert_eq!(code(&root), Some(0), "{root:?}");
+}
+
+#[test]
+fn ids_of_two_sessions_are_refused() {
+    let mut home = Home::new();
+    home.start();
+    let one = home.start_session("one");
+    let two = home.start_session("two");
+    home.own(&one, "claude", "c-1");
+    home.own(&two, "codex", "th-2");
+    let vars = [
+        ("CLAUDE_CODE_SESSION_ID", "c-1"),
+        ("CODEX_SESSION_ID", "th-2"),
+        ("GODEL_PATH", "/"),
+    ];
+    let refused = home.carrying(&vars, &["workspaces", "whose", r#"{"agent":"x","id":"y"}"#]);
+    assert_eq!(code(&refused), Some(1), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains(&one) && said.contains(&two), "{said}");
+}
+
+#[test]
+fn no_agent_id_calls_as_root() {
+    let mut home = Home::new();
+    home.start();
+    let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
+    // Empty ids are no ids.
+    let vars = [("CODEX_SESSION_ID", ""), ("CLAUDE_CODE_SESSION_ID", " ")];
+    let ended = home.carrying(&vars, &["workspaces", "end", &kept]);
+    assert_eq!(code(&ended), Some(0), "{ended:?}");
+}
+
+#[test]
+fn an_agent_id_with_no_daemon_finds_no_daemon() {
+    let home = Home::new();
+    let called = home.carrying(&[("CODEX_SESSION_ID", "th-1")], &["mux", "view", "main"]);
+    assert_eq!(code(&called), Some(3), "{called:?}");
 }
 
 #[test]

@@ -297,7 +297,7 @@ one.
 | **An exit shows, an end leaves** | An exited process keeps its pane, its last screen and its exit code, and a saved one a pane that says so, until a process starts or runs again at its path and the pane shows that one; an ended one leaves the tab. | `exit_keeps_the_pane`, `saved_shows_and_runs`, `restarted_path_is_attached_again`, `end_removes_the_pane` |
 | **A view is never named as a part** | `godel [view <name>]` refuses a view named `hub`, `workspaces`, `mux`, `bridge`, `daemon`, `board`, `install`, `guide` or `view`, so a view's name never reads as one of godel's words. Serves the system's [Daemon](../../docs/design.md#daemon) rule. | `a_view_named_as_a_part_is_refused`, godel test `a_part_is_never_a_view` |
 | **The terminal is given back** | On every exit, an error or a panic included, the frontend ends a synchronized update, turns mouse reports off, leaves the alternate screen and bracketed paste, turns alternate scroll on, and shows the cursor; once it has exited, a panic is the panic hook's before it alone. | `terminal_is_restored_on_every_exit` |
-| **The frontend calls as the user** | The frontend refuses to start inside godel, where `GODEL_PATH` is set, so it calls as `/`. | `inside_godel_is_refused` |
+| **The frontend calls as the user** | The frontend refuses to start in a process that carries `GODEL_PATH`, a plain process of a session, so it calls as `/`. | `inside_godel_is_refused` |
 | **A restarted daemon gets the calls** | Once a stream the frontend holds to a daemon ends, its next call to that daemon goes on a new connection, so a daemon started again gets it, and it does not fail. | `a_call_after_a_restart_reaches_the_new_daemon` |
 | **Typing never waits for an end** | Workspaces' `end`, with `make`, `start`, `run` and `rename`, goes on a connection apart from `send`, so a key reaches `send` while one is still answering. | `a_slow_end_does_not_hold_up_typing` |
 | **The frontend's logic is pure** | `step` and `draw` make no calls, read no clock and print nothing. | `frontend_logic_has_no_effects` |
@@ -583,8 +583,9 @@ longer drawn is detached.
   it** is shown whenever a later view holds it, until the user opens another.
 - **While a call to the hub fails, no view changes,** and a view not yet loaded cannot
   be served; frontends keep the view they last had.
-- **A process that clears `GODEL_PATH` and starts a frontend** gets one that
-  calls as `/`, the user.
+- **A frontend started where `GODEL_PATH` is not set**, as by a process that
+  clears it, is not refused and calls as `/`, the user
+  ([system design](../../docs/design.md), *Reach*).
 - **`describe()` declares `name` as text** until wire gives `Segment` a schema;
   the server still answers a name that is not a segment `Malformed(BadParams)`.
 - **The frontend gives alternate scroll back on, whatever it was before.**

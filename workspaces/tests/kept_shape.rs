@@ -15,18 +15,20 @@ fn pinned(name: &str) -> Value {
 #[test]
 fn kept_shape_is_pinned() {
     assert!(
-        shape() == pinned("kept-3.shape.json"),
+        shape() == pinned("kept-4.shape.json"),
         "the kept tree's shape changed, so every tree kept in the old one would never be read: \
-         add the shape in kept-3.shape.json to those `kept::read` knows, reading it as it was \
-         kept, then pin the new shape as kept-4.shape.json",
+         add the shape in kept-4.shape.json to those `kept::read` knows, reading it as it was \
+         kept, then pin the new shape as kept-5.shape.json",
     );
 }
 
 #[test]
 fn the_older_kept_shapes_stay_known() {
-    let [oldest, placed] = older_shapes();
+    let [oldest, placed, labelled] = older_shapes();
     assert!(
-        oldest == pinned("kept-1.shape.json") && placed == pinned("kept-2.shape.json"),
+        oldest == pinned("kept-1.shape.json")
+            && placed == pinned("kept-2.shape.json")
+            && labelled == pinned("kept-3.shape.json"),
         "`kept::read` no longer knows a shape an older build kept its tree in",
     );
 }

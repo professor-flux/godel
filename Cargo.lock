@@ -629,6 +629,7 @@ name = "godel"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64",
  "bridge",
  "bridge-names-workspaces",
  "bridge-topics-hub",

@@ -142,6 +142,18 @@ godel view <name>   the view `main`, or the one named; no view takes a
                     view's name (guard: `a_bare_word_is_no_view`)
 godel install       installs this binary's daemon as the user's service
                     and starts it again; run again to upgrade
+godel install claude [--remove]
+                    installs godel's hooks and status line into Claude
+                    Code's user settings, or takes them out
+godel install pi [--remove]
+                    installs godel's extension into pi's global extensions
+                    folder, or deletes it
+godel install opencode [--remove]
+                    installs godel's plugin into opencode's config folder
+                    and lists it in its `cli.json`, or takes both out
+godel install codex [--remove]
+                    installs godel's hooks into codex's `hooks.json`, or
+                    takes them out
 godel guide         inside a session, the bridge's one page for its agent
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start, for claude, pi, opencode or codex, and its moments,
@@ -200,6 +212,14 @@ daemon is stopped says so
 a hangup and a terminate until it is done, saying so, since ending part way
 could leave the old daemon stopped and no new one taken. It exits 0 installed,
 1 refused, 2 failed (`outcomes_have_their_exit_codes`).
+
+**Installing into an agent.** `godel install <agent> [--remove]`, for
+`claude`, `pi`, `opencode` or `codex`, puts godel's hooks, extension or plugin
+into that agent's own user config, once for every session, and `--remove`
+takes them out; what each writes, and how, is the
+[bridge's](../bridge/docs/design.md). The user's own entries stay, a file godel
+did not write is never replaced or removed, and each write is whole or none; any
+other agent exits 64 (`an_agent_godel_does_not_know_is_a_usage_error`).
 
 **Upgrading.** The user builds or downloads the new `godel` and runs
 `godel install`, which restarts the daemon; the build is the binary file's size
@@ -321,24 +341,53 @@ are its own and never change the workspaces tree.
 user ── keys ──▶ frontend ──▶ mux ─────────────▶ hub
                     └── keys, screens, starts ─▶ workspaces
 user ── godel <part> <call> ──── as / ─────────▶ any part
-agent ── godel <part> <call> ── as its path ───▶ any part, within its reach
-bridge ── moments ────── as the agent's path ──▶ hub
-bridge ── its name ────── as the agent's path ──▶ workspaces
-agent ── godel guide ──── as its path ─────────▶ workspaces, hub, within its reach
+agent ── godel <part> <call> ── as its session ▶ any part, within its reach
+bridge ── moments ────── as the agent's session ▶ hub
+bridge ── its name ────── as the agent's session ▶ workspaces
+agent ── godel guide ──── as its session ──────▶ workspaces, hub, within its reach
 command ── godel <part> <call> ── as itself ───▶ any part, within its reach
 ```
 
-- **A call is made as a caller,** the path whose reach it has. Every `godel`
-  command calls as `GODEL_PATH`, the path workspaces gives each process it runs,
-  and as `/` only where it is not set; a value that is not a path is a usage
-  error (guards: `a_command_calls_as_godel_path`,
-  `exit_codes_are_as_wire_says`). The frontend refuses to start where it is set, so it always calls as
-  `/`. The bridge calls as `GODEL_PATH` too, and does nothing where it is not
-  set; each hook's command sets the session's own, so a hook run outside the
-  session's environment still calls as the session. `godel guide` calls as
-  `GODEL_PATH` and refuses where it is not set or `/`, since it describes a session
-  (guard: `godel_guide_outside_a_session_says_so`). An agent that loses the
-  path calls as the user (*Open assumptions*).
+- **A call is made as a caller,** the path whose reach it has. A `godel`
+  command finds it in this order:
+  1. the session workspaces keeps an agent id it carries under: each of
+     `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `OPENCODE_SESSION_ID` and
+     `CODEX_SESSION_ID` that is set and not blank is looked up with
+     workspaces' `whose`, made as `/`
+     ([workspaces](../workspaces/docs/design.md)); ids that name two sessions
+     are refused, whatever else is set;
+  2. else `GODEL_PATH`, the path workspaces gives each process it runs, which a
+     plain process carries, and so does an agent process that was launched
+     with it. The launcher, `godel bridge <agent>`, which workspaces runs in a
+     session in the agent's place ([bridge](../bridge/docs/design.md)), takes
+     `GODEL_PATH` and every agent's id variable from the agent's environment,
+     and the agent sets its own id itself. A value that is not a path is a
+     usage error;
+  3. else, where it carries an id no session owns, none: it is refused, and
+     says which agent's id is not a godel session;
+  4. else `/`.
+
+  Where workspaces does not say within 1 s whose the ids are, the call goes as
+  `GODEL_PATH`, and where that is not set it finds no daemon, as the call would;
+  a call that carries an id never goes as `/` (guards:
+  `a_plain_process_calls_as_godel_path`,
+  `an_owned_agent_id_calls_as_its_session`,
+  `an_unknown_agent_id_is_refused_not_root`,
+  `an_unknown_agent_id_calls_as_godel_path_where_it_is_set`,
+  `ids_of_two_sessions_are_refused`, `no_agent_id_calls_as_root`,
+  `an_agent_id_with_no_daemon_finds_no_daemon`, `exit_codes_are_as_wire_says`).
+  The frontend refuses to start where `GODEL_PATH` is set, so it always calls as
+  `/`. A hook calls as the session its command's form names: the bare `godel
+  bridge hook` reads `GODEL_PATH`, and `godel bridge hook --by-id <agent>` the
+  session workspaces keeps the id in its input under, or the one that takes the
+  id over at a `/clear` or `/resume` in the same folder, never `GODEL_PATH`; it
+  does nothing where there is none. How each agent's id comes to be kept in
+  workspaces, and how its hooks, extension or plugin are installed, is the
+  [bridge's](../bridge/docs/design.md). `godel guide` finds its caller as a
+  command does and refuses where that is `/`, since it describes a session
+  (guard: `godel_guide_outside_a_session_says_so`). An agent that loses its id
+  calls as the user (*Open assumptions*); one the launcher could not register
+  for is refused (guard: `an_agent_never_inherits_godel_path`).
 - **Every part checks its own access rule** on every call, whoever makes it;
   which views a caller may change is the mux's rule.
 - **A project bounds its sessions,** as invariant 4 gives, since a caller reads
@@ -437,7 +486,7 @@ The rules that span parts, each guarded in the part that keeps it:
 |---|---|
 | nothing kept runs again unasked | workspaces test `a_restart_runs_nothing` (workspaces' share, with a fake tree) |
 | a part's kept state is current after each operation | workspaces test `the_tree_is_kept_after_each_call` (workspaces' share, with a fake tree); mux test `the_topic_holds_the_view_after_each_call` |
-| a bridge calls only as its agent | bridge tests `every_call_is_made_as_godel_path`, `the_parent_is_watched_as_the_session`, `a_hook_calls_as_the_session_its_settings_name` |
+| a bridge calls only as its agent | bridge tests `every_call_is_made_as_godel_path`, `the_parent_is_watched_as_the_session`, `a_backgrounded_session_still_acts_as_itself` |
 | only the user moves focus | frontend tests `only_the_user_moves_focus`, `focus_follows_the_layout` |
 | the mux is never on the work path | mux tests `mux_core_is_pure`, `no_mux_call_carries_bytes` |
 | nothing is made outside the levels of the tree | workspaces test `levels_are_refused_elsewhere` |
@@ -473,6 +522,17 @@ The rules that span parts, each guarded in the part that keeps it:
   hand: `launchctl bootout gui/$(id -u)/godel` and removing
   `~/Library/LaunchAgents/godel.plist`, or `systemctl --user disable --now
   godel` and removing the unit.
+- **`godel install claude` rewrites the whole settings file,** with its keys in
+  sorted order and two-space indents, so the user's layout is not kept, only its
+  values. An install over godel's hook in an entry with the user's own takes it
+  out of that entry, so `--remove` gives the settings without it, not as they
+  were; an event or `hooks` left empty by a remove is taken out. It has been run
+  only against a test's home; Claude Code reading the result is checked by hand.
+  `godel install pi`, `godel install opencode` and `godel install codex` have
+  been run only against a test's home as well; pi, opencode and codex loading
+  what they write is checked by hand. A `cli.json` edit keeps the user's values,
+  not their layout, and a `plugins` list a remove empties is dropped, whether
+  the user had it empty before or godel made it.
 - **The plist makes the daemon an interactive job,** since launchd throttles
   the CPU and I/O of a job that does not say what it is
   ([launchd.plist(5)](https://keith.github.io/xcode-man-pages/launchd.plist.5.html)
@@ -530,12 +590,15 @@ The rules that span parts, each guarded in the part that keeps it:
   (`late_attach_sees_current_screen`), and the frontend draws each pane from the
   screen its attach begins with (`mux-frontend-tui` `tests/draw.rs`
   `the_example_tab`), but no test runs a frontend against a real workspaces.
-- **A process that loses the path workspaces gave it calls as the user,** and so
-  can overwrite or redeclare the state a part keeps, such as `/workspaces`, which
-  that part then reads back as it was left. It loses it by clearing it, or by
-  running in a background job Claude Code moves a session to, whose environment
-  is the user's terminal's ([bridge](../bridge/docs/design.md), *Open
-  assumptions*).
+- **A process that carries neither the path workspaces gave it nor an agent
+  id calls as the user,** and so can overwrite or redeclare the state a part
+  keeps, such as `/workspaces`, which that part then reads back as it was left.
+  A plain process loses its path by clearing it; an agent carries no path, and
+  loses its id by clearing it or by running in a background job Claude Code
+  moves a session to, whose environment is the user's terminal's
+  ([bridge](../bridge/docs/design.md), *Open assumptions*). One that carries
+  an agent id a session owns calls as that session, and one that carries an id
+  no session owns is refused (*Reach*).
 - **A process has one size,** so frontends showing it at different sizes share it:
   the one that resized it last sets it, and the others cut or pad it.
 - **A kept start holds the command's environment,** and so whatever secrets it was
@@ -562,8 +625,9 @@ The rules that span parts, each guarded in the part that keeps it:
 ## Deferred
 
 - Unloading code inside a running part without a restart.
-- Finding a node by its label from the command line; agents have their own
-  path in `GODEL_PATH`, and the user reads labels through the frontend.
+- Finding a node by its label from the command line; agents are known by their
+  ids, plain processes have their path in `GODEL_PATH`, and the user reads
+  labels through the frontend.
 - Data a project's sessions write for the whole project, such as shared
   memories; only the user writes a project's own topics.
 - An in-house agent that godel drives with deep control.

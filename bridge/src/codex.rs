@@ -1,11 +1,12 @@
-//! Codex CLI through the bridge: the hooks it is started with, its moments, its
-//! conversation and resume, what the hook prints for it, and its usage.
+//! Codex CLI through the bridge: the hooks godel installs for it, its
+//! moments, its conversation and resume, what the hook prints for it, and its
+//! usage.
 
 use serde_json::Value;
 
-use crate::{Conversation, Moment, Usage};
+use crate::{Conversation, Moment, Usage, hook_by_id, is_hook, is_line, line_by_id};
 
-/// The hook events `godel bridge codex` has Codex run the hook at, each read by
+/// The hook events godel installs its hook at in Codex, each read by
 /// [`moment`].
 pub const EVENTS: [&str; 7] = [
     "SessionStart",
@@ -18,40 +19,137 @@ pub const EVENTS: [&str; 7] = [
 ];
 
 /// What the hook and the line are told they run for, after their verb.
-pub const AGENT: &str = "codex";
+pub const AGENT: &str = crate::identity::CODEX;
 
 /// How long a hook may run, in seconds: the most Codex allows a session's end
 /// and an interrupt, so it warns of no clamp; the bridge's own deadline is
 /// shorter.
-const HOOK_TIMEOUT: u64 = 3;
+pub const HOOK_TIMEOUT: u64 = 3;
 
 /// How many of a rollout's last bytes are read for its usage; Codex records it
 /// after every model request.
 pub const TAIL: u64 = 1 << 20;
 
-/// The `-c` overrides that have Codex run `program` at every moment. The
-/// commands carry no session: each is the same in every session, so the user
-/// trusts them once in Codex's `/hooks`, which keys its trust to a hook's
-/// text. The hook reads the session from `GODEL_PATH`, which Codex passes on.
-pub fn config(program: &str) -> Vec<String> {
-    let runs = shell_words::quote(program);
-    let handler = |verb: &str| {
-        let command = format!("{runs} bridge {verb} {AGENT}");
-        let command = serde_json::to_string(&command).unwrap_or_default();
-        format!("{{type=\"command\",command={command},timeout={HOOK_TIMEOUT}}}")
-    };
+/// What Codex runs at every moment, by event: godel's hook, and at a turn's
+/// end or its interrupt, which carry the usage, its line. The commands carry
+/// no session: each is the same in every session, so the user trusts them
+/// once in Codex's `/hooks`, which keys its trust to a hook's text. Each finds
+/// its session from the id in its input.
+pub fn handlers(program: &str) -> Vec<(&'static str, Vec<String>)> {
     EVENTS
         .iter()
         .map(|event| {
-            // A turn's end, or its interrupt, carries the usage.
-            let handlers = if matches!(*event, "Stop" | "Interrupt") {
-                format!("{},{}", handler("hook"), handler("line"))
-            } else {
-                handler("hook")
-            };
-            format!("hooks.{event}=[{{hooks=[{handlers}]}}]")
+            let mut commands = vec![hook_by_id(program, AGENT)];
+            if matches!(*event, "Stop" | "Interrupt") {
+                commands.push(line_by_id(program, AGENT, None));
+            }
+            (*event, commands)
         })
         .collect()
+}
+
+/// Whether `command` is godel's hook or line for Codex, run by a program at
+/// any absolute path: the form [`handlers`] gives, or the launch-time form
+/// that finds its session by `GODEL_PATH`.
+pub fn is_godels(command: &str) -> bool {
+    if is_hook(command, AGENT) || is_line(command, AGENT) {
+        return true;
+    }
+    let Ok(words) = shell_words::split(command) else {
+        return false;
+    };
+    match words.as_slice() {
+        [program, a, verb, agent] => {
+            program.starts_with('/')
+                && a == "bridge"
+                && matches!(verb.as_str(), "hook" | "line")
+                && agent == AGENT
+        }
+        _ => false,
+    }
+}
+
+/// Codex's subcommands, and their aliases: a run that begins with one is not
+/// the interactive session the bridge resumes a thread in.
+const SUBCOMMANDS: [&str; 30] = [
+    "agents",
+    "exec",
+    "e",
+    "review",
+    "login",
+    "logout",
+    "mcp",
+    "plugin",
+    "app-server",
+    "remote-control",
+    "app",
+    "completion",
+    "update",
+    "doctor",
+    "sandbox",
+    "debug",
+    "apply",
+    "a",
+    "resume",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
+    "fork",
+    "cloud",
+    "exec-server",
+    "features",
+    "help",
+];
+
+/// Codex's top-level options that take their value as the next argument.
+const WITH_VALUE: [&str; 19] = [
+    "-c",
+    "--config",
+    "--enable",
+    "--disable",
+    "--remote",
+    "--remote-auth-token-env",
+    "-i",
+    "--image",
+    "-m",
+    "--model",
+    "--local-provider",
+    "-p",
+    "--profile",
+    "-s",
+    "--sandbox",
+    "-C",
+    "--cd",
+    "--add-dir",
+    "-a",
+];
+
+/// Whether `args` name a thread of Codex's own, or are no interactive run: a
+/// `resume`, a `fork` or `--last` anywhere, or a subcommand as the first
+/// word that is no option or an option's value. A prompt is none of these:
+/// `codex resume <id> <prompt>` takes it. The bridge leaves such a run alone,
+/// starting no thread and registering none.
+pub fn names_codex(args: &[String]) -> bool {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "resume" | "fork" | "--last"))
+    {
+        return true;
+    }
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg.starts_with('-') {
+            if WITH_VALUE.contains(&arg.as_str()) {
+                rest.next();
+            }
+            continue;
+        }
+        return SUBCOMMANDS.contains(&arg.as_str());
+    }
+    false
 }
 
 /// The moment in a Codex hook's input: as Claude Code's, whose names Codex
@@ -84,17 +182,6 @@ pub fn is_message(line: &str) -> bool {
             record.pointer("/payload/role").and_then(Value::as_str),
             Some("user" | "assistant")
         )
-}
-
-/// The arguments that resume `conversation` in Codex, `resume <id>` first,
-/// unless `args` begin with a word of their own: a subcommand, such as `resume`
-/// or `exec`, which names its own run, or a prompt.
-pub fn resumes(args: &[String], conversation: Option<&Conversation>) -> Vec<String> {
-    let own = args.first().is_some_and(|first| !first.starts_with('-'));
-    match conversation {
-        Some(Conversation::Claude { id, .. }) if !own => vec!["resume".to_owned(), id.clone()],
-        _ => Vec::new(),
-    }
 }
 
 /// The usage in a rollout's last records: the last `token_count` event's

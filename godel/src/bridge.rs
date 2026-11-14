@@ -6,25 +6,22 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, ExitCode};
 
 use bridge::{
-    AUTO_MEMORY_OFF, Conversation, Moment, Session, Topics as _, Usage, codex, is_message, line,
-    names_opencode,
-    opencode::{self, file_name, plugin},
-    pi, place, resumes, run, said, said_codex, said_opencode, said_pi, settings, shown,
+    AUTO_MEMORY_OFF, BY_ID, Conversation, Moment, Names as _, Session, THEN, Topics as _, Usage,
+    codex, forks_claude,
+    identity::{self, CLAUDE, CODEX, Handover, OPENCODE, PI, Resolved},
+    is_message, line, names_claude, names_opencode, opencode, pi, place, run, said, said_codex,
+    said_opencode, said_pi, shown,
 };
 use bridge_names_workspaces::WorkspacesNames;
 use bridge_topics_hub::HubTopics;
-use serde_json::{Value, json};
+use serde_json::Value;
 use wire::{Build, Path};
 use wire_rpc_socket::socket_path;
 
-/// The agent CLIs a session runs.
-const CLAUDE: &str = "claude";
-const CODEX: &str = "codex";
-const OPENCODE: &str = "opencode";
-const PI: &str = "pi";
-/// The package that makes opencode load the plugin as its TUI part.
-const PACKAGE: &str =
-    "{\"name\":\"godel-opencode\",\"type\":\"module\",\"exports\":{\"./tui\":\"./tui.js\"}}";
+use crate::agents::Agent;
+use crate::command::Unmade;
+use crate::random::random;
+
 /// How many of a transcript's records, and bytes, are read for a message; its
 /// first message comes within its first few records.
 const RECORDS_READ: usize = 1000;
@@ -33,18 +30,134 @@ const BYTES_READ: u64 = 16 << 20;
 const NOT_RUN: u8 = 127;
 /// The exit code of the guide outside a session.
 const OUTSIDE: u8 = 1;
-/// The exit code of a `GODEL_PATH` that is no path.
-const USAGE: u8 = 64;
+/// How long a by-id hook may run, from its start: inside Codex's 3 s for a
+/// hook, which also counts the process's and its login shell's start.
+const BY_ID_BUDGET: std::time::Duration = std::time::Duration::from_millis(2500);
+/// What the launcher says where Claude Code's settings lack godel's hooks.
+const NOT_INSTALLED: &str = "godel's hooks are not installed for claude; run godel install claude";
+/// What the launcher says where codex's hooks.json lacks godel's handlers.
+const CODEX_NOT_INSTALLED: &str =
+    "godel's hooks are not installed for codex; run godel install codex";
+/// What the launcher says where it could not start a thread on codex's shared
+/// server.
+const CODEX_UNREACHABLE: &str = "codex's shared server is not reachable; this session runs unregistered, and its godel calls do not act as the session";
+/// What the launcher says where pi's extensions folder lacks godel's.
+const PI_NOT_INSTALLED: &str = "godel's extension is not installed for pi; run godel install pi";
+/// What the launcher says where opencode's config lacks godel's plugin.
+const OPENCODE_NOT_INSTALLED: &str =
+    "godel's plugin is not installed for opencode; run godel install opencode";
 
 /// Whether `word` is a verb of the bridge's.
 pub fn asks(word: &str) -> bool {
-    ["claude", "codex", "opencode", "pi", "hook", "line"].contains(&word)
+    Agent::parse(word).is_some() || ["hook", "line"].contains(&word)
 }
 
 /// The session this process runs for, if any.
 fn session() -> Option<Session> {
     let path = std::env::var("GODEL_PATH").ok()?;
     Session::new(Path::parse(&path).ok()?)
+}
+
+/// Takes from `agent`'s environment what names its godel session by path, and
+/// every agent's session id: the agent is known by the id it sets itself, once
+/// workspaces owns it, and one it did not set is another agent's.
+fn detach(agent: &mut Command) {
+    agent.env_remove("GODEL_PATH");
+    for (name, _) in identity::VARS {
+        agent.env_remove(name);
+    }
+}
+
+/// Says that `agent`'s run is not registered, since its arguments name a
+/// conversation of their own: it has no `GODEL_PATH` either, so its godel
+/// calls do not act as the session.
+fn unregistered(agent: Agent) {
+    let agent = agent.name();
+    eprintln!(
+        "godel does not know {agent}'s conversation, which its arguments name; this session runs unregistered, and its godel calls do not act as the session"
+    );
+}
+
+/// Names `session` the id `id` of `agent` in workspaces, and says so where
+/// workspaces did not take it.
+async fn register_or_say(session: &Session, agent: Agent, id: &str, build: Build) {
+    if !register(session, agent.name(), id, build).await {
+        eprintln!(
+            "godel cannot name {session} by {name}'s {noun} {id}: its {what} will not find it, and its godel calls do not act as the session",
+            session = session.path(),
+            name = agent.name(),
+            noun = agent.conversation(),
+            what = agent.what(),
+        );
+    }
+}
+
+/// The session a hook runs for. Without `by_id`, `GODEL_PATH`'s, as every
+/// session's own launch-time hooks name it. With it, the agent `by_id`
+/// names, only the session workspaces keeps the id in `input` under, or, at a
+/// start that takes over from a conversation handed over, the session that
+/// takes the id, or, at pi's start in place of another conversation that says
+/// the id it held, the session that held it, which then owns the new id; none
+/// where the input carries no id, workspaces knows none or does not answer.
+/// An end that hands over has its session hand its id over first.
+pub async fn session_for(
+    by_id: Option<&str>,
+    input: Option<&Value>,
+    build: Build,
+) -> Option<Session> {
+    let Some(agent) = by_id else {
+        return session();
+    };
+    let input = input?;
+    let pair = identity::hooked(agent, input)?;
+    let names = names(build)?;
+    let found = names.whose(std::slice::from_ref(&pair)).await.ok()?;
+    let handover = identity::handover(agent, input);
+    match (identity::resolve(&found), handover) {
+        (Resolved::Session(path), handover) => {
+            let session = Session::new(path)?;
+            if handover == Some(Handover::Hands) {
+                // An id not handed over still names the session; only the
+                // next conversation in its place goes untracked.
+                let _ = names.hand(&session).await;
+            }
+            Some(session)
+        }
+        (Resolved::Unowned(_), Some(Handover::Takes { folder })) => {
+            let (agent, id) = pair;
+            Session::new(names.take(&agent, &id, &folder).await.ok()??)
+        }
+        (Resolved::Unowned(_), Some(Handover::Renames { from })) => {
+            // The session that held the old id goes on under the new one.
+            let old = names.whose(&[(agent.to_owned(), from)]).await.ok()?;
+            let Resolved::Session(path) = identity::resolve(&old) else {
+                return None;
+            };
+            let session = Session::new(path)?;
+            names.own(&session, agent, &pair.1).await.ok()?;
+            Some(session)
+        }
+        (Resolved::Unowned(_) | Resolved::Refused(_) | Resolved::Root, _) => None,
+    }
+}
+
+/// Names `session` the id `id` of `agent` in workspaces, so its calls and
+/// hooks find it by that id; whether workspaces took it.
+pub async fn register(session: &Session, agent: &str, id: &str, build: Build) -> bool {
+    registered(names(build), session, agent, id).await
+}
+
+/// Whether `names` took `session`'s id `id` of `agent`.
+async fn registered(
+    names: Option<WorkspacesNames>,
+    session: &Session,
+    agent: &str,
+    id: &str,
+) -> bool {
+    match names {
+        Some(names) => names.own(session, agent, id).await.is_ok(),
+        None => false,
+    }
 }
 
 fn topics(session: &Session, build: Build) -> Option<HubTopics> {
@@ -64,42 +177,147 @@ fn given() -> Option<Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// Becomes the agent, with the bridge's settings inside a session and
-/// unchanged outside one. Inside one it resumes the session's conversation.
+/// Becomes the agent, unchanged outside a session. Inside one it runs
+/// without its own memory, resumes the session's conversation or starts one
+/// under an id of its own drawing, and names the session by that id in
+/// workspaces first, so the hooks installed in the user's settings find it;
+/// it says so where they are not installed. Arguments that name a
+/// conversation of their own are left alone, and nothing is registered; nor
+/// for a fork, which resumes the kept conversation under a new id.
 pub async fn claude(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(CLAUDE);
-    if let Some(session) = session()
-        && let Ok(program) = std::env::current_exe()
-    {
-        let program = program.to_string_lossy();
-        agent
-            .arg("--settings")
-            .arg(settings(&program, &session).to_string())
-            .env(AUTO_MEMORY_OFF.0, AUTO_MEMORY_OFF.1);
-        let kept = conversation(&session, build, is_message).await;
-        agent.args(resumes(args, kept.as_ref()));
+    if let Some(session) = session() {
+        detach(&mut agent);
+        agent.env(AUTO_MEMORY_OFF.0, AUTO_MEMORY_OFF.1);
+        if !hooks_installed() {
+            eprintln!("{NOT_INSTALLED}");
+        }
+        if !names_claude(args) {
+            let kept = conversation(&session, build.clone(), is_message).await;
+            let chosen = match kept {
+                // A fork runs under an id Claude Code draws, which godel
+                // cannot know before it starts: nothing is registered.
+                Some(kept) if forks_claude(args) => {
+                    agent.arg("--resume").arg(kept.id());
+                    None
+                }
+                None if forks_claude(args) => None,
+                Some(kept) => Some(Ok(("--resume", kept.id().to_owned()))),
+                None => Some(uuid_v4().map(|id| ("--session-id", id))),
+            };
+            match chosen {
+                None => unregistered(Agent::Claude),
+                Some(Ok((flag, id))) => {
+                    register_or_say(&session, Agent::Claude, &id, build).await;
+                    agent.arg(flag).arg(id);
+                }
+                // Claude Code draws an id of its own, which no hook finds.
+                Some(Err(error)) => {
+                    eprintln!("godel cannot draw claude's conversation an id: {error}");
+                }
+            }
+        } else {
+            unregistered(Agent::Claude);
+        }
     }
     let error = agent.args(args).exec();
     eprintln!("{CLAUDE} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
 }
 
-/// Becomes Codex, with the bridge's hooks inside a session and unchanged
-/// outside one. Inside one it resumes the session's conversation.
+/// Whether Claude Code's user settings hold godel's hooks as this binary
+/// installs them.
+fn hooks_installed() -> bool {
+    let (Some(file), Ok(exe)) = (crate::agents::claude_file(), crate::install::own_exe()) else {
+        return false;
+    };
+    crate::agents::claude_ready(&file, &exe)
+}
+
+/// A fresh UUID of version 4, in its lowercase text, from the kernel's random
+/// bytes: the shape of id Claude Code takes for a conversation.
+fn uuid_v4() -> std::io::Result<String> {
+    let mut bytes = random::<16>()?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+/// Becomes Codex, unchanged outside a session. Inside one it opens the
+/// session's conversation on codex's shared server as `codex resume <id>`,
+/// with no configuration of its own: the kept conversation, or a thread it
+/// starts and names after the session there, so Codex runs on the shared
+/// server with its remote control. It names the session by that id in
+/// workspaces first, so the hooks installed in codex's `hooks.json` find it;
+/// it says so where they are not installed. Arguments that name a thread of
+/// their own, or none, are left alone and nothing is registered. Where the
+/// server cannot start a thread, codex runs as it is, unregistered.
 pub async fn codex(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(CODEX);
-    if let Some(session) = session()
-        && let Ok(program) = std::env::current_exe()
-    {
-        for config in codex::config(&program.to_string_lossy()) {
-            agent.arg("-c").arg(config);
+    if let Some(session) = session() {
+        detach(&mut agent);
+        if !codex_hooks_installed() {
+            eprintln!("{CODEX_NOT_INSTALLED}");
         }
-        let kept = conversation(&session, build, codex::is_message).await;
-        agent.args(codex::resumes(args, kept.as_ref()));
+        if !codex::names_codex(args) {
+            let kept = conversation(&session, build.clone(), codex::is_message).await;
+            let id = match kept {
+                Some(kept) => Some(kept.id().to_owned()),
+                None => codex_thread(&session, build.clone()).await,
+            };
+            match id {
+                Some(id) => {
+                    register_or_say(&session, Agent::Codex, &id, build).await;
+                    agent.arg("resume").arg(id);
+                }
+                None => eprintln!("{CODEX_UNREACHABLE}"),
+            }
+        } else {
+            unregistered(Agent::Codex);
+        }
     }
     let error = agent.args(args).exec();
     eprintln!("{CODEX} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
+}
+
+/// A thread started on codex's shared server in the session's folder, named
+/// as godel shows the session (its path where workspaces does not list it);
+/// none where there is no server, or it refuses.
+async fn codex_thread(session: &Session, build: Build) -> Option<String> {
+    let socket = crate::codex_server::socket()?;
+    let place = match names(build) {
+        Some(mut names) => names.place(session).await.ok().flatten(),
+        None => None,
+    };
+    let (folder, label) = match &place {
+        Some(place) => (std::path::PathBuf::from(&place.folder), place.named.title()),
+        None => (std::env::current_dir().ok()?, session.path().to_string()),
+    };
+    match crate::codex_server::start_thread(&socket, &folder, &label).await {
+        Ok(id) => Some(id),
+        Err(why) => {
+            eprintln!("{why}");
+            None
+        }
+    }
+}
+
+/// Whether codex's `hooks.json` holds godel's handlers as this binary
+/// installs them.
+fn codex_hooks_installed() -> bool {
+    let (Some(file), Ok(exe)) = (crate::agents::codex_file(), crate::install::own_exe()) else {
+        return false;
+    };
+    crate::agents::codex_ready(&file, &exe)
 }
 
 /// Whether the words after a hook's or a line's verb say Codex runs it.
@@ -107,41 +325,54 @@ fn for_codex(args: &[String]) -> bool {
     args.first().is_some_and(|agent| agent == codex::AGENT)
 }
 
-/// Becomes pi, with the bridge's extension inside a session and unchanged
-/// outside one. Inside one it resumes the session's conversation.
+/// Becomes pi, unchanged outside a session. Inside one it resumes the
+/// session's conversation or starts one under an id of its own drawing, and
+/// names the session by that id in workspaces first, so the extension
+/// installed in pi's folder finds it; it says so where it is not installed.
+/// Arguments that name a conversation of their own are left alone, and
+/// nothing is registered.
 pub async fn pi(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(PI);
-    if let Some(session) = session()
-        && let Ok(program) = std::env::current_exe()
-    {
-        match extension(&program.to_string_lossy()) {
-            Ok(file) => {
-                agent.arg("-e").arg(file);
-            }
-            // pi still runs, as it would outside godel.
-            Err(error) => eprintln!("godel's extension for pi cannot be written: {error}"),
+    if let Some(session) = session() {
+        detach(&mut agent);
+        if !extension_installed() {
+            eprintln!("{PI_NOT_INSTALLED}");
         }
-        let kept = conversation(&session, build, pi::is_message).await;
-        agent.args(pi::resumes(args, kept.as_ref()));
+        if !pi::names_pi(args) {
+            let kept = conversation(&session, build.clone(), pi::is_message).await;
+            let resume = pi::resumes(args, kept.as_ref());
+            let chosen = match kept {
+                Some(kept) if !resume.is_empty() => {
+                    agent.args(resume);
+                    Ok(kept.id().to_owned())
+                }
+                _ => uuid_v4().inspect(|id| {
+                    agent.arg("--session-id").arg(id);
+                }),
+            };
+            match chosen {
+                Ok(id) => register_or_say(&session, Agent::Pi, &id, build).await,
+                // pi draws an id of its own, which no hook finds.
+                Err(error) => {
+                    eprintln!("godel cannot draw pi's conversation an id: {error}");
+                }
+            }
+        } else {
+            unregistered(Agent::Pi);
+        }
     }
     let error = agent.args(args).exec();
     eprintln!("{PI} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
 }
 
-/// Writes the extension that runs `program`, in godel's runtime directory,
-/// and gives its file. Its name follows its text, and it is written whole
-/// beside its place before it is renamed there, so no start reads half of it.
-fn extension(program: &str) -> std::io::Result<std::path::PathBuf> {
-    let text = pi::extension(program);
-    let socket = socket_path("hub")?;
-    let dir = socket
-        .parent()
-        .ok_or_else(|| std::io::Error::other("no runtime directory"))?;
-    std::fs::create_dir_all(dir)?;
-    let file = dir.join(pi::file_name(&text));
-    write_whole(&file, &text)?;
-    Ok(file)
+/// Whether pi's global extensions folder holds godel's extension as this
+/// binary installs it.
+fn extension_installed() -> bool {
+    let (Some(file), Ok(exe)) = (crate::agents::pi_file(), crate::install::own_exe()) else {
+        return false;
+    };
+    crate::agents::pi_ready(&file, &exe)
 }
 
 /// The conversation the session last ran, while its transcript holds a
@@ -190,27 +421,59 @@ fn holds_a_message(path: &std::path::Path, is_message: fn(&str) -> bool) -> bool
 /// Runs the moment on stdin, and names the session after its label at a
 /// moment that can; whatever fails, the agent is left to go on.
 pub async fn hook(args: &[String], build: Build) -> ExitCode {
-    let (Some(session), Some(event)) = (session(), given()) else {
-        return ExitCode::SUCCESS;
+    let due = tokio::time::Instant::now() + BY_ID_BUDGET;
+    let (by_id, args) = match args {
+        [flag, rest @ ..] if flag == BY_ID => (Some(rest.first().map_or("", String::as_str)), rest),
+        _ => (None, args),
     };
+    let event = given();
+    let told = told(by_id, args, event, build);
+    // A by-id hook finds its session before the moment's own deadlines start,
+    // so the whole of it is held to one budget; past it, it says nothing.
+    let said = if by_id.is_some() {
+        tokio::time::timeout_at(due, told).await.ok().flatten()
+    } else {
+        told.await
+    };
+    if let Some(answer) = said {
+        // A harness that left has no use for it.
+        let _ = write!(std::io::stdout(), "{answer}");
+    }
+    ExitCode::SUCCESS
+}
+
+/// Runs the moment `event` holds, for the session [`session_for`] finds, and
+/// gives what the agent is told.
+async fn told(
+    by_id: Option<&str>,
+    args: &[String],
+    event: Option<Value>,
+    build: Build,
+) -> Option<String> {
+    let session = session_for(by_id, event.as_ref(), build.clone()).await?;
+    let event = event?;
     let from_codex = for_codex(args);
     let from_opencode = opencode::is_opencode(&event);
     let from_pi = pi::is_pi(&event);
     let (moment, conversation) = if from_codex {
         (codex::moment(&event), codex::conversation(&event))
     } else if from_opencode {
-        let moment = std::env::var("GODEL_OPENCODE_SESSION")
-            .ok()
-            .and_then(|owned| opencode::moment(&event, &owned));
+        // By id, the session is the one the event's own id names; otherwise it
+        // is the one the launch-time plugin was started for.
+        let moment = if by_id.is_some() {
+            opencode::moment(&event, None)
+        } else {
+            std::env::var("GODEL_OPENCODE_SESSION")
+                .ok()
+                .and_then(|owned| opencode::moment(&event, Some(&owned)))
+        };
         (moment, opencode::conversation(&event))
     } else if from_pi {
         (pi::moment(&event), pi::conversation(&event))
     } else {
         (Moment::read(&event), Conversation::read(&event))
     };
-    let Some(moment) = moment else {
-        return ExitCode::SUCCESS;
-    };
+    let moment = moment?;
     let held = async {
         let mut topics = topics(&session, build.clone())?;
         run(&mut topics, &session, &moment, conversation.as_ref()).await
@@ -221,7 +484,7 @@ pub async fn hook(args: &[String], build: Build) -> ExitCode {
         place(&mut names, &session, &moment).await
     };
     let (held, place) = tokio::join!(held, place);
-    let said = if from_codex {
+    if from_codex {
         said_codex(&session, held.as_ref(), place.as_ref())
     } else {
         let say = if from_opencode {
@@ -238,23 +501,23 @@ pub async fn hook(args: &[String], build: Build) -> ExitCode {
             place.as_ref(),
             shown(&event),
         )
-    };
-    if let Some(answer) = said {
-        // A harness that left has no use for it.
-        let _ = write!(std::io::stdout(), "{answer}");
     }
-    ExitCode::SUCCESS
 }
 
-/// Prints the guide's page, read as the session `GODEL_PATH` names: 0 when it
-/// prints, 1 outside a session, 64 where `GODEL_PATH` is no path.
+/// Prints the guide's page, read as the session a command calls as: 0 when
+/// it prints, 1 outside a session, where the caller is refused or cannot be
+/// found, 64 where `GODEL_PATH` is no path.
 pub async fn guide(build: Build) -> ExitCode {
-    let Some(path) = std::env::var_os("GODEL_PATH") else {
-        return outside();
-    };
-    let Some(path) = path.to_str().and_then(|text| Path::parse(text).ok()) else {
-        eprintln!("GODEL_PATH {path:?} is not a path");
-        return ExitCode::from(USAGE);
+    let path = match crate::command::caller(&build).await {
+        Ok(path) => path,
+        Err(Unmade::NoDaemon(why)) => {
+            eprintln!("{why}");
+            return outside();
+        }
+        Err(unmade) => {
+            eprintln!("{}", unmade.why());
+            return ExitCode::from(unmade.code());
+        }
     };
     let Some(session) = Session::new(path) else {
         return outside();
@@ -273,7 +536,7 @@ pub async fn guide(build: Build) -> ExitCode {
 
 fn outside() -> ExitCode {
     eprintln!(
-        "godel guide is meant to run inside a godel session, where GODEL_PATH names it; see godel --help"
+        "godel guide is meant to run inside a godel session, which its agent's id or GODEL_PATH names; see godel --help"
     );
     ExitCode::from(OUTSIDE)
 }
@@ -282,30 +545,106 @@ fn outside() -> ExitCode {
 /// has no status line, the input is a hook's, and the usage is read from the
 /// rollout it names; nothing is printed, as Codex reads a hook's output.
 pub async fn status_line(args: &[String], build: Build) -> ExitCode {
+    if let [flag, rest @ ..] = args
+        && flag == BY_ID
+    {
+        return line_by_id(rest, build).await;
+    }
     if let Some(session) = session()
         && let Some(input) = given()
         && let Some(mut topics) = topics(&session, build)
     {
         if for_codex(args) {
-            let usage = input
-                .get("transcript_path")
-                .and_then(Value::as_str)
-                .and_then(|path| tail(std::path::Path::new(path)))
-                .and_then(|text| codex::usage(&text));
-            if let Some(usage) = usage {
+            if let Some(usage) = codex_usage(&input) {
                 line(&mut topics, &session, &usage).await;
             }
             return ExitCode::SUCCESS;
         }
-        let usage = if opencode::is_opencode(&input) || pi::is_pi(&input) {
-            Usage::read_sent(&input)
-        } else {
-            Usage::read(&input)
-        };
-        let shown = line(&mut topics, &session, &usage).await;
+        let shown = line(&mut topics, &session, &usage_of(&input)).await;
         let _ = writeln!(std::io::stdout(), "{shown}");
     }
     ExitCode::SUCCESS
+}
+
+/// The usage a status line's `input` carries: what opencode's plugin and pi's
+/// extension send, or Claude Code's own.
+fn usage_of(input: &Value) -> Usage {
+    if opencode::is_opencode(input) || pi::is_pi(input) {
+        Usage::read_sent(input)
+    } else {
+        Usage::read(input)
+    }
+}
+
+/// The usage in the rollout a Codex hook's `input` names.
+fn codex_usage(input: &Value) -> Option<Usage> {
+    let path = input.get("transcript_path").and_then(Value::as_str)?;
+    codex::usage(&tail(std::path::Path::new(path))?)
+}
+
+/// The status line the same in every session: `args` are the agent, and then
+/// maybe `--then` and a shell command. Within the by-id budget, the session
+/// the agent's id on stdin names publishes the usage and its line is printed;
+/// otherwise the command runs with the same stdin, and its output is the line.
+async fn line_by_id(args: &[String], build: Build) -> ExitCode {
+    let due = tokio::time::Instant::now() + BY_ID_BUDGET;
+    let agent = args.first().map_or("", String::as_str);
+    let then = match args.get(1..) {
+        Some([flag, command]) if flag == THEN => Some(command.as_str()),
+        _ => None,
+    }
+    // Codex has no status line of the user's to show.
+    .filter(|_| agent != codex::AGENT);
+    let mut bytes = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut bytes);
+    let input: Option<Value> = serde_json::from_slice(&bytes).ok();
+    let godels = async {
+        let input = input.as_ref()?;
+        let session = session_for(Some(agent), Some(input), build.clone()).await?;
+        let mut topics = topics(&session, build)?;
+        if agent == codex::AGENT {
+            // Codex has no status line: the input is a hook's, the usage is
+            // in the rollout it names, and nothing is printed.
+            if let Some(usage) = codex_usage(input) {
+                line(&mut topics, &session, &usage).await;
+            }
+            return Some(None);
+        }
+        Some(Some(line(&mut topics, &session, &usage_of(input)).await))
+    };
+    match (
+        tokio::time::timeout_at(due, godels).await.ok().flatten(),
+        then,
+    ) {
+        (Some(None), _) => {}
+        (Some(Some(shown)), _) => {
+            let _ = writeln!(std::io::stdout(), "{shown}");
+        }
+        (None, Some(command)) => theirs(command, &bytes),
+        (None, None) => {}
+    }
+    ExitCode::SUCCESS
+}
+
+/// Runs the user's own status line `command` with `sh -c`, given `input`, its
+/// output going out unchanged as this process's.
+fn theirs(command: &str, input: &[u8]) {
+    let Ok(mut child) = Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.to_vec();
+        // Written beside the wait, so a line that reads none never blocks it.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let _ = child.wait();
 }
 
 /// The last part of a plain file at `path`, from its first whole line; a pipe
@@ -330,44 +669,52 @@ fn tail(path: &std::path::Path) -> Option<String> {
     })
 }
 
-/// Becomes opencode, with the bridge's TUI plugin inside a session and
-/// unchanged outside one. Inside one it resumes the session's conversation.
+/// Becomes opencode, unchanged outside a session. Inside one it resumes the
+/// session's conversation or starts one under an id of its own drawing, and
+/// names the session by that id in workspaces first, so the plugin installed
+/// in opencode's config finds it; it says so where it is not installed.
+/// opencode runs on its shared server, as it does outside godel. Arguments
+/// that name a conversation of their own are left alone, and nothing is
+/// registered.
 pub async fn opencode(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(OPENCODE);
-    if session().is_some() {
-        // The user's shared server is theirs, and its port may be taken by a
-        // session of their own; a godel session gets a private one.
-        agent
-            .arg("--standalone")
-            // A run that owns no id must not inherit one from the caller.
-            .env_remove("OPENCODE_CLI_CONFIG_CONTENT")
-            .env_remove("GODEL_OPENCODE_SESSION");
-    }
-    if let Some(session) = session()
-        && !names_opencode(args)
-    {
-        let kept = kept_opencode(&session, build).await;
-        let id = kept
-            .as_ref()
-            .map_or_else(minted, |kept| kept.id().to_owned());
-        if let Ok(program) = std::env::current_exe() {
-            match plugin_dir(&program.to_string_lossy()) {
-                Ok(dir) => {
-                    let config = json!({"plugins": [dir]}).to_string();
-                    agent.env("OPENCODE_CLI_CONFIG_CONTENT", config);
-                }
-                // opencode still runs, as it would outside godel.
-                Err(error) => eprintln!("godel's plugin for opencode cannot be written: {error}"),
-            }
+    if let Some(session) = session() {
+        detach(&mut agent);
+        if !plugin_installed() {
+            eprintln!("{OPENCODE_NOT_INSTALLED}");
         }
-        agent
-            .env("GODEL_OPENCODE_SESSION", &id)
-            .arg("--session")
-            .arg(&id);
+        if !names_opencode(args) {
+            let kept = kept_opencode(&session, build.clone()).await;
+            let chosen = match kept {
+                Some(kept) => Ok(kept.id().to_owned()),
+                None => minted(),
+            };
+            match chosen {
+                Ok(id) => {
+                    register_or_say(&session, Agent::Opencode, &id, build).await;
+                    agent.arg("--session").arg(&id);
+                }
+                // opencode draws an id of its own, which no hook finds.
+                Err(error) => {
+                    eprintln!("godel cannot draw opencode's conversation an id: {error}");
+                }
+            }
+        } else {
+            unregistered(Agent::Opencode);
+        }
     }
     let error = agent.args(args).exec();
     eprintln!("{OPENCODE} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
+}
+
+/// Whether opencode's config holds godel's plugin as this binary installs it.
+fn plugin_installed() -> bool {
+    let (Some(files), Ok(exe)) = (crate::agents::Opencode::found(), crate::install::own_exe())
+    else {
+        return false;
+    };
+    crate::agents::opencode_ready(&files, &exe)
 }
 
 /// The opencode conversation the session last ran; none where it kept none, or
@@ -381,49 +728,84 @@ async fn kept_opencode(session: &Session, build: Build) -> Option<Conversation> 
     }
 }
 
-/// The plugin's directory, written whole beside its place and renamed there, so
-/// no start reads half of it.
-fn plugin_dir(program: &str) -> std::io::Result<std::path::PathBuf> {
-    let text = plugin(program);
-    let socket = socket_path("hub")?;
-    let runtime = socket
-        .parent()
-        .ok_or_else(|| std::io::Error::other("no runtime directory"))?;
-    let dir = runtime.join(file_name(&text));
-    std::fs::create_dir_all(&dir)?;
-    write_whole(&dir.join("tui.js"), &text)?;
-    write_whole(&dir.join("package.json"), PACKAGE)?;
-    Ok(dir)
-}
-
-/// Writes `text` to `path`, whole before it is renamed there.
-fn write_whole(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    if std::fs::read_to_string(path).is_ok_and(|held| held == text) {
-        return Ok(());
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("part");
-    let partial = path.with_file_name(format!("{name}.{}", std::process::id()));
-    std::fs::write(&partial, text)?;
-    std::fs::rename(&partial, path)
-}
-
 /// A fresh opencode session id: `ses_` and 24 alphanumerics, the shape opencode
 /// accepts and [`Conversation::held`] reads back.
-fn minted() -> String {
+fn minted() -> std::io::Result<String> {
     const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_nanos() as u64);
-    let mut state = nanos ^ (u64::from(std::process::id()) << 32) | 1;
-    let mut id = String::from("ses_");
-    for _ in 0..24 {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        id.push(ALPHABET[(state >> 33) as usize % ALPHABET.len()] as char);
+    let bytes = random::<24>()?;
+    let letters: String = bytes
+        .iter()
+        .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)
+        .collect();
+    Ok(format!("ses_{letters}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Map, json};
+    use wire::{Describe, Fault};
+    use wire_rpc_socket::{Answer, Handler, serve};
+
+    use super::*;
+
+    /// A stand-in workspaces that records each call and takes an `own` of
+    /// any id but `taken`.
+    struct Stand {
+        describe: Describe,
+        seen: Arc<Mutex<Vec<(String, String, Value)>>>,
     }
-    id
+
+    impl Handler for Stand {
+        fn describe(&self) -> &Describe {
+            &self.describe
+        }
+
+        async fn call(
+            &self,
+            method: &str,
+            caller: Path,
+            params: Map<String, Value>,
+        ) -> Result<Answer, Fault> {
+            let params = Value::Object(params);
+            let taken = params["identity"]["id"] == "taken";
+            self.seen
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), caller.to_string(), params));
+            if taken {
+                return Err(Fault::refused("Taken", "another session has it"));
+            }
+            Ok(Answer::Value(Value::Null))
+        }
+    }
+
+    #[tokio::test]
+    async fn register_owns_the_id_as_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("workspaces.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stand = Stand {
+            describe: workspaces::calls::describe(),
+            seen: Arc::clone(&seen),
+        };
+        let build = Build("test-1".into());
+        tokio::spawn(serve(listener, build.clone(), Arc::new(stand)));
+        let names = || Some(WorkspacesNames::new(socket.clone(), build.clone()));
+        let session = Session::new(Path::parse("/p1/s1").unwrap()).unwrap();
+
+        assert!(registered(names(), &session, "codex", "th-1").await);
+        assert!(!registered(names(), &session, "codex", "taken").await);
+        assert!(!registered(None, &session, "codex", "th-1").await);
+        let elsewhere = WorkspacesNames::new(dir.path().join("none.sock"), build.clone());
+        assert!(!registered(Some(elsewhere), &session, "codex", "th-1").await);
+        let seen = seen.lock().unwrap();
+        let identity = json!({"identity": {"agent": "codex", "id": "th-1"}});
+        assert_eq!(seen[0], ("own".into(), "/p1/s1".into(), identity));
+        assert_eq!(seen.len(), 2);
+    }
 }

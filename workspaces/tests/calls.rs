@@ -85,7 +85,8 @@ async fn every_call_is_served_as_described() {
     assert_eq!(
         names,
         [
-            "make", "start", "run", "rename", "end", "send", "resize", "attach", "watch"
+            "make", "start", "run", "rename", "end", "send", "resize", "attach", "watch", "own",
+            "hand", "take", "whose"
         ]
     );
 
@@ -128,7 +129,7 @@ async fn every_call_is_served_as_described() {
     assert_eq!(refusal(&refused), "Taken");
     assert_eq!(
         refused.to_string(),
-        "a make, start or rename to a label a sibling has, or that a start under way claims"
+        "a make, start or rename to a label a sibling has, or that a start under way claims; an own or take of an identity another session has"
     );
 
     // make answers the project the daemon records, at the path it drew;
@@ -397,4 +398,103 @@ async fn every_call_is_served_as_described() {
         matches!(failed, Some(Error::Fault(Fault::Failed(_)))),
         "{failed:?}"
     );
+}
+
+#[tokio::test]
+async fn the_identity_calls_round_trip_on_the_wire() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let project = ws.project("godel").await;
+    let a = ws.session(&project, "a", sh("exec sleep 1000")).await;
+    let b = ws.session(&project, "b", sh("exec sleep 1000")).await;
+    let one = json!({"agent": "claude", "id": "one"});
+    let mut root = ws.client(&user()).await;
+    let mut as_a = ws.client(&a.path).await;
+    let mut as_b = ws.client(&b.path).await;
+
+    // whose answers null for a pair no session has, any caller asking.
+    let whose = json!({"identity": one});
+    assert_eq!(
+        root.call("whose", params(whose.clone())).await.unwrap(),
+        Value::Null
+    );
+
+    // own names the calling session; whose answers its path, as the direct
+    // call does.
+    let owned = as_a.call("own", params(whose.clone())).await.unwrap();
+    assert_eq!(owned, Value::Null);
+    let named = root.call("whose", params(whose.clone())).await.unwrap();
+    assert_eq!(named, json!(a.path));
+    let direct = ws.whose(&workspaces::Identity::new("claude", "one").unwrap());
+    assert_eq!(direct, Some(a.path.clone()));
+    assert_eq!(
+        as_b.call("whose", params(whose.clone())).await.unwrap(),
+        json!(a.path)
+    );
+
+    // A pair another session has is Taken, as the direct call says.
+    let taken = faulted(as_b.call("own", params(whose.clone())).await);
+    let identity = workspaces::Identity::new("claude", "one").unwrap();
+    let direct_taken = ws.own(&b.path, identity.clone()).await;
+    assert_eq!(taken, fault(direct_taken.unwrap_err()));
+    assert_eq!(refusal(&taken), "Taken");
+    assert!(
+        taken
+            .to_string()
+            .ends_with("an own or take of an identity another session has")
+    );
+
+    // hand marks it handing; take, made as any caller, gives it to the one
+    // session handing over in the folder, and answers its path.
+    assert_eq!(as_a.call("hand", Map::new()).await.unwrap(), Value::Null);
+    let two = json!({"agent": "claude", "id": "two"});
+    let take = json!({"identity": two, "folder": a.folder});
+    let took = root.call("take", params(take.clone())).await.unwrap();
+    assert_eq!(took, json!(a.path));
+    let moved = json!({"identity": two});
+    assert_eq!(
+        root.call("whose", params(moved)).await.unwrap(),
+        json!(a.path)
+    );
+    // It handed over once: nothing is left to take, and the old pair is gone.
+    let again = json!({"identity": {"agent": "claude", "id": "three"}, "folder": a.folder});
+    let none = root.call("take", params(again)).await.unwrap();
+    assert_eq!(none, Value::Null);
+    assert_eq!(
+        root.call("whose", params(whose)).await.unwrap(),
+        Value::Null
+    );
+
+    // A caller that is no session cannot own or hand; one with no identity
+    // cannot hand.
+    let here = json!({"identity": two});
+    let not_here = faulted(root.call("own", params(here)).await);
+    assert_eq!(refusal(&not_here), "NotHere");
+    assert!(
+        not_here
+            .to_string()
+            .contains("an own by a caller that is not a session")
+    );
+    let none = faulted(as_b.call("hand", Map::new()).await);
+    assert_eq!(refusal(&none), "NotHere");
+
+    // What is not an identity reaches no call.
+    for bad in [
+        json!({"identity": {"agent": "", "id": "x"}}),
+        json!({"identity": {"agent": "claude", "id": "two words"}}),
+        json!({"identity": {"agent": "claude", "id": "x".repeat(129)}}),
+        json!({"identity": {"agent": "claude"}}),
+        json!({"identity": "claude"}),
+    ] {
+        for method in ["own", "whose"] {
+            let answer = faulted(root.call(method, params(bad.clone())).await);
+            assert!(
+                matches!(answer, Fault::Malformed(Kind::BadParams, _)),
+                "{method} {bad}: {answer:?}"
+            );
+        }
+    }
+    let bad = json!({"identity": two, "folder": "not/absolute"});
+    let answer = faulted(root.call("take", params(bad)).await);
+    assert!(matches!(answer, Fault::Malformed(Kind::BadParams, _)));
 }

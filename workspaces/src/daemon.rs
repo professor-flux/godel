@@ -22,8 +22,8 @@ use crate::ports::{
 };
 use crate::tasks::{Tasks, tasks, yield_now};
 use crate::{
-    Caller, Command, DaemonConfig, Error, Event, Failed, Folder, Kind, Label, Output, Process,
-    Project, Refused, Size, Slot, Status, Stream,
+    Caller, Command, DaemonConfig, Error, Event, Failed, Folder, Identity, Kind, Label, Output,
+    Process, Project, Refused, Size, Slot, Status, Stream,
 };
 
 /// Outputs passed on to an attach's caller ahead of its reading; the
@@ -330,6 +330,22 @@ impl State {
             // A start's claim is of a new path, whatever the tree keeps.
             Some(Entry::Claimed(..)) => Err(Refused::Unknown.into()),
             None => Err(self.unknown()),
+        }
+    }
+
+    /// `OutOfReach` if the caller is a node inside a session, which is the
+    /// session's alone to speak for; `NotHere` unless the node at `caller`
+    /// is a session; a failure while the kept tree, which alone can say, is
+    /// not read.
+    fn check_session(&self, caller: &Caller) -> Result<(), Error> {
+        if !caller.is_root() && self.known(&caller.parent()) == Known::Process(Kind::Session) {
+            return Err(Refused::OutOfReach.into());
+        }
+        match self.known(caller) {
+            _ if caller.is_root() => Err(Refused::NotHere.into()),
+            Known::Process(Kind::Session) => Ok(()),
+            Known::Unread => Err(Failed::unread().into()),
+            _ => Err(Refused::NotHere.into()),
         }
     }
 
@@ -644,6 +660,63 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
             let _ = written.await;
         }
         Ok(())
+    }
+
+    /// Names the session `caller` is `identity`, in place of the one it had:
+    /// `NotHere` unless the caller is a session, `Taken` if another node has
+    /// the identity.
+    pub async fn own(&self, caller: &Caller, identity: Identity) -> Result<(), Error> {
+        let written = {
+            let mut state = self.inner.state();
+            state.check_session(caller)?;
+            state.keeping.own(caller, identity)?;
+            state.keeping.written()
+        };
+        // It answers once the hub has taken what it kept.
+        if let Some(written) = written {
+            let _ = written.await;
+        }
+        Ok(())
+    }
+
+    /// Marks the identity of the session `caller` as handed over, for the
+    /// next session of its agent in its folder to take: `NotHere` unless
+    /// the caller is a session with an identity.
+    pub async fn hand(&self, caller: &Caller) -> Result<(), Error> {
+        let written = {
+            let mut state = self.inner.state();
+            state.check_session(caller)?;
+            state.keeping.hand(caller)?;
+            state.keeping.written()
+        };
+        if let Some(written) = written {
+            let _ = written.await;
+        }
+        Ok(())
+    }
+
+    /// Names `identity` the one session handing over an identity of its
+    /// agent in `folder`, which hands over no more, and gives its path;
+    /// none if no session does, or more than one. `Taken` if another node
+    /// has `identity`.
+    pub async fn take(&self, identity: Identity, folder: &Folder) -> Result<Option<Path>, Error> {
+        let (taken, written) = {
+            let mut state = self.inner.state();
+            if !state.keeping.is_read() {
+                return Err(Failed::unread().into());
+            }
+            let taken = state.keeping.take(identity, folder)?;
+            (taken, state.keeping.written())
+        };
+        if let Some(written) = written {
+            let _ = written.await;
+        }
+        Ok(taken)
+    }
+
+    /// The path of the session `identity` names, if one is.
+    pub fn whose(&self, identity: &Identity) -> Option<Path> {
+        self.inner.state().keeping.whose(identity)
     }
 
     /// Ends every node at or below `path`, processes and projects alike.
@@ -984,6 +1057,8 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Inner<S, H, T, I> {
                 command: command.clone(),
                 kind,
                 folder,
+                identity: None,
+                handing: false,
             };
             Ok((path.clone(), record))
         })
@@ -1665,6 +1740,8 @@ mod tests {
             command: Command::new("cat"),
             kind,
             folder: root.clone(),
+            identity: None,
+            handing: false,
         };
         state.entries.insert(p("/p"), Entry::Project(shelf));
         state.keeping.keep(&p("/p/b"), &record(Kind::Plain));

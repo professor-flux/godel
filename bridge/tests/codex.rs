@@ -58,43 +58,61 @@ fn every_event_the_hooks_name_is_read() {
 }
 
 #[test]
-fn the_hooks_run_this_godel_the_same_in_every_session() {
-    let config = codex::config("/bin/my godel");
-    assert_eq!(config.len(), codex::EVENTS.len());
-    for (line, event) in config.iter().zip(codex::EVENTS) {
-        assert!(
-            line.starts_with(&format!("hooks.{event}=[{{hooks=[")),
-            "{line}"
-        );
-        assert!(
-            line.contains(r#"command="'/bin/my godel' bridge hook codex""#),
-            "{line}"
-        );
-        assert!(!line.contains("GODEL_PATH"), "{line}");
-        // The most Codex allows a session's end, so it warns of no clamp.
-        assert!(line.contains("timeout=3}"), "{line}");
-        let carries_usage = line.contains(r#"command="'/bin/my godel' bridge line codex""#);
+fn the_handlers_run_this_godel_by_id_the_same_in_every_session() {
+    let handlers = codex::handlers("/bin/my godel");
+    assert_eq!(handlers.len(), codex::EVENTS.len());
+    for ((event, commands), expected) in handlers.iter().zip(codex::EVENTS) {
+        assert_eq!(*event, expected);
         assert_eq!(
-            carries_usage,
-            matches!(event, "Stop" | "Interrupt"),
-            "{line}"
+            commands[0], "'/bin/my godel' bridge hook --by-id codex",
+            "{event}"
         );
+        assert!(
+            commands.iter().all(|c| !c.contains("GODEL_PATH")),
+            "{event}"
+        );
+        // A turn's end, or its interrupt, carries the usage.
+        let carries_usage = commands.len() == 2;
+        assert_eq!(carries_usage, matches!(*event, "Stop" | "Interrupt"));
+        if carries_usage {
+            assert_eq!(commands[1], "'/bin/my godel' bridge line --by-id codex");
+        }
     }
     // The same program gives the same text, which Codex's trust is keyed to.
-    assert_eq!(config, codex::config("/bin/my godel"));
+    assert_eq!(handlers, codex::handlers("/bin/my godel"));
+    // The most Codex allows a session's end, so it warns of no clamp.
+    assert_eq!(codex::HOOK_TIMEOUT, 3);
 }
 
 #[test]
 fn a_program_with_a_quote_stays_one_word() {
-    let config = codex::config(r#"/bin/a"b\c"#);
-    // A TOML basic string escapes `"` and `\` as JSON's does.
-    let (_, quoted) = config[0].split_once("command=").unwrap();
-    let (quoted, _) = quoted.split_once(",timeout=").unwrap();
-    let command: String = serde_json::from_str(quoted).unwrap();
+    let handlers = codex::handlers(r#"/bin/a"b\c"#);
     assert_eq!(
-        shell_words::split(&command).unwrap(),
-        [r#"/bin/a"b\c"#, "bridge", "hook", "codex"]
+        shell_words::split(&handlers[0].1[0]).unwrap(),
+        [r#"/bin/a"b\c"#, "bridge", "hook", "--by-id", "codex"]
     );
+}
+
+#[test]
+fn godels_own_handlers_are_known_in_either_form() {
+    for own in [
+        "'/bin/my godel' bridge hook --by-id codex",
+        "'/bin/my godel' bridge line --by-id codex",
+        "/old/godel bridge hook codex",
+        "/old/godel bridge line codex",
+    ] {
+        assert!(codex::is_godels(own), "{own}");
+    }
+    for theirs in [
+        "/usr/bin/notify codex",
+        "echo bridge hook --by-id codex",
+        "godel bridge hook --by-id codex",
+        "/bin/godel bridge hook --by-id claude",
+        "/bin/godel bridge hook codex --more",
+        "not 'closed",
+    ] {
+        assert!(!codex::is_godels(theirs), "{theirs}");
+    }
 }
 
 #[test]
@@ -131,31 +149,32 @@ fn a_rollout_message_is_the_users_or_the_assistants() {
 }
 
 #[test]
-fn a_kept_conversation_resumes_unless_the_args_name_their_own() {
-    let kept = Conversation::Claude {
-        id: C1.into(),
-        transcript: "/r/rollout.jsonl".into(),
-        resuming: false,
-    };
-    assert_eq!(codex::resumes(&[], Some(&kept)), ["resume", C1]);
-    assert_eq!(
-        codex::resumes(&words(&["-m", "o3"]), Some(&kept)),
-        ["resume", C1]
-    );
+fn args_that_name_a_thread_are_left_alone() {
     for own in [
         &["resume", "--last"][..],
+        &["resume", C1],
         &["exec", "hi"],
+        &["e", "hi"],
         &["fork"],
-        &["a prompt"],
+        &["--model", "o3", "resume"],
+        &["-m", "o3", "exec", "foo"],
+        &["--search", "review"],
+        &["--last"],
     ] {
-        assert!(
-            codex::resumes(&words(own), Some(&kept)).is_empty(),
-            "{own:?}"
-        );
+        assert!(codex::names_codex(&words(own)), "{own:?}");
     }
-    assert!(codex::resumes(&[], None).is_empty());
-    let opencode = Conversation::held(&json!({"session": "ses_0123456789abcdefABCDEFGH"}));
-    assert!(codex::resumes(&[], opencode.as_ref()).is_empty());
+    for plain in [
+        &[][..],
+        &["-m", "o3"],
+        &["--model=o3", "--search"],
+        &["a prompt"],
+        &["fix this", "now"],
+        &["-m", "exec", "a prompt"],
+        &["--config", "x=1", "-i", "a.png", "a prompt"],
+        &["--search", "exec-ish prompt"],
+    ] {
+        assert!(!codex::names_codex(&words(plain)), "{plain:?}");
+    }
 }
 
 fn token_count(used: u64, window: u64, limits: Value) -> String {

@@ -10,6 +10,7 @@ mod daemon;
 mod env;
 mod holder;
 mod id;
+mod identity;
 pub mod kept;
 mod keys;
 pub mod ports;
@@ -29,6 +30,7 @@ use wire::Path;
 
 pub use daemon::Daemon;
 pub use holder::Holder;
+pub use identity::Identity;
 pub use slot::Slot;
 
 /// How long a stopped holder's scope waits after hanging up its processes
@@ -473,13 +475,17 @@ pub enum Refused {
     /// The access rule does not let the caller touch the path.
     #[error("the path is outside the caller's reach")]
     OutOfReach,
-    /// The tree's levels do not allow the call.
+    /// The tree's levels do not allow the call, or an own or hand has no
+    /// session to act on.
     #[error(
-        "a call the tree's levels do not allow: a session whose parent is not a project; a plain process whose parent is neither /, a project nor a session; a folder given to anything but a session; a start below a session of the old level, or below one a start, run or cleanup is under way on; a run, attach, send or resize of a project"
+        "a call the tree's levels do not allow: a session whose parent is not a project; a plain process whose parent is neither /, a project nor a session; a folder given to anything but a session; a start below a session of the old level, or below one a start, run or cleanup is under way on; a run, attach, send or resize of a project; an own by a caller that is not a session, or a hand by a session with no identity"
     )]
     NotHere,
-    /// A sibling has the label, or a start under way claims it.
-    #[error("a make, start or rename to a label a sibling has, or that a start under way claims")]
+    /// A sibling has the label, or a start under way claims it, or another
+    /// session has the identity.
+    #[error(
+        "a make, start or rename to a label a sibling has, or that a start under way claims; an own or take of an identity another session has"
+    )]
     Taken,
     /// The run's path is claimed, its process is running, or its holder
     /// cannot be read.

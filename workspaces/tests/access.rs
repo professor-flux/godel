@@ -325,3 +325,28 @@ async fn a_session_controls_its_projects_tools_once_the_tree_is_read() {
     ws.rename(&session, &board, label("board2")).await.unwrap();
     ws.end(&session, &board).await.unwrap();
 }
+
+/// `own` and `hand` are the session's own: a process inside the session is
+/// outside their reach, and a node that is no session is not here.
+#[tokio::test]
+async fn own_and_hand_reach_only_the_session_itself() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let project = ws.project("p").await;
+    let a = ws.session(&project, "a", Command::new("cat")).await.path;
+    let b = ws
+        .start(&user(), &a, "b", Command::new("cat"), None)
+        .await
+        .unwrap()
+        .path;
+    let identity = workspaces::Identity::new("claude", "one").unwrap();
+
+    let owned = ws.own(&b, identity.clone()).await;
+    assert_eq!(refused(owned), Refused::OutOfReach);
+    assert_eq!(refused(ws.hand(&b).await), Refused::OutOfReach);
+    assert_eq!(ws.whose(&identity), None, "a refused own changed nothing");
+    ws.own(&a, identity.clone()).await.unwrap();
+    ws.hand(&a).await.unwrap();
+    // whose is made as any caller.
+    assert_eq!(ws.whose(&identity), Some(a));
+}

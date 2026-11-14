@@ -1,33 +1,51 @@
-// godel's extension for pi, which `godel bridge pi` writes and loads with
-// `pi -e`. Each event the bridge reads goes to `godel bridge hook`, one at a
-// time and in order; what the hook prints is given back to pi. The contract
-// is bridge/docs/design.md, "pi".
+// godel's extension for pi, which `godel install pi` writes once into pi's
+// global extensions folder. Each event the bridge reads goes to `godel bridge
+// hook --by-id pi`, one at a time and in order, with the id of the pi session
+// it runs in; what the hook prints is given back to pi. godel finds the
+// session from that id alone, so a pi outside godel gets nothing back. The
+// contract is bridge/docs/design.md, "pi".
 import { spawn } from "node:child_process";
 
 const GODEL = "@GODEL_PROGRAM@";
 // A call that has not ended by then is killed, so the agent goes on.
 const DEADLINE_MS = 5000;
 
+// Where the id of the session pi last ran is kept. pi loads this extension
+// afresh for each session it opens, so a module's own variables are lost at a
+// `/new`; the process's are not.
+const HELD = Symbol.for("godel.pi.session");
+
 export default function godel(pi) {
-  const session = process.env.GODEL_PATH;
-  if (!session || session === "/") {
-    return;
-  }
   let queue = Promise.resolve("");
   // Whether the last turn of the run ended in an error.
   let failed = false;
 
-  // Runs `godel bridge <verb>` with `input` on stdin once every call before
-  // it has ended, and gives what it printed, or "" where it failed.
+  // The id of pi's session `ctx` runs in, which is also what is held from
+  // then on for the calls that have no context of their own.
+  function known(ctx) {
+    try {
+      const id = ctx?.sessionManager?.getSessionId?.();
+      if (typeof id === "string" && id) {
+        globalThis[HELD] = id;
+      }
+    } catch {
+      // A context pi has let go of keeps the id held.
+    }
+    return globalThis[HELD];
+  }
+
+  // Runs `godel bridge <verb> --by-id pi` with `input` on stdin once every
+  // call before it has ended, and gives what it printed, or "" where it
+  // failed.
   function call(verb, input) {
+    const session = globalThis[HELD];
     const run = queue.then(
       () =>
         new Promise((resolve) => {
           let out = "";
           let child;
           try {
-            child = spawn(GODEL, ["bridge", verb], {
-              env: { ...process.env, GODEL_PATH: session },
+            child = spawn(GODEL, ["bridge", verb, "--by-id", "pi"], {
               stdio: ["pipe", "pipe", "ignore"],
             });
           } catch {
@@ -53,7 +71,7 @@ export default function godel(pi) {
           child.on("error", () => done(""));
           child.on("close", () => done(out));
           child.stdin.on("error", () => {});
-          child.stdin.end(JSON.stringify({ agent: "pi", ...input }));
+          child.stdin.end(JSON.stringify({ agent: "pi", session, ...input }));
         }),
     );
     queue = run.catch(() => "");
@@ -63,6 +81,7 @@ export default function godel(pi) {
   // The conversation pi runs, and the title it shows.
   function about(ctx) {
     const manager = ctx?.sessionManager;
+    known(ctx);
     return {
       session_id: manager?.getSessionId?.(),
       session_file: manager?.getSessionFile?.(),
@@ -128,6 +147,7 @@ export default function godel(pi) {
     } catch {
       // Whatever pi cannot say is left absent.
     }
+    known(ctx);
     call("line", { cost_usd: costed ? cost : null, context_pct: percent }).then((line) => {
       try {
         if (ctx.hasUI && line.trim()) {
@@ -141,7 +161,12 @@ export default function godel(pi) {
 
   pi.on("session_start", async (event, ctx) => {
     failed = false;
-    await moment("session_start", ctx, { reason: event?.reason });
+    // A new session in the place of the last hands that one's id over, which
+    // is how godel knows the new one is the same session.
+    const before = globalThis[HELD];
+    const now = known(ctx);
+    const handed = event?.reason === "new" && before && before !== now ? before : undefined;
+    await moment("session_start", ctx, { reason: event?.reason, handed });
     usage(ctx);
   });
   pi.on("session_compact", async (_event, ctx) => {
@@ -154,10 +179,12 @@ export default function godel(pi) {
     failed = false;
     await moment("before_agent_start", ctx);
   });
-  pi.on("ui_prompt_start", (event) => {
+  pi.on("ui_prompt_start", (event, ctx) => {
+    known(ctx);
     call("hook", { event: "ui_prompt_start", title: event?.title, kind: event?.kind });
   });
-  pi.on("tool_execution_end", () => {
+  pi.on("tool_execution_end", (_event, ctx) => {
+    known(ctx);
     call("hook", { event: "tool_execution_end" });
   });
   pi.on("turn_end", (event) => {
@@ -170,13 +197,15 @@ export default function godel(pi) {
   });
   // pi is idle by now, so waiting costs the user nothing, and the run's end
   // is never lost to an exit straight after it.
-  pi.on("agent_settled", async () => {
+  pi.on("agent_settled", async (_event, ctx) => {
+    known(ctx);
     const settled = call("hook", { event: "agent_settled", failed });
     failed = false;
     await within(settled);
   });
-  pi.on("session_shutdown", async (event) => {
+  pi.on("session_shutdown", async (event, ctx) => {
     if (event?.reason === "quit") {
+      known(ctx);
       await within(call("hook", { event: "session_shutdown", reason: "quit" }));
     }
   });

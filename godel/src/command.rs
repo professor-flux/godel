@@ -4,6 +4,8 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
+use bridge::identity::{self, Resolved, VARS};
+use bridge_names_workspaces::WorkspacesNames;
 use serde_json::Value;
 use wire::{Build, Describe, Fault, Invocation, Parts, Path, Words};
 use wire_rpc_socket::{Client, Error, socket_path};
@@ -24,6 +26,14 @@ commands:
   godel view <name>   open the view of that name
   godel guide         inside a session: where you are, who is nearby, and how to publish
   godel install       install this binary's daemon as your service, or upgrade it
+  godel install claude [--remove]
+                      install godel's hooks into Claude Code's settings, or remove them
+  godel install pi [--remove]
+                      install godel's extension into pi, or remove it
+  godel install opencode [--remove]
+                      install godel's plugin into opencode, or remove it
+  godel install codex [--remove]
+                      install godel's hooks into codex's hooks.json, or remove them
   godel daemon        run the daemon; the service does this
 ";
 
@@ -50,36 +60,109 @@ pub async fn run(words: &[String], build: Build) -> ExitCode {
     let read = Parts::new(parts)
         .map_err(|e| e.to_string())
         .and_then(|parts| parts.read(words).map_err(|e| e.to_string()));
-    ExitCode::from(match (read, caller()) {
-        (Ok(Words::Help(text)), _) => {
+    ExitCode::from(match read {
+        Ok(Words::Help(text)) => {
             // The parts' help, and at the top godel's own commands.
             let own = if words.len() == 1 { COMMANDS } else { "" };
             // A reader that left has what it wanted.
             let _ = writeln!(std::io::stdout(), "{text}{own}");
             DONE
         }
-        (Err(usage), _) | (_, Err(usage)) => {
+        Err(usage) => {
             eprintln!("{usage}");
             USAGE
         }
-        (Ok(Words::Call(call)), Ok(caller)) => match made(&call, caller, &build).await {
-            Ok(()) => DONE,
-            Err(error) => {
-                eprintln!("{error}");
-                code(&error)
+        Ok(Words::Call(call)) => match caller(&build).await {
+            Err(unmade) => {
+                eprintln!("{}", unmade.why());
+                unmade.code()
             }
+            Ok(caller) => match made(&call, caller, &build).await {
+                Ok(()) => DONE,
+                Err(error) => {
+                    eprintln!("{error}");
+                    code(&error)
+                }
+            },
         },
     })
 }
 
-/// The caller of a command: `GODEL_PATH`, or `/` where it is not set.
-fn caller() -> Result<Path, String> {
-    let Some(path) = std::env::var_os("GODEL_PATH") else {
-        return Path::parse("/").map_err(|e| e.to_string());
+/// Why a process makes no call.
+pub enum Unmade {
+    /// Its agent ids name no session it may act as.
+    Refused(String),
+    /// Its `GODEL_PATH` is no path.
+    Usage(String),
+    /// It carries agent ids and no `GODEL_PATH`, and workspaces, which would
+    /// say whose they are, does not answer.
+    NoDaemon(String),
+    /// The root path cannot be made.
+    Failed(String),
+}
+
+impl Unmade {
+    /// What it says.
+    pub fn why(&self) -> &str {
+        match self {
+            Unmade::Refused(why)
+            | Unmade::Usage(why)
+            | Unmade::NoDaemon(why)
+            | Unmade::Failed(why) => why,
+        }
+    }
+
+    /// Its exit code.
+    pub fn code(&self) -> u8 {
+        match self {
+            Unmade::Refused(_) => REFUSED,
+            Unmade::Usage(_) => USAGE,
+            Unmade::NoDaemon(_) => NO_DAEMON,
+            Unmade::Failed(_) => FAILED,
+        }
+    }
+}
+
+/// The caller of a command: the session the agent ids it carries name; else
+/// `GODEL_PATH`, which a plain process carries, and so does an agent process
+/// that was launched with it; else, where it carries an id no session owns,
+/// none; else `/`.
+///
+/// Ids of two sessions are refused whatever `GODEL_PATH` says. Where
+/// workspaces does not say whose the ids are, the call goes as `GODEL_PATH`,
+/// and with none it finds no daemon, as the call would: one that carries an
+/// id never goes as `/`.
+pub async fn caller(build: &Build) -> Result<Path, Unmade> {
+    let vars: Vec<(String, String)> = VARS
+        .iter()
+        .filter_map(|(name, _)| Some(((*name).to_owned(), std::env::var(name).ok()?)))
+        .collect();
+    let carried = identity::carried(&vars);
+    let found = match socket_path("workspaces") {
+        Ok(socket) => WorkspacesNames::new(socket, build.clone())
+            .whose(&carried)
+            .await
+            .map_err(|failed| failed.0),
+        Err(error) => Err(Error::NoDaemon(error).to_string()),
     };
-    path.to_str()
-        .and_then(|text| Path::parse(text).ok())
-        .ok_or_else(|| format!("GODEL_PATH {path:?} is not a path"))
+    match found.map(|found| identity::resolve(&found)) {
+        Ok(Resolved::Session(path)) => Ok(path),
+        Ok(Resolved::Refused(why)) => Err(Unmade::Refused(why)),
+        Ok(Resolved::Unowned(why)) => godel_path().unwrap_or(Err(Unmade::Refused(why))),
+        Err(why) => godel_path().unwrap_or(Err(Unmade::NoDaemon(why))),
+        Ok(Resolved::Root) => godel_path()
+            .unwrap_or_else(|| Path::parse("/").map_err(|e| Unmade::Failed(e.to_string()))),
+    }
+}
+
+/// The path `GODEL_PATH` names, if it is set.
+fn godel_path() -> Option<Result<Path, Unmade>> {
+    let path = std::env::var_os("GODEL_PATH")?;
+    Some(
+        path.to_str()
+            .and_then(|text| Path::parse(text).ok())
+            .ok_or_else(|| Unmade::Usage(format!("GODEL_PATH {path:?} is not a path"))),
+    )
 }
 
 fn code(error: &Error) -> u8 {

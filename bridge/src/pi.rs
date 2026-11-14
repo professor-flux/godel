@@ -1,17 +1,23 @@
-//! pi through the bridge: its extension's text, the events it sends read as
-//! moments, its conversation and resume, and what the hook prints for it.
+//! pi through the bridge: its extension's text and the file that installs it,
+//! the events it sends read as moments, its conversation and resume, and what
+//! the hook prints for it.
 
 use serde_json::{Map, Value, json};
 
+use crate::conversation::named;
 use crate::{Conversation, Moment};
 
-/// The extension `godel bridge pi` writes and loads, before its program is
-/// filled in.
+/// The extension `godel install pi` writes, before its program is filled in.
 const EXTENSION: &str = include_str!("pi.js");
 
 /// What stands for the program in the extension's text, quoted as one JS
 /// string.
 pub const PROGRAM_MARK: &str = "\"@GODEL_PROGRAM@\"";
+
+/// The first line of the file `godel install pi` writes: how godel knows the
+/// file is its own, to replace or to remove.
+const MARKER: &str =
+    "// godel: written by `godel install pi`; `godel install pi --remove` deletes it";
 
 /// The events the extension sends, each read by [`moment`].
 pub const EVENTS: [&str; 7] = [
@@ -42,19 +48,25 @@ pub fn extension(program: &str) -> String {
     EXTENSION.replacen(PROGRAM_MARK, &quoted, 1)
 }
 
-/// The extension's file name, which follows its text, so two builds or two
-/// programs never share one.
-pub fn file_name(text: &str) -> String {
-    // FNV-1a, which stays the same from one build of Rust to the next.
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("pi-{hash:016x}.js")
+/// The text of the file `godel install pi` writes, for the global extensions
+/// folder: the marker line, then the extension running `program`.
+pub fn installed(program: &str) -> String {
+    format!("{MARKER}\n{}", extension(program))
+}
+
+/// Whether `text` is a file `godel install pi` wrote, by its first line.
+pub fn is_installed(text: &str) -> bool {
+    text.lines().next() == Some(MARKER)
+}
+
+/// Whether pi's arguments name a conversation of their own.
+pub fn names_pi(args: &[String]) -> bool {
+    named(args, &NAMED)
 }
 
 /// Whether a hook's input came from the pi extension.
 pub fn is_pi(event: &Value) -> bool {
-    event.get("agent").and_then(Value::as_str) == Some("pi")
+    event.get("agent").and_then(Value::as_str) == Some(crate::identity::PI)
 }
 
 /// The moment the pi extension sent; none for another event or agent.
@@ -113,13 +125,8 @@ pub fn is_message(line: &str) -> bool {
 /// exactly the session checked to hold a message, unless `args` name one
 /// already.
 pub fn resumes(args: &[String], conversation: Option<&Conversation>) -> Vec<String> {
-    let names = |arg: &String| {
-        NAMED
-            .iter()
-            .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
-    };
     match conversation {
-        Some(Conversation::Claude { transcript, .. }) if !args.iter().any(names) => {
+        Some(Conversation::Claude { transcript, .. }) if !names_pi(args) => {
             vec!["--session".to_owned(), transcript.clone()]
         }
         _ => Vec::new(),

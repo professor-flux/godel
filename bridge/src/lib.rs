@@ -9,6 +9,7 @@
 pub mod codex;
 mod conversation;
 mod guide;
+pub mod identity;
 mod moment;
 mod name;
 pub mod opencode;
@@ -24,11 +25,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wire::{Path, Segment, schema_of};
 
-pub use conversation::{Conversation, is_message, names_opencode, resumes};
+pub use conversation::{
+    Conversation, forks_claude, is_message, names_claude, names_opencode, resumes,
+};
 pub use guide::page;
 pub use moment::{EVENTS, Moment};
 pub use name::{Named, Place, Retitle, Sibling, answer, reads_name, retitle, shown, titles};
-pub use settings::{AUTO_MEMORY_OFF, settings};
+pub use settings::{
+    AUTO_MEMORY_OFF, BY_ID, HOOK_TIMEOUT, THEN, hook_by_id, is_hook, is_line, line_by_id,
+};
 pub use told::{LIMIT, rules, told};
 
 /// A session's path, which the bridge's topics sit under.

@@ -1,5 +1,6 @@
 //! Where the session is placed, in workspaces, over wire-rpc-socket: what it
-//! is called, its folder, and the sessions beside it.
+//! is called, its folder, and the sessions beside it; and the agent ids each
+//! session owns.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -9,12 +10,16 @@ use std::time::Duration;
 use bridge::{Failed, Named, Names, Place, Session, Sibling};
 use serde_json::{Value, json};
 use tokio::time::timeout;
-use wire::{Build, Path};
+use wire::{Build, Fault, Path};
 use wire_rpc_socket::{Client, Error};
 use workspaces::{Event, Kind, Process, Status};
 
 /// How long reading the name may take, from connecting to the last node.
 pub const DEADLINE: Duration = Duration::from_secs(2);
+
+/// How long an identity call may take, from connecting to its answer; a hook
+/// that waits on one still ends within the agent's own limit.
+pub const IDENTITY_DEADLINE: Duration = Duration::from_secs(1);
 
 /// Workspaces listening on `socket`, which runs `build`, reached as the
 /// session it names.
@@ -93,6 +98,89 @@ impl WorkspacesNames {
             siblings,
         }))
     }
+
+    /// The session workspaces keeps each `(agent, id)` pair under, if any,
+    /// asked as `/` on one connection within [`IDENTITY_DEADLINE`]. An id
+    /// workspaces cannot read as an identity is no session's. No pair asks
+    /// nothing, so a plain process never reaches the daemon for it.
+    pub async fn whose(
+        &self,
+        pairs: &[(String, String)],
+    ) -> Result<Vec<((String, String), Option<Path>)>, Failed> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked = async {
+            let mut client = self.connect(root()?).await?;
+            let mut found = Vec::new();
+            for (agent, id) in pairs {
+                let params = object(json!({"identity": {"agent": agent, "id": id}}))?;
+                let session = match client.call("whose", params).await {
+                    Ok(value) => serde_json::from_value(value.clone())
+                        .map_err(|e| Failed(format!("whose gave {value}: {e}")))?,
+                    Err(Error::Fault(Fault::Malformed(..))) => None,
+                    Err(error) => return Err(failed(error)),
+                };
+                found.push(((agent.clone(), id.clone()), session));
+            }
+            Ok(found)
+        };
+        timeout(IDENTITY_DEADLINE, asked)
+            .await
+            .map_err(|_| late_by(IDENTITY_DEADLINE))?
+    }
+
+    /// Names `session` the id `id` of `agent`, made as the session.
+    pub async fn own(&self, session: &Session, agent: &str, id: &str) -> Result<(), Failed> {
+        let params = json!({"identity": {"agent": agent, "id": id}});
+        self.once(session.path().clone(), "own", params)
+            .await
+            .map(drop)
+    }
+
+    /// Marks `session`'s identity handed over, made as the session.
+    pub async fn hand(&self, session: &Session) -> Result<(), Failed> {
+        self.once(session.path().clone(), "hand", json!({}))
+            .await
+            .map(drop)
+    }
+
+    /// Gives the id `id` of `agent` to the session handing over in `folder`,
+    /// made as `/`, and the path of the session that took it, if one did.
+    pub async fn take(&self, agent: &str, id: &str, folder: &str) -> Result<Option<Path>, Failed> {
+        let params = json!({"identity": {"agent": agent, "id": id}, "folder": folder});
+        let value = self.once(root()?, "take", params).await?;
+        serde_json::from_value(value.clone()).map_err(|e| Failed(format!("take gave {value}: {e}")))
+    }
+
+    /// One call as `caller`, within [`IDENTITY_DEADLINE`].
+    async fn once(&self, caller: Path, method: &str, params: Value) -> Result<Value, Failed> {
+        let params = object(params)?;
+        let called = async {
+            let mut client = self.connect(caller).await?;
+            client.call(method, params).await.map_err(failed)
+        };
+        timeout(IDENTITY_DEADLINE, called)
+            .await
+            .map_err(|_| late_by(IDENTITY_DEADLINE))?
+    }
+
+    async fn connect(&self, caller: Path) -> Result<Client, Failed> {
+        Client::connect(&self.socket, &self.build, caller)
+            .await
+            .map_err(failed)
+    }
+}
+
+fn root() -> Result<Path, Failed> {
+    Path::parse("/").map_err(|e| Failed(e.to_string()))
+}
+
+fn object(params: Value) -> Result<serde_json::Map<String, Value>, Failed> {
+    match params {
+        Value::Object(params) => Ok(params),
+        _ => Err(Failed("a call's params are an object".into())),
+    }
 }
 
 impl Names for WorkspacesNames {
@@ -110,9 +198,13 @@ impl Names for WorkspacesNames {
 }
 
 fn late() -> Failed {
+    late_by(DEADLINE)
+}
+
+fn late_by(deadline: Duration) -> Failed {
     Failed(format!(
         "workspaces did not answer within {} s",
-        DEADLINE.as_secs()
+        deadline.as_secs()
     ))
 }
 

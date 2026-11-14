@@ -210,11 +210,45 @@ fn the_extension_runs_the_program_it_names() {
 }
 
 #[test]
-fn the_extensions_name_follows_its_text() {
-    let a = pi::extension("/a/godel");
-    let b = pi::extension("/b/godel");
-    assert_eq!(pi::file_name(&a), pi::file_name(&a));
-    assert_ne!(pi::file_name(&a), pi::file_name(&b));
-    let name = pi::file_name(&a);
-    assert!(name.starts_with("pi-") && name.ends_with(".js"), "{name}");
+fn the_installed_extension_is_marked_and_reads_no_godel_path() {
+    let text = pi::installed("/opt/godel");
+    assert!(pi::is_installed(&text));
+    assert!(text.contains("\"/opt/godel\""), "the program is filled");
+    assert!(!text.contains(pi::PROGRAM_MARK));
+    assert!(text.contains("--by-id"), "it speaks for the id it reads");
+    assert!(
+        !text.contains("GODEL_PATH"),
+        "it never reads the session's path"
+    );
+    // What godel did not write is not godel's, whatever it says.
+    for other in [
+        "",
+        "export default function () {}\n",
+        "  // godel: a user's own",
+    ] {
+        assert!(!pi::is_installed(other), "{other:?}");
+    }
+    // The marker is the first line, so a user's edit below it stays godel's
+    // to replace, and a file with the marker later is not.
+    assert!(!pi::is_installed(&format!("// mine\n{text}")));
+}
+
+#[test]
+fn arguments_that_name_a_conversation_are_pis_own() {
+    let said = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    for named in [
+        &["--session", "f"][..],
+        &["--session=f"],
+        &["--session-id", "x"],
+        &["--continue"],
+        &["-c"],
+        &["--resume"],
+        &["-r"],
+        &["--fork", "f"],
+        &["--no-session"],
+    ] {
+        assert!(pi::names_pi(&said(named)), "{named:?}");
+    }
+    assert!(!pi::names_pi(&said(&["--model", "x", "hello"])));
+    assert!(!pi::names_pi(&[]));
 }

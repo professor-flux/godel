@@ -26,6 +26,10 @@ Workspaces {
   resize : Caller × Path × Size            → ()            | Refused | Failed
   attach : Caller × Path                   → Stream Output | Refused | Failed
   watch  : Caller × Path                   → Stream Event  | Refused | Failed
+  own    : Caller × Identity               → ()            | Refused | Failed
+  hand   : Caller                          → ()            | Refused | Failed
+  take   : Identity × Folder               → Path?         | Refused | Failed
+  whose  : Identity                        → Path?
 }
 
 Caller  = Path
@@ -34,6 +38,8 @@ Project { path : Path, label : Label, folder : Folder }
 Process { path : Path, label : Label, command : Command, status : Status,
           kind : Kind, folder : Folder }
 Kind    = Plain | Session
+Identity { agent : Word, id : Word }
+Word    = 1‥128 printable ASCII characters, none white space
 Status  = Running | Exited(Code) | Saved
 Code    = Exit(ℕ) | Signal(ℕ)
 Size    { rows : 1‥500, cols : 1‥1000 }
@@ -42,7 +48,8 @@ Event   = Changed(Process) | Project(Project) | Ended(Path) | Live
 Refused = OutOfReach | NotHere | Taken | Exists | Ending | Unknown | NotRunning
         | NotReading
 Kept    = [Project { path, label, folder }
-          | Process { path, label, command, kind, folder }]
+          | Process { path, label, command, kind, folder,
+                      identity : Identity?, handing : 𝔹 }]
 ```
 
 | term | definition |
@@ -55,6 +62,8 @@ Kept    = [Project { path, label, folder }
 | old level | a session kept directly under `/`, as an older build kept it, and the processes in it: shown, run and ended, but nothing new is made in it |
 | workspace | the workspace of a process at `p` is `parent(p)`: `/`, a project, or the session it sits in |
 | `Folder` | an absolute path where a process starts: a project's is the one its make gave, made by the first process that starts in it; a session's is the one its start gave, or its project's, made if missing; a plain process in a project or session has its parent's at its start; a process directly under `/` has the configured root, `~/godel` for the user |
+| `Identity` | what names a session to its agent: the agent's name and the id of its conversation. A pair belongs to at most one session; a session has at most one pair. Only a session has one, kept with its node |
+| handing | a session's identity is handing when its session has handed it over, so the next session of its agent in its folder may take it; the pair still names the session until then |
 | `Kind` | `Session`: an agent CLI's process, which may hold processes. `Plain`: any other, which holds nothing |
 | project | a node that holds sessions and plain processes and is never a process: it has no command, holder, terminal or status |
 | holder | the OS process that holds one running process's terminal (§3 *Holding*) |
@@ -74,9 +83,9 @@ Kept    = [Project { path, label, folder }
 | `Live` | the stream has sent everything that exists; what follows happens as it happens |
 | keyboard flags | the [kitty keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/)'s stack of how a process asked its keys to be sent, one stack for each screen |
 | `Kept` | the tree as the hub keeps it, at the state topic `/workspaces`: every project's path, label and folder, and every process's path, label, command, kind and folder, whatever its status |
-| `OutOfReach` | the path is outside the caller's reach |
-| `NotHere` | a call the tree's levels do not allow: a session whose parent is not a project; a plain process whose parent is neither `/`, a project nor a session; a folder given to anything but a session; a start below a session of the old level, or below one a start, run or cleanup is under way on; a run, attach, send or resize of a project |
-| `Taken` | a make, start or rename to a label a sibling has, or that a start under way claims |
+| `OutOfReach` | the path is outside the caller's reach; for `own` and `hand`, a caller inside a session, which only the session itself speaks for |
+| `NotHere` | a call the tree's levels do not allow: a session whose parent is not a project; a plain process whose parent is neither `/`, a project nor a session; a folder given to anything but a session; a start below a session of the old level, or below one a start, run or cleanup is under way on; a run, attach, send or resize of a project; an own by a caller that is not a session, or a hand by a session with no identity |
+| `Taken` | a make, start or rename to a label a sibling has, or that a start under way claims; an own or take of an identity another session has |
 | `Exists` | a run at a path that is claimed, whose process is running, or whose holder cannot be read |
 | `Ending` | a start or run at or below a path an end is removing |
 | `Unknown` | nothing at the path; for `attach`, `send`, `resize` or `rename`, a process a start, run or cleanup has claimed; for `end`, nothing at or below it |
@@ -91,7 +100,9 @@ Kept    = [Project { path, label, folder }
   starts and redraws nothing, and the path, and so every topic, view and
   `GODEL_PATH` keyed by it, stays.
 - **A process runs in its folder**, made if missing, with its own path in
-  `GODEL_PATH`. A folder sets where a process starts and confines nothing.
+  `GODEL_PATH`, which a plain process keeps
+  ([system design](../../docs/design.md), *Reach*). A folder sets where a
+  process starts and confines nothing.
 - **A start or run that cannot make its folder fails, and leaves the path as it
   was,** where a command that cannot run gives a process that has exited.
 - **A path holds at most one node, and `/` holds none:** a run, end or rename
@@ -146,11 +157,12 @@ module, or an adapter's test named by its crate.
 | **An upgrade keeps every holder it can read** | A holder answers a daemon of any build whose holder version is its own, and no other; the version changes whenever the holder's calls do, or what a daemon finds a holder by: its slot, its files, its lock file's record, the daemon's lock and its scope's name: the unit on Linux, the scope file and its record of the holder on macOS. | `holder_calls_match_their_version`, `holder_files_match_their_version` |
 | **A daemon finds its holders** | A daemon that starts stops the holders that never ran a command and those an end told it is ending, dropping what is kept for the latter, and keeps the rest; a holder with no command exits on its own. | `daemon_start_stops_holders_that_never_ran`, `daemon_start_finishes_told_ends`, `a_told_end_drops_what_is_kept`, `holder::tests::a_holder_with_no_command_exits` |
 | **Nothing kept runs again unasked** | After the machine restarts, simulated by stopping every holder with the daemon and emptying the runtime directory, or keeping it as macOS does, every kept process is saved and none runs until a run asks. Serves the system rule of that name. | `a_restart_runs_nothing`, `a_restart_that_keeps_the_runtime_dir_runs_nothing`, `run_starts_the_kept_command` |
-| **The tree is kept** | After each call that changes what is kept returns, `/workspaces` holds every project's path, label and folder, and every process's path, label, command, kind and folder, when the hub takes the write within its deadline. Serves the system rule *a part's kept state is current*. | `the_tree_is_kept_after_each_call`, `kept::tests::kept_is_what_a_node_needs_again`, `a_run_keeps_its_folder`, `a_first_daemon_keeps_from_empty`, `a_hub_that_forgot_the_topic_is_declared_again` |
+| **The tree is kept** | After each call that changes what is kept returns, `/workspaces` holds every project's path, label and folder, and every process's path, label, command, kind, folder, identity and whether it is handing, when the hub takes the write within its deadline. Serves the system rule *a part's kept state is current*. | `the_tree_is_kept_after_each_call`, `kept::tests::kept_is_what_a_node_needs_again`, `kept::tests::what_is_kept_again_keeps_the_identity`, `identity_is_kept_across_a_restart`, `a_run_keeps_its_folder`, `a_first_daemon_keeps_from_empty`, `a_hub_that_forgot_the_topic_is_declared_again` |
 | **An outage loses no kept start** | A daemon never writes the kept tree before it has read it; once it has, what it writes holds every saved process and every start and end made meanwhile, unless the daemon or the machine stopped first. | `an_outage_loses_no_kept_start`, `an_end_before_the_read_removes_the_kept` |
 | **The hub keeps the tree as the port says** | Through `workspaces-tree-hub`, every call is the user's, on the state topic `/workspaces`; a read gives the version and the shape the tree was written under, and none only when the hub says the topic holds nothing; a write the hub answers `Undeclared` says so; a call the hub does not answer within its deadline, connecting included, or fails or refuses, or one that reaches a hub of another build, is `Unreachable`; and `answers` resolves no sooner than 1 s on, and only once the hub takes a connection. Serves *the tree is kept*. | `workspaces-tree-hub`: `a_tree_is_read_as_it_was_kept`, `an_entry_reads_with_the_shape_it_was_written_under`, `a_topic_never_declared_reads_none`, `a_declared_topic_with_no_entry_reads_none`, `a_failed_read_is_unreachable_not_none`, `a_refused_read_is_unreachable_not_none`, `the_kept_topic_is_a_state`, `every_call_is_the_users_on_the_kept_topic`, `a_silent_hub_is_unreachable_within_the_deadline`, `a_wedged_hub_is_unreachable_within_the_deadline`, `a_failed_or_refused_write_is_unreachable`, `a_publish_to_an_undeclared_topic_says_so`, `a_hub_of_another_build_is_unreachable`, `answers_waits_before_it_tries`, `answers_gives_up_on_a_try_that_hangs`, `answers_once_a_stopped_hub_is_back` |
-| **An older tree is read, a newer one never overwritten** | A kept tree in a shape an older build wrote is read, each node's label its last segment where the shape had none, made a label where that is not one; one read in a shape this build does not know is never replaced, nor is one the tree does not fit, declared after the first write while the hub keeps the topic. Serves invariant 3. | `an_older_kept_shape_is_read`, `an_unlabelled_kept_shape_is_read_with_labels`, `kept::tests::an_entry_without_labels_takes_each_from_its_last_segment`, `kept::tests::a_segment_that_is_no_label_is_made_one`, `the_older_kept_shapes_stay_known`, `a_newer_kept_shape_is_never_overwritten`, `a_shape_declared_after_the_first_write_is_never_overwritten`, `kept_shape_is_pinned` |
+| **An older tree is read, a newer one never overwritten** | A kept tree in a shape an older build wrote is read, each node's label its last segment where the shape had none, made a label where that is not one; one read in a shape this build does not know is never replaced, nor is one the tree does not fit, declared after the first write while the hub keeps the topic. Serves invariant 3. | `an_older_kept_shape_is_read`, `an_unlabelled_kept_shape_is_read_with_labels`, `kept::tests::an_entry_without_labels_takes_each_from_its_last_segment`, `kept::tests::an_entry_without_identities_reads_as_having_none`, `kept::tests::a_segment_that_is_no_label_is_made_one`, `the_older_kept_shapes_stay_known`, `a_newer_kept_shape_is_never_overwritten`, `a_shape_declared_after_the_first_write_is_never_overwritten`, `kept_shape_is_pinned` |
 | **A made path is drawn** | A make or start answers a path below its parent whose last segment is an id made of the bytes the `ids` port drew, drawn again while a node is or is kept at the path it gives, or an end is removing, or failed, at or below it, up to 16 draws before it fails, so no node made takes a path a caller chose or one a node has, once the kept tree is read; before it, §4 *A make, or a plain start directly under `/`, before the read*. Serves the system rule *a made node never takes a kept node's path*. | `a_made_path_is_drawn`, `a_draw_that_never_gives_a_new_id_fails`, `daemon::tests::what_an_end_left_is_made`, `id::tests::an_id_is_eight_of_the_alphabet`, `id::tests::uneven_bytes_are_skipped`, `id::tests::every_character_is_as_likely`, `workspaces-ids-urandom`: `draws_differ` |
+| **An identity names one session** | `own` gives the caller, which must be a session (`NotHere` otherwise), the identity in place of the one it had, and it hands over no more; an identity another session has is `Taken`. `hand` marks the caller's identity handing, `NotHere` if the caller is no session or has none; the pair still resolves. `take` gives the identity to the one session handing over an identity of its agent in the folder given and answers its path, and the session hands over no more; with no such session, or two, it adopts none and answers none; an identity another session has is `Taken`. `whose` answers the path of the session an identity names, or none, as the kept tree stands. An identity is kept with the tree, so it outlives the daemon and a machine restart, and goes with its session's end. `own` and `hand` are made by the session itself, and a process inside the session is `OutOfReach`; `take` and `whose` are made as any caller, `/` and plain processes included ([system design](../../docs/design.md), *Reach*). Over the wire an identity is `{agent, id}`, and one that is no identity is refused as malformed. | `own_and_hand_reach_only_the_session_itself`, `the_identity_calls_round_trip_on_the_wire`, `own_then_whose_names_the_session`, `a_second_own_replaces_the_first`, `a_pair_owned_elsewhere_is_taken`, `own_from_root_or_a_plain_process_is_not_here`, `an_ended_session_owns_nothing`, `identity_is_kept_across_a_restart`, `a_rerun_session_keeps_its_identity`, `take_adopts_only_a_session_handing_over_in_that_folder`, `take_with_two_sessions_handing_over_adopts_neither`, `whose_of_an_unknown_pair_is_none`, `hand_needs_an_identity` |
 | **A rename keeps the path** | A rename changes the label alone: the process keeps running at its path, its viewers stay attached, and watchers and the kept tree see the new label. Serves the system rule *a rename changes only the label*. | `a_rename_keeps_the_path` |
 | **One process per path** | Runs racing on one path give one process; the others are refused `Exists`. Only one daemon runs at a time. Serves invariant 5. | `concurrent_runs_give_one`, `one_daemon_at_a_time` |
 | **Siblings' labels differ** | Makes or starts racing with one label below one parent give one node; the others are refused `Taken`, as is a rename to a sibling's label. A label is trimmed, and one empty, longer than 64 characters, or holding a control character or one that shows nothing or reorders the text, so that two labels it alone sets apart look alike (`is_unseen`), never reaches a call; the zero-width joiner and non-joiner stay, since scripts and emoji need them. Siblings' labels may still meet in the cases §4 names. | `concurrent_same_label_starts_give_one`, `concurrent_same_label_makes_give_one`, `a_rename_to_a_siblings_label_is_taken`, `tests::a_label_is_trimmed_and_bounded`, `tests::a_label_holds_nothing_unseen` |
@@ -182,7 +194,7 @@ module, or an adapter's test named by its crate.
 | **A screen always fits** | The screen of the largest size, every cell styled, fits one line of wire. | `workspaces-screen-vt100`: `largest_screen_fits_a_line` |
 | **A viewer knows the size** | A viewer gets the size its screen was taken at, and a `Resized` before the first byte written at a new size, so a copy kept from its stream matches the process's screen. | `viewer_sees_every_resize` |
 | **A process knows its place** | Its environment holds its `GODEL_PATH` and none of the nesting variables. | `process_runs_in_its_folder`, `no_nesting_variables_reach_a_process` |
-| **The calls are served as described** | Each call over the socket is checked against `calls::describe`, so a malformed one reaches no call, is made as the caller its connection gives, and answers what the direct call does, a refusal by its name with its definition as its text; values are in wire's shapes. An attach ends with no fault when its process exits or is ended, and with `Failed` when its viewer falls behind. | `every_call_is_served_as_described` |
+| **The calls are served as described** | Each call over the socket is checked against `calls::describe`, so a malformed one reaches no call, is made as the caller its connection gives, and answers what the direct call does, a refusal by its name with its definition as its text; values are in wire's shapes. An attach ends with no fault when its process exits or is ended, and with `Failed` when its viewer falls behind. | `every_call_is_served_as_described`, `the_identity_calls_round_trip_on_the_wire` |
 | **The core is pure** | The `workspaces` crate and everything it pulls in names no runtime, socket, store or terminal crate, and no source file under it names an I/O, clock, thread, process or environment module. Serves invariant 6. | `workspaces_core_is_pure` |
 
 ## 3. Behaviour
@@ -242,6 +254,10 @@ or start draws its id once its reach is checked, and checks the rest after:
 | `send` | `OutOfReach`, `Unknown`, `NotHere`, `NotRunning`, `NotReading` |
 | `resize` | `OutOfReach`, `Unknown`, `NotHere`, `NotRunning` |
 | `watch` | `OutOfReach` |
+| `own` | `OutOfReach` for a caller inside a session, `NotHere` unless the caller is a session, a failure while the tree is unread, `Taken` |
+| `hand` | `OutOfReach` for a caller inside a session, `NotHere` unless the caller is a session with an identity, a failure while the tree is unread |
+| `take` | a failure while the tree is unread, `Taken`; made as any caller |
+| `whose` | none; made as any caller, and answers none while the tree is unread |
 
 **Shape.** Workspaces is a pure core and the adapters that fill its ports
 (system design, *Cores, ports and adapters*). The daemon, in `godel daemon`,

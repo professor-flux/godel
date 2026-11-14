@@ -1,0 +1,152 @@
+{
+  "$defs": {
+    "KeptCommand": {
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "env": {
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "argv",
+        "env"
+      ],
+      "type": "object"
+    },
+    "KeptIdentity": {
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent",
+        "id"
+      ],
+      "type": "object"
+    },
+    "KeptKind": {
+      "enum": [
+        "Plain",
+        "Session"
+      ],
+      "type": "string"
+    },
+    "KeptNode": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Project": {
+              "$ref": "#/$defs/KeptProject"
+            }
+          },
+          "required": [
+            "Project"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Process": {
+              "$ref": "#/$defs/KeptProcess"
+            }
+          },
+          "required": [
+            "Process"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "KeptProcess": {
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/KeptCommand"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "handing": {
+          "type": "boolean"
+        },
+        "identity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeptIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/KeptKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "label",
+        "command",
+        "kind",
+        "folder",
+        "handing"
+      ],
+      "type": "object"
+    },
+    "KeptProject": {
+      "properties": {
+        "folder": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "label",
+        "folder"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "items": {
+    "$ref": "#/$defs/KeptNode"
+  },
+  "title": "Array_of_KeptNode",
+  "type": "array"
+}

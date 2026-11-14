@@ -16,6 +16,9 @@ const CLAUDE_NAMED: [&str; 8] = [
     "--cloud",
 ];
 
+/// The flag by which Claude Code's arguments fork the conversation resumed.
+const CLAUDE_FORKS: &str = "--fork-session";
+
 /// The flags by which opencode's arguments name a conversation of their own.
 const OPENCODE_NAMED: [&str; 5] = ["--session", "-s", "--continue", "-c", "--fork"];
 
@@ -142,29 +145,39 @@ pub fn is_message(line: &str) -> bool {
 
 /// The arguments that resume `conversation`, unless `args` name one already.
 pub fn resumes(args: &[String], conversation: Option<&Conversation>) -> Vec<String> {
-    let named = |flags: &[&str]| {
-        args.iter().any(|arg| {
-            flags
-                .iter()
-                .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
-        })
-    };
     match conversation {
-        Some(Conversation::Claude { id, .. }) if !named(&CLAUDE_NAMED) => {
+        Some(Conversation::Claude { id, .. }) if !named(args, &CLAUDE_NAMED) => {
             vec!["--resume".to_owned(), id.clone()]
         }
-        Some(Conversation::Opencode { session }) if !named(&OPENCODE_NAMED) => {
+        Some(Conversation::Opencode { session }) if !named(args, &OPENCODE_NAMED) => {
             vec!["--session".to_owned(), session.clone()]
         }
         _ => Vec::new(),
     }
 }
 
+/// Whether `args` name a Claude Code conversation of their own, which the
+/// bridge leaves alone: it neither picks nor registers an id for that run.
+pub fn names_claude(args: &[String]) -> bool {
+    named(args, &CLAUDE_NAMED)
+}
+
+/// Whether `args` have Claude Code fork the conversation it resumes, so it
+/// runs under a new id of its own drawing.
+pub fn forks_claude(args: &[String]) -> bool {
+    named(args, &[CLAUDE_FORKS])
+}
+
 /// Whether `args` name an opencode conversation of their own, which the bridge
 /// leaves alone: it owns no id for that run, so it publishes nothing.
 pub fn names_opencode(args: &[String]) -> bool {
+    named(args, &OPENCODE_NAMED)
+}
+
+/// Whether `args` hold one of `flags`, alone or with its value after `=`.
+pub(crate) fn named(args: &[String], flags: &[&str]) -> bool {
     args.iter().any(|arg| {
-        OPENCODE_NAMED
+        flags
             .iter()
             .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
     })

@@ -1,8 +1,8 @@
 //! The bridge's rules, at the core's seam.
 
 use bridge::{
-    EVENTS, Entry, Held, LIMIT, Mark, Memory, Moment, Named, Session, Status, Step, Usage, rules,
-    settings, step,
+    EVENTS, Entry, Held, LIMIT, Mark, Memory, Moment, Named, Session, Status, Step, Usage,
+    hook_by_id, is_hook, is_line, line_by_id, rules, step,
 };
 use serde_json::{Value, json};
 use wire::Path;
@@ -224,54 +224,68 @@ fn a_failed_tool_counts_as_run() {
 }
 
 #[test]
-fn settings_name_every_moment() {
-    let settings = settings("/opt/my godel", &session());
-    let moments = [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PermissionRequest",
-        "PostToolUse",
-        "PostToolUseFailure",
-        "Stop",
-        "StopFailure",
-        "SessionEnd",
-    ];
-    for event in moments {
-        let hook = &settings["hooks"][event][0]["hooks"][0];
-        assert_eq!(
-            hook["command"], "GODEL_PATH=/notes '/opt/my godel' bridge hook",
-            "{event}"
-        );
-        assert!(hook["timeout"].as_u64().is_some_and(|t| t > 2), "{event}");
-    }
-    let count = settings["hooks"].as_object().map(|h| h.len());
-    assert_eq!(count, Some(moments.len()));
+fn the_by_id_commands_keep_odd_words_whole() {
+    let program = "/it's a $HOME/`x`\\";
+    let theirs = "printf '%s' \"$(cat)\"; echo `date` it's";
+    let hook = hook_by_id(program, "claude");
     assert_eq!(
-        settings["statusLine"]["command"],
-        "GODEL_PATH=/notes '/opt/my godel' bridge line"
+        shell_words::split(&hook).expect("words"),
+        [program, "bridge", "hook", "--by-id", "claude"]
+    );
+    let line = line_by_id(program, "claude", Some(theirs));
+    assert_eq!(
+        shell_words::split(&line).expect("words"),
+        [
+            program, "bridge", "line", "--by-id", "claude", "--then", theirs
+        ]
+    );
+    let alone = line_by_id(program, "claude", None);
+    assert_eq!(
+        shell_words::split(&alone).expect("words"),
+        [program, "bridge", "line", "--by-id", "claude"]
+    );
+    assert_eq!(
+        hook_by_id("/opt/my godel", "claude"),
+        "'/opt/my godel' bridge hook --by-id claude"
     );
 }
 
 #[test]
-fn the_settings_carry_the_session_as_one_word() {
-    let path = "/it's a $HOME/`x`\\";
-    let session = Session::new(Path::parse(path).expect("a path")).expect("a session");
-    let settings = settings("/opt/my godel", &session);
-    let commands = [
-        (&settings["hooks"]["Stop"][0]["hooks"][0]["command"], "hook"),
-        (&settings["statusLine"]["command"], "line"),
-    ];
-    for (command, verb) in commands {
-        let command = command.as_str().expect("a command");
-        // A quoted name would make the shell run it, not assign it.
-        assert!(command.starts_with("GODEL_PATH="), "{command}");
-        let words = shell_words::split(command).expect("words");
-        let assigned = format!("GODEL_PATH={path}");
-        assert_eq!(
-            words,
-            [assigned.as_str(), "/opt/my godel", "bridge", verb],
-            "{command}"
-        );
+fn godels_own_commands_are_recognised_whatever_program_runs_them() {
+    for hook in [
+        hook_by_id("/opt/my godel", "claude"),
+        hook_by_id("/old/godel", "claude"),
+        "/old/godel bridge hook".to_owned(),
+    ] {
+        assert!(is_hook(&hook, "claude"), "{hook}");
+    }
+    for theirs in [
+        "/opt/godel bridge hook --by-id pi",
+        "/opt/godel bridge hook --by-id claude extra",
+        "/opt/godel bridge line --by-id claude",
+        "my-hook bridge hook-ish",
+        "echo bridge hook",
+        "bridge hook",
+        "'unclosed",
+        "",
+    ] {
+        assert!(!is_hook(theirs, "claude"), "{theirs}");
+    }
+    for line in [
+        line_by_id("/opt/my godel", "claude", None),
+        line_by_id("/old/godel", "claude", Some("echo 'hi'")),
+    ] {
+        assert!(is_line(&line, "claude"), "{line}");
+    }
+    for theirs in [
+        "/opt/godel bridge line --by-id pi",
+        "/opt/godel bridge line --by-id claude --then",
+        "/opt/godel bridge line --by-id claude --else x",
+        "/opt/godel bridge hook --by-id claude",
+        "echo bridge line",
+        "'unclosed",
+    ] {
+        assert!(!is_line(theirs, "claude"), "{theirs}");
     }
 }
 

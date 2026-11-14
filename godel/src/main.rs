@@ -1,10 +1,13 @@
 //! The godel runtime: starts each part in its role.
 
+mod agents;
 mod bridge;
 mod build;
+mod codex_server;
 mod command;
 mod daemon;
 mod install;
+mod random;
 
 use std::process::ExitCode;
 
@@ -61,25 +64,31 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
             runtime.block_on(daemon::run(build))?;
         }
         [word] if word == "install" => return Ok(install(&runtime, build)),
+        [word, agent] if word == "install" => {
+            return Ok(install_agent(agent, agents::Edit::Install));
+        }
+        [word, agent, flag] if word == "install" && flag == "--remove" => {
+            return Ok(install_agent(agent, agents::Edit::Remove));
+        }
         [word] if word == "guide" => return Ok(runtime.block_on(bridge::guide(build))),
         [word, ..] if command::asks(word) => {
             return Ok(runtime.block_on(command::run(words, build)));
         }
         [word, verb, args @ ..] if word == "bridge" && bridge::asks(verb) => {
-            return Ok(match verb.as_str() {
-                "claude" => runtime.block_on(bridge::claude(args, build)),
-                "codex" => runtime.block_on(bridge::codex(args, build)),
-                "opencode" => runtime.block_on(bridge::opencode(args, build)),
-                "pi" => runtime.block_on(bridge::pi(args, build)),
-                "hook" => runtime.block_on(bridge::hook(args, build)),
-                _ => runtime.block_on(bridge::status_line(args, build)),
+            return Ok(match agents::Agent::parse(verb) {
+                Some(agents::Agent::Claude) => runtime.block_on(bridge::claude(args, build)),
+                Some(agents::Agent::Codex) => runtime.block_on(bridge::codex(args, build)),
+                Some(agents::Agent::Opencode) => runtime.block_on(bridge::opencode(args, build)),
+                Some(agents::Agent::Pi) => runtime.block_on(bridge::pi(args, build)),
+                None if verb == "hook" => runtime.block_on(bridge::hook(args, build)),
+                None => runtime.block_on(bridge::status_line(args, build)),
             });
         }
         [] => view(&runtime, MAIN, build)?,
         [word, name] if word == "view" => view(&runtime, name, build)?,
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel daemon | godel install | godel guide | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }
@@ -112,6 +121,98 @@ fn install(runtime: &tokio::runtime::Runtime, build: wire::Build) -> ExitCode {
     }
     let (code, out, err) = told(&outcome, &facts.exe);
     said(code, &out, &err)
+}
+
+/// Installs godel's hooks, extension or plugin into `agent`'s own user
+/// config, or removes them: 0 done, 2 where the config cannot be read or
+/// written, or is a file of someone else's, 64 for an agent godel does not
+/// install into.
+fn install_agent(name: &str, edit: agents::Edit) -> ExitCode {
+    let Some(agent) = agents::Agent::parse(name) else {
+        return said(
+            USAGE,
+            "",
+            &format!("install: godel installs into claude, pi, opencode and codex, not {name}"),
+        );
+    };
+    let exe = match install::own_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            return said(
+                FAILED,
+                "",
+                &format!("install {name}: this binary's path: {e}"),
+            );
+        }
+    };
+    let no_home = || said(FAILED, "", &format!("install {name}: no home directory"));
+    // Where the agent's config is, shown, and how it is edited.
+    let (shown, done) = match agent {
+        agents::Agent::Pi => {
+            let Some(file) = agents::pi_file() else {
+                return no_home();
+            };
+            (
+                file.display().to_string(),
+                agents::edit_pi(&file, edit, &exe),
+            )
+        }
+        agents::Agent::Opencode => {
+            let Some(files) = agents::Opencode::found() else {
+                return no_home();
+            };
+            (
+                files.cli.display().to_string(),
+                agents::edit_opencode(&files, edit, &exe),
+            )
+        }
+        agents::Agent::Codex => {
+            let Some(file) = agents::codex_file() else {
+                return no_home();
+            };
+            (
+                file.display().to_string(),
+                agents::edit_codex(&file, edit, &exe),
+            )
+        }
+        agents::Agent::Claude => {
+            let Some(file) = agents::claude_file() else {
+                return no_home();
+            };
+            (
+                file.display().to_string(),
+                agents::edit_claude(&file, edit, &exe),
+            )
+        }
+    };
+    let (what, are, were) = (agent.what(), agent.what_is(false), agent.what_is(true));
+    match done {
+        Ok(changed) => {
+            let out = match (edit, changed) {
+                (agents::Edit::Install, true) => {
+                    format!("godel's {what} {are} installed for {name} in {shown}\n")
+                }
+                (agents::Edit::Install, false) => {
+                    format!("godel's {what} {were} already installed for {name} in {shown}\n")
+                }
+                (agents::Edit::Remove, true) => {
+                    format!("godel's {what} {are} removed for {name} from {shown}\n")
+                }
+                (agents::Edit::Remove, false) => {
+                    format!("godel's {what} {were} not installed for {name} in {shown}\n")
+                }
+            };
+            // Codex runs a hook only once the user has trusted its text.
+            let trust = match (agent, edit) {
+                (agents::Agent::Codex, agents::Edit::Install) => {
+                    "Open codex and trust godel's hooks once in /hooks.\n"
+                }
+                _ => "",
+            };
+            said(0, &format!("{out}{trust}"), "")
+        }
+        Err(why) => said(FAILED, "", &format!("install {name}: {why}")),
+    }
 }
 
 /// Holds an interrupt, a hangup and a terminate for as long as the returned
@@ -187,6 +288,11 @@ mod tests {
     #[test]
     fn a_moment_never_exits_2() {
         assert_eq!(failure_code(&words(&["bridge", "hook"])), 0);
+        assert_eq!(failure_code(&words(&["bridge", "hook", "codex"])), 0);
+        assert_eq!(
+            failure_code(&words(&["bridge", "hook", "--by-id", "codex"])),
+            0
+        );
         assert_eq!(failure_code(&words(&["bridge", "line"])), 0);
         assert_eq!(failure_code(&words(&["bridge", "claude"])), FAILED);
         assert_eq!(failure_code(&words(&["daemon"])), FAILED);

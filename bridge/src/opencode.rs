@@ -1,13 +1,22 @@
-//! opencode through the bridge: the events its TUI plugin forwards, read as the
-//! moments the core knows, and only for the session the driver named.
+//! opencode through the bridge: its TUI plugin's text and the files that install
+//! it, and the events it forwards, read as the moments the core knows.
 
 use serde_json::{Map, Value, json};
 
 use crate::{Conversation, Moment};
 
-/// The plugin `godel bridge opencode` writes and loads, before its program is
-/// filled in.
+/// The plugin `godel install opencode` writes, before its program is filled in.
 const PLUGIN: &str = include_str!("opencode.js");
+
+/// The first line of the plugin's `tui.js`: how godel knows the folder is its
+/// own, to replace or to remove.
+const MARKER: &str =
+    "// godel: written by `godel install opencode`; `godel install opencode --remove` deletes it";
+
+/// The package file beside the plugin, which makes opencode load the plugin as
+/// its TUI part.
+pub const PACKAGE: &str =
+    "{\"name\":\"godel-opencode\",\"type\":\"module\",\"exports\":{\"./tui\":\"./tui.js\"}}";
 
 /// What stands for the program in the plugin's text, quoted as one JS string.
 pub const PROGRAM_MARK: &str = "\"@GODEL_PROGRAM@\"";
@@ -26,18 +35,20 @@ pub const EVENTS: [&str; 8] = [
 
 /// Whether a hook's input came from the opencode plugin.
 pub fn is_opencode(event: &Value) -> bool {
-    event.get("agent").and_then(Value::as_str) == Some("opencode")
+    event.get("agent").and_then(Value::as_str) == Some(crate::identity::OPENCODE)
 }
 
-/// The moment the plugin sent, for the session `owned`; none for another
-/// session's event, a child session's, or another agent's, so another TUI or a
-/// subagent never moves this session's status.
-pub fn moment(event: &Value, owned: &str) -> Option<Moment> {
+/// The moment the plugin sent. With `owned`, the session a launch-time plugin
+/// was started for, only that session's; without, the session the moment's own
+/// id already named, found by the caller. None for another session's event
+/// under `owned`, a child session's, or another agent's, so a subagent never
+/// moves a session's status.
+pub fn moment(event: &Value, owned: Option<&str>) -> Option<Moment> {
     if !is_opencode(event) {
         return None;
     }
     let field = |key: &str| event.get(key).and_then(Value::as_str);
-    if field("session") != Some(owned) {
+    if owned.is_some_and(|owned| field("session") != Some(owned)) {
         return None;
     }
     if event.get("parent").is_some_and(|parent| !parent.is_null()) {
@@ -79,14 +90,16 @@ pub fn plugin(program: &str) -> String {
     PLUGIN.replacen(PROGRAM_MARK, &quoted, 1)
 }
 
-/// The plugin's directory name, which follows its text, so two builds or two
-/// programs never share one.
-pub fn file_name(text: &str) -> String {
-    // FNV-1a, which stays the same from one build of Rust to the next.
-    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
-    });
-    format!("opencode-{hash:016x}")
+/// The text of the `tui.js` `godel install opencode` writes: the marker line,
+/// then the plugin running `program`.
+pub fn installed(program: &str) -> String {
+    format!("{MARKER}\n{}", plugin(program))
+}
+
+/// Whether `text` is a `tui.js` `godel install opencode` wrote, by its first
+/// line.
+pub fn is_installed(text: &str) -> bool {
+    text.lines().next() == Some(MARKER)
 }
 
 /// What the hook prints for opencode: one object holding what the model is told

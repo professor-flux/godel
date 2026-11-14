@@ -61,3 +61,29 @@ impl Moment {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn every_event_is_a_moment_the_bridge_reads() {
+        let moments = [
+            "SessionStart",
+            "UserPromptSubmit",
+            "PermissionRequest",
+            "PostToolUse",
+            "PostToolUseFailure",
+            "Stop",
+            "StopFailure",
+            "SessionEnd",
+        ];
+        assert_eq!(EVENTS, moments);
+        for event in EVENTS {
+            let input = json!({"hook_event_name": event, "tool_name": "Bash"});
+            assert!(Moment::read(&input).is_some(), "{event}");
+        }
+    }
+}

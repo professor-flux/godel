@@ -19,13 +19,14 @@ use wire::{Bytes, Call, Describe, Fault, Kind, Path};
 
 use crate::ports::{Answer, Holders, Ids, Scope, Tree};
 use crate::{
-    Caller, Code, Command, Daemon, Error, Event, Failed, Folder, Kind as ProcessKind, Label,
-    Output, Process, Project, Refused, Size, Status, Stream,
+    Caller, Code, Command, Daemon, Error, Event, Failed, Folder, Identity, Kind as ProcessKind,
+    Label, Output, Process, Project, Refused, Size, Status, Stream,
 };
 
 /// Every call the daemon serves, by its name in the contract.
 pub fn describe() -> Describe {
     let path = "The process's path.";
+    let identity = "What names a session to its agent: the agent's name and the id of its conversation, each 1 to 128 printable characters without white space.";
     let label = "What the user sees: 1 to 64 characters, no control or unseen characters, trimmed.";
     let calls = vec![
         Call::new(
@@ -90,6 +91,30 @@ pub fn describe() -> Describe {
         )
         .param::<Path>("path", "Where to watch.")
         .streams::<Event>(),
+        Call::new(
+            "own",
+            "Names the calling session the identity, in place of the one it had, which it hands over no more; made by the session itself.",
+        )
+        .param::<Identity>("identity", identity)
+        .returns::<()>(),
+        Call::new(
+            "hand",
+            "Marks the calling session's identity as handed over, for the next session of its agent in its folder to take; the pair still names the session until then; made by the session itself.",
+        )
+        .returns::<()>(),
+        Call::new(
+            "take",
+            "Names the identity the one session handing over an identity of its agent in the folder, which hands over no more, and answers its path; null if no session does, or more than one; made as any caller.",
+        )
+        .param::<Identity>("identity", identity)
+        .param::<Folder>("folder", "Where the session handing over runs, an absolute path.")
+        .returns::<Option<Path>>(),
+        Call::new(
+            "whose",
+            "The path of the session the identity names, or null if none; made as any caller.",
+        )
+        .param::<Identity>("identity", identity)
+        .returns::<Option<Path>>(),
     ];
     match Describe::new(calls) {
         Ok(describe) => describe,
@@ -130,6 +155,11 @@ struct Rename {
     label: Label,
 }
 
+/// What `hand` takes: nothing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+
 /// What `end`, `attach` and `watch` take.
 #[derive(Deserialize)]
 struct At {
@@ -148,6 +178,19 @@ struct Input {
 struct Resize {
     path: Path,
     size: Size,
+}
+
+/// What `own` and `whose` take.
+#[derive(Deserialize)]
+struct Named {
+    identity: Identity,
+}
+
+/// What `take` takes.
+#[derive(Deserialize)]
+struct Take {
+    identity: Identity,
+    folder: Folder,
 }
 
 impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
@@ -198,6 +241,22 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
             "watch" => {
                 let p: At = wire::decode(params)?;
                 items(self.watch(caller, &p.path).await)
+            }
+            "own" => {
+                let p: Named = wire::decode(params)?;
+                value(self.own(caller, p.identity).await)
+            }
+            "hand" => {
+                let _: Empty = wire::decode(params)?;
+                value(self.hand(caller).await)
+            }
+            "take" => {
+                let p: Take = wire::decode(params)?;
+                value(self.take(p.identity, &p.folder).await)
+            }
+            "whose" => {
+                let p: Named = wire::decode(params)?;
+                value(Ok(self.whose(&p.identity)))
             }
             // Unreachable behind `Describe::check`, which answers a call
             // it does not describe before it gets here.

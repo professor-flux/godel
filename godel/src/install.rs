@@ -385,6 +385,13 @@ pub fn exe_path(exe: &Path) -> PathBuf {
     }
 }
 
+/// This binary's path as the commands godel installs name it: [`exe_path`] of
+/// the running binary.
+pub fn own_exe() -> std::io::Result<String> {
+    let exe = std::env::current_exe()?;
+    Ok(exe_path(&exe).to_string_lossy().into_owned())
+}
+
 /// `path` without `.` and `..`, read as written.
 fn normal(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
