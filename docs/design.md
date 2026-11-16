@@ -121,10 +121,10 @@ in its role, and owns its sockets and exit codes.
 
 **The hub is godel's one store.** A part above it keeps its own state there,
 rather than in a store of its own: workspaces keeps the tree at the state topic
-`/workspaces`, and the mux keeps each view at `/mux-<name>`, each replaced after
-every operation that changes it. A state topic holds what is, not how it came to
-be; that history is the logs' (`tracing`). Only the user can write a topic of one
-segment, and each part writes its own as the user.
+`workspaces` of owner `/`, and the mux keeps each view at `mux-<name>` of owner
+`/`, each replaced after every operation that changes it. A state topic holds
+what is, not how it came to be; that history is the logs' (`tracing`). Only the
+user can write a topic of owner `/`, and each part writes its own as the user.
 
 ### Daemon
 
@@ -272,9 +272,9 @@ its conversation among them, again at the new path, end it where it was, then
 run it, so its bridge resumes the conversation kept there.
 
 Every process godel runs sits at one place in this tree, and that place is its
-identity across all parts; a process's parent is its workspace: the data it
-publishes is placed under the process itself, and what it may read is scoped by
-its workspace. `/` runs in `~/godel`, never the user's home, since a process there would
+identity across all parts; a process's parent is its workspace: the topics it
+publishes are its own, or its workspace's where that is not `/`, and what it
+may read is scoped by its workspace. `/` runs in `~/godel`, never the user's home, since a process there would
 start in everything the user owns.
 
 A place is a `Path`, a list of segments; `/` is the root, with none. A segment is
@@ -296,7 +296,7 @@ sets apart look alike; workspaces lists them (`is_unseen`).
 A node's last segment is its id, drawn at random and never chosen by a caller,
 and its path never changes. A rename changes only the label. Siblings' labels
 differ, but for the cases [workspaces](../workspaces/docs/design.md) §4
-names. Paths are what every part keys by: hub topics, views, the kept tree,
+names. Paths are what every part keys by: hub topics' owners, views, the kept tree,
 `GODEL_PATH` and the bridge's kept conversation, so a rename touches none of
 them. And since a node's topics stay in the hub until they are removed, a
 path made from a name would let a new node given an ended one's name inherit
@@ -399,16 +399,19 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
   |---|---|---|
   | `/` | everything | everything |
   | a process directly under `/` | everything | below itself |
-  | a session in project P | P | below itself; controls also the plain processes directly in P |
-  | a process directly in P | P | below itself |
-  | a process in session S | S | below itself |
+  | a session in project P | P | below itself, and P's topics; controls also the plain processes directly in P |
+  | a process directly in P | P | below itself, and P's topics |
+  | a process in session S | S | below itself, and S's topics |
 
   Controls here is workspaces' start, run, rename and end; it never covers
   input, which only a process itself and the user send. So only the user makes
   projects and starts sessions in them, and a session never starts, ends or
   renames a sibling session, nor itself, nor anything in another project. The
-  hub's rule is not widened: a session publishes only below itself, though a
-  tool it starts publishes as the tool (*Open assumptions*).
+  hub's widening is its own: a caller also writes the topics its workspace
+  owns, where that is not `/`, so a project's sessions share its memories and
+  facts ([hub](../hub/docs/design.md)), while a session never writes a
+  sibling's topics; a tool it starts publishes as the tool (*Open
+  assumptions*).
 - **Focus is the frontend's alone,** and only the user moves it, or a process, a
   tab or the layout leaving it. Agents may open, close and arrange a view's tabs
   within their reach, which holds no tab the frontend draws, since those are
@@ -439,11 +442,12 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
    mux holds no screen and is never on this path.
 2. **Orchestration.** The user and agents ask workspaces for processes; workspaces
    alone decides whether a process exists, runs or ends.
-3. **State.** An agent's state is what its bridge last published for it, at
-   `<session>/status`; godel never infers it from the screen. A process that shows
+3. **State.** An agent's state is what its bridge last published for it, in
+   the session's topic `status`; godel never infers it from the screen. A process that shows
    more reads more topics, so godel never changes for new data.
-4. **Knowledge.** Processes publish data placed under themselves; any process or pane
-   with access subscribes to it.
+4. **Knowledge.** Processes publish data they own, or their project's, as a
+   project's sessions share its memories; any process or pane with access
+   subscribes to it.
 5. **Coming back.** What runs is what the holders hold; the tree kept in the hub
    adds only the processes no holder holds. So after the machine restarts,
    workspaces shows every process it kept as kept but not running, and none runs
@@ -460,9 +464,10 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 3. **Nothing is edited in place, and every reader learns of a change in the shape of
    data before it receives data in that shape.**
 4. **Access follows the workspaces tree**: a process reads at and below its own
-   workspace, writes only what is placed under itself, and acts only within its
-   reach; a session's reach also holds the plain processes directly in its
-   project (*Reach*). The user reaches everything.
+   workspace, writes only what it or a node below it owns, and its
+   workspace's topics where that is not `/`, and acts only within its reach; a
+   session's reach also holds the plain processes directly in its project
+   (*Reach*). The user reaches everything.
 5. **One decision, one place.** Whether a process exists, runs or ends is decided by
    workspaces alone.
 6. **Cores are pure.** A part's core makes no effect and reads no fact except
@@ -472,7 +477,7 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 |---|---|---|
 | 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; godel test `a_process_and_its_view_outlive_the_daemon` |
 | 2 | a change inside one part breaks another | planned: structure check: a core's normal dependencies name no part's crate but the foundation, and an adapter's no part's crate but its own core, the cores of parts below it, the foundation and `wire-rpc-socket` |
-| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited`, `a_removed_path_starts_fresh`; `hub-datastore-sqlite` test `a_removal_deletes_nothing` |
+| 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited`, `a_removed_topic_starts_fresh`; `hub-datastore-sqlite` test `a_removal_deletes_nothing` |
 | 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access`; workspaces test `a_session_controls_its_projects_plain_processes` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_runs_give_one`; frontend test `only_end_ends_a_process` (the mux's share) |
 | 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), bridge test `bridge_core_is_pure` (the bridge), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); each checks that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
@@ -571,10 +576,11 @@ The rules that span parts, each guarded in the part that keeps it:
 - **One daemon at a time rests on the service starting one:** two started at once
   can race for the sockets.
 - **Sessions in one project read each other's topics,** as the project's board
-  does. They can neither write to nor control one another, but each acts
-  through the project's tools: a tool a session starts or runs with any
-  command publishes as itself, below its own path, and a session may end or
-  rename a tool a sibling started. Default: accepted; access is a guardrail.
+  does. They can neither write each other's topics nor control one another,
+  but they share the project's topics, which any of them may write or remove,
+  and each acts through the project's tools: a tool a session starts or runs
+  with any command publishes as itself, and a session may end or rename a tool
+  a sibling started. Default: accepted; access is a guardrail.
 - **A drawn id can match the path of an ended node,** whose topics the hub
   keeps until they are removed, and the new node then inherits them; over n
   nodes ever made the chance is about n² / 5.6 × 10¹². Default: accepted.
@@ -592,7 +598,8 @@ The rules that span parts, each guarded in the part that keeps it:
   `the_example_tab`), but no test runs a frontend against a real workspaces.
 - **A process that carries neither the path workspaces gave it nor an agent
   id calls as the user,** and so can overwrite or redeclare the state a part
-  keeps, such as `/workspaces`, which that part then reads back as it was left.
+  keeps, such as the topic `workspaces` of owner `/`, which that part then
+  reads back as it was left.
   A plain process loses its path by clearing it; an agent carries no path, and
   loses its id by clearing it or by running in a background job Claude Code
   moves a session to, whose environment is the user's terminal's
@@ -628,8 +635,6 @@ The rules that span parts, each guarded in the part that keeps it:
 - Finding a node by its label from the command line; agents are known by their
   ids, plain processes have their path in `GODEL_PATH`, and the user reads
   labels through the frontend.
-- Data a project's sessions write for the whole project, such as shared
-  memories; only the user writes a project's own topics.
 - An in-house agent that godel drives with deep control.
 - Turning how godel is used into programs and tools worth keeping.
 - Bridges for agents other than Claude Code, pi, opencode and Codex.

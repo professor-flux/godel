@@ -3,7 +3,7 @@
 
 use std::future::Future;
 
-use crate::{End, Entry, Error, Event, Path, Schema, Seq, Span, Time, Topic, Version};
+use crate::{End, Entry, Error, Event, Name, Path, Schema, Seq, Span, Time, Topic, Version};
 
 /// Why a datastore or clock call did not complete; the core answers
 /// `Failed` for it.
@@ -27,21 +27,21 @@ pub struct Current {
     pub schema: Schema,
 }
 
-/// Where a path stands: its newest version, and whether its topic was
-/// removed since.
+/// Where a topic stands: its newest version, and whether it was removed
+/// since.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Standing {
     /// The topic is there, at this version.
     Present(Current),
-    /// The topic was removed after this, its path's last version.
+    /// The topic was removed after this, its last version.
     Removed(Current),
 }
 
-/// What a datastore holds under a path, for the core to pick a view from;
-/// only each topic's present, its rows since its path's last removal.
+/// What a datastore holds under an owner, for the core to pick a view from;
+/// only each topic's present, its rows since its last removal.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Held {
-    /// Every present version of every topic under the path.
+    /// Every present version of every topic under the owner.
     pub versions: Vec<(Topic, Current)>,
     /// With a `Seq`, every present entry after it; with none, each present
     /// state's entry.
@@ -64,13 +64,13 @@ pub enum Change {
 }
 
 /// Where the hub keeps what it accepted. A topic's present is its versions
-/// and entries saved after its path's last removal; every read but
-/// `current` and `head` sees only that.
+/// and entries saved after its last removal; every read but `current` and
+/// `head` sees only that.
 pub trait Datastore: Send + 'static {
     /// The last `Seq` saved, `0` before any.
     fn head(&self) -> Result<Seq, Failure>;
-    /// The path's newest version, if it was ever declared, and whether its
-    /// topic was removed since.
+    /// The topic's newest version, if it was ever declared, and whether it
+    /// was removed since.
     fn current(&self, topic: &Topic) -> Result<Option<Standing>, Failure>;
     /// The schema of one present version of a topic.
     fn version(&self, topic: &Topic, version: Version) -> Result<Option<Schema>, Failure>;
@@ -78,12 +78,13 @@ pub trait Datastore: Send + 'static {
     fn latest(&self, topic: &Topic) -> Result<Option<Entry>, Failure>;
     /// The topic's present entries in the span, in `Seq` order.
     fn range(&self, topic: &Topic, span: Span) -> Result<Vec<Entry>, Failure>;
-    /// Every present topic at or below `path`.
-    fn topics(&self, path: &Path) -> Result<Vec<Topic>, Failure>;
-    /// Every present version of every topic at or below `path`, and, with
-    /// `after`, every present entry and every removal after it, or with
-    /// none, each present state topic's entry.
-    fn held(&self, path: &Path, after: Option<Seq>) -> Result<Held, Failure>;
+    /// Every present topic of exactly `owner` whose name is at or below
+    /// `prefix`, or every one of its present topics with none.
+    fn topics(&self, owner: &Path, prefix: Option<&Name>) -> Result<Vec<Topic>, Failure>;
+    /// Every present version of every topic whose owner is at or below
+    /// `owner`, and, with `after`, every present entry and every removal
+    /// after it, or with none, each present state topic's entry.
+    fn held(&self, owner: &Path, after: Option<Seq>) -> Result<Held, Failure>;
     /// Makes the whole change or none of it.
     fn save(&mut self, change: Change) -> Result<(), Failure>;
 }

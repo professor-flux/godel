@@ -1,6 +1,6 @@
 //! The mux's calls, described once.
 
-use wire::{Call, Describe, Path};
+use wire::{Call, Describe, Path, Topic};
 
 use crate::arrange::Arrangement;
 use crate::view::{Name, View};
@@ -47,10 +47,10 @@ pub fn describe() -> Describe {
     }
 }
 
-/// The topic that keeps the view `name`: `/mux-<name>`.
-pub fn topic(name: &Name) -> Path {
-    match Path::parse(&format!("/mux-{name}")) {
-        Ok(topic) => topic,
+/// The topic that keeps the view `name`: `mux-<name>` of owner `/`.
+pub fn topic(name: &Name) -> Topic {
+    match wire::Name::parse(&format!("mux-{name}")) {
+        Ok(key) => Topic::new(Path::root(), key),
         Err(e) => unreachable!("a segment after a prefix is a segment: {e}"),
     }
 }

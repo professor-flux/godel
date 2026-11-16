@@ -96,8 +96,8 @@ impl Home {
         let daemon = self.command().arg("daemon").spawn().unwrap();
         self.daemon = Some(daemon);
         let deadline = Instant::now() + WAIT;
-        while !self.godel(&["hub", "latest", "/none"]).status.success()
-            && !String::from_utf8_lossy(&self.godel(&["hub", "latest", "/none"]).stderr)
+        while !self.godel(&["hub", "latest", "none"]).status.success()
+            && !String::from_utf8_lossy(&self.godel(&["hub", "latest", "none"]).stderr)
                 .contains("never declared")
         {
             self.still_running();
@@ -226,7 +226,7 @@ impl Home {
 
     /// The value of the session's topic `name`, as the user reads it.
     fn latest(&self, name: &str) -> Value {
-        let output = self.godel(&["hub", "latest", &format!("{SESSION}/{name}"), "--json"]);
+        let output = self.godel(&["hub", "latest", name, "--owner", SESSION, "--json"]);
         assert!(output.status.success(), "{output:?}");
         let entry: Value = serde_json::from_slice(&output.stdout).unwrap();
         entry["value"].clone()
@@ -245,7 +245,7 @@ impl Home {
 
     /// Declares and publishes the memory `name`.
     fn remember(&self, name: &str, value: &Value) {
-        let topic = format!("{SESSION}/memory/{name}");
+        let topic = format!("memory/{name}");
         let schema = json!({"kind": "State", "shape": {"type": "object"}}).to_string();
         self.as_session(&["hub", "declare", &topic, &schema]);
         self.as_session(&["hub", "publish", &topic, &value.to_string()]);
@@ -441,7 +441,7 @@ fn moments_reach_the_real_hub() {
     home.moment("UserPromptSubmit");
     home.moment("PostToolUse");
     let report = json!({"summary": "s", "produced": "p", "checks": "c", "needs_you": ""});
-    home.as_session(&["hub", "publish", "/notes/report", &report.to_string()]);
+    home.as_session(&["hub", "publish", "report", &report.to_string()]);
     home.moment("PostToolUse");
     home.moment("Stop");
     assert_eq!(
@@ -556,19 +556,60 @@ fn a_new_start_tells_what_the_hub_kept() {
     home.moment("SessionStart");
     home.remember("colour", &json!({"title": "colour", "text": "teal"}));
     home.remember("animal", &json!({"title": "animal", "text": "otter"}));
-    home.as_session(&[
-        "hub",
-        "publish",
-        "/notes/memory/animal",
-        r#"{"deleted":true}"#,
-    ]);
+    home.as_session(&["hub", "publish", "memory/animal", r#"{"deleted":true}"#]);
     let tasks = json!({"tasks": [{"title": "merge", "state": "todo"}]});
-    home.as_session(&["hub", "publish", "/notes/tasks", &tasks.to_string()]);
+    home.as_session(&["hub", "publish", "tasks", &tasks.to_string()]);
 
     let told = text(&home.moment("SessionStart"));
     assert!(told.contains("teal"), "{told}");
     assert!(told.contains("merge"), "{told}");
     assert!(!told.contains("otter"), "{told}");
+}
+
+#[test]
+fn a_session_writes_its_projects_memory_and_every_session_in_it_is_told() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let writer = home.start_session(&project, "scribe");
+    let reader = home.start_session(&project, "editor");
+    let as_writer = |words: &[&str]| {
+        let output = home
+            .command()
+            .env("GODEL_PATH", &writer)
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{words:?}: {output:?}");
+    };
+    let schema = json!({"kind": "State", "shape": {"type": "object"}}).to_string();
+    let memory = json!({"title": "build", "text": "run scripts/check.sh"}).to_string();
+    as_writer(&[
+        "hub",
+        "declare",
+        "memory/build",
+        &schema,
+        "--owner",
+        &project,
+    ]);
+    as_writer(&[
+        "hub",
+        "publish",
+        "memory/build",
+        &memory,
+        "--owner",
+        &project,
+    ]);
+
+    let start = moment_of("SessionStart");
+    let (_, told) = titled(&text(&home.verb(Some(&reader), "hook", &start)));
+    let told = told.as_str().unwrap();
+    assert!(
+        told.contains(&format!(
+            "Your project's memories (owner {project}):\n- memory/build: build: run scripts/check.sh"
+        )),
+        "{told}"
+    );
 }
 
 #[test]
@@ -593,7 +634,7 @@ fn no_godel_path_publishes_nothing() {
     let output = home.verb(None, "hook", &input);
     assert!(output.status.success());
     assert!(output.stdout.is_empty(), "{output:?}");
-    let refused = home.godel(&["hub", "latest", "/status"]);
+    let refused = home.godel(&["hub", "latest", "status"]);
     assert!(!refused.status.success(), "{refused:?}");
 }
 
@@ -615,8 +656,7 @@ fn a_backgrounded_session_still_acts_as_itself() {
     let (title, _) = titled(&text(&home.shell(&hook, Some(SESSION), &start)));
     assert_eq!(title, json!("notes/scribe"));
     let latest = |name: &str| {
-        let topic = format!("{session}/{name}");
-        let read = home.godel(&["hub", "latest", &topic, "--json"]);
+        let read = home.godel(&["hub", "latest", name, "--owner", &session, "--json"]);
         assert!(read.status.success(), "{read:?}");
         let entry: Value = serde_json::from_slice(&read.stdout).unwrap();
         entry["value"].clone()
@@ -628,7 +668,7 @@ fn a_backgrounded_session_still_acts_as_itself() {
     assert!(text(&line).starts_with(&session), "{line:?}");
     assert_eq!(latest("usage")["cost_usd"], json!(0.5));
     for name in ["status", "usage"] {
-        let other = home.godel(&["hub", "latest", &format!("{SESSION}/{name}")]);
+        let other = home.godel(&["hub", "latest", name, "--owner", SESSION]);
         assert!(!other.status.success(), "{other:?}");
     }
 }
@@ -698,8 +738,7 @@ fn a_hook_resolves_its_session_from_the_input_id() {
     assert!(told.status.success(), "{told:?}");
     let (title, _) = titled(&text(&told));
     assert_eq!(title, json!("notes/scribe"));
-    let topic = format!("{session}/status");
-    let read = home.godel(&["hub", "latest", &topic, "--json"]);
+    let read = home.godel(&["hub", "latest", "status", "--owner", &session, "--json"]);
     assert!(read.status.success(), "{read:?}");
     let entry: Value = serde_json::from_slice(&read.stdout).unwrap();
     assert_eq!(entry["value"], json!({"state": "idle"}));
@@ -720,7 +759,7 @@ fn a_hook_with_an_unknown_id_prints_nothing_and_exits_0() {
     let unnamed = home.bridge(Some(SESSION), &["hook", "--by-id"], &codex);
     assert_eq!(unnamed.status.code(), Some(0), "{unnamed:?}");
     assert_eq!(text(&unnamed), "");
-    let status = home.godel(&["hub", "latest", &format!("{SESSION}/status")]);
+    let status = home.godel(&["hub", "latest", "status", "--owner", SESSION]);
     assert!(!status.status.success(), "{status:?}");
 }
 
@@ -951,8 +990,14 @@ fn clear_hands_the_session_to_the_new_id() {
     );
     assert_eq!(whose(&home, "claude", C1), Value::Null);
     assert_eq!(whose(&home, "claude", C2), json!(session));
-    let topic = format!("{session}/conversation");
-    let read = home.godel(&["hub", "latest", &topic, "--json"]);
+    let read = home.godel(&[
+        "hub",
+        "latest",
+        "conversation",
+        "--owner",
+        &session,
+        "--json",
+    ]);
     assert!(read.status.success(), "{read:?}");
     let entry: Value = serde_json::from_slice(&read.stdout).unwrap();
     assert_eq!(entry["value"]["id"], json!(C2));
@@ -1456,8 +1501,9 @@ fn godel_guide_works_inside_a_session() {
         nearby.contains(&editor) && nearby.contains("idle"),
         "{page}"
     );
-    let report = format!("godel hub publish {scribe}/report '");
-    assert!(page.contains(&report), "{page}");
+    assert!(page.contains("godel hub publish report '"), "{page}");
+    let shared = format!("' --owner {project}\n");
+    assert!(page.contains(&shared), "{page}");
     assert!(!page.contains("stranger"), "{page}");
     assert!(!page.contains(&stranger), "{page}");
 }
@@ -1492,8 +1538,13 @@ fn godel_guide_names_the_session_its_agent_id_names() {
         .output()
         .unwrap();
     assert!(named.status.success(), "{named:?}");
-    let report = format!("godel hub publish {scribe}/report '");
-    assert!(text(&named).contains(&report), "{named:?}");
+    // The page is the session's: its project is the one it names.
+    let shared = format!("' --owner {project}\n");
+    assert!(text(&named).contains(&shared), "{named:?}");
+    assert!(
+        text(&named).contains(&format!("you      scribe  {scribe}")),
+        "{named:?}"
+    );
     let unknown = home
         .command()
         .env("PI_SESSION_ID", "pi-2")
@@ -1514,7 +1565,8 @@ fn godel_guide_without_a_daemon_still_teaches() {
     let output = guide(&home, Some(SESSION));
     assert!(output.status.success(), "{output:?}");
     let page = text(&output);
-    assert!(page.contains("godel hub publish /notes/report '"), "{page}");
+    assert!(page.contains("godel hub publish report '"), "{page}");
+    assert!(page.contains("godel guide for /notes."), "{page}");
 }
 
 #[test]
@@ -1592,12 +1644,11 @@ impl Home {
 
     /// Keeps `id` as the conversation of `session`, as an opencode start would.
     fn kept_by(&self, session: &str, id: &str) {
-        let topic = format!("{session}/conversation");
         let schema = json!({"kind": "State", "shape": {"type": "object"}}).to_string();
         let declared = self
             .command()
             .env("GODEL_PATH", session)
-            .args(["hub", "declare", &topic, &schema])
+            .args(["hub", "declare", "conversation", &schema])
             .output()
             .unwrap();
         assert!(declared.status.success(), "{declared:?}");
@@ -1607,7 +1658,7 @@ impl Home {
             .args([
                 "hub",
                 "publish",
-                &topic,
+                "conversation",
                 &json!({"session": id}).to_string(),
             ])
             .output()
@@ -2113,7 +2164,7 @@ fn two_sessions_on_one_server_resolve_apart() {
         home.latest_in(&second, "conversation")["session"],
         json!(OTHER)
     );
-    let unhosted = home.godel(&["hub", "latest", &format!("{third}/status"), "--json"]);
+    let unhosted = home.godel(&["hub", "latest", "status", "--owner", &third, "--json"]);
     assert!(
         !unhosted.status.success()
             || serde_json::from_slice::<Value>(&unhosted.stdout)
@@ -2137,7 +2188,7 @@ fn the_plugin_does_nothing_for_an_opencode_godel_does_not_own() {
     let env = [("GODEL_PATH", SESSION)];
     let did = home.in_opencode(&[&plugin], OWNED, &env, &steps, (&json!({}), ""));
     assert_eq!(did["sent"], json!([]), "{did}");
-    let status = home.godel(&["hub", "latest", &format!("{SESSION}/status"), "--json"]);
+    let status = home.godel(&["hub", "latest", "status", "--owner", SESSION, "--json"]);
     assert!(
         !status.status.success()
             || serde_json::from_slice::<Value>(&status.stdout)
@@ -2534,7 +2585,7 @@ impl Home {
 
     /// `latest` of the topic `name` of `session`.
     fn latest_in(&self, session: &str, name: &str) -> Value {
-        let output = self.godel(&["hub", "latest", &format!("{session}/{name}"), "--json"]);
+        let output = self.godel(&["hub", "latest", name, "--owner", session, "--json"]);
         assert!(output.status.success(), "{output:?}");
         let entry: Value = serde_json::from_slice(&output.stdout).unwrap();
         entry["value"].clone()
@@ -2710,12 +2761,7 @@ fn the_extension_carries_pis_events_to_the_hub() {
     let output = home
         .command()
         .env("GODEL_PATH", &session)
-        .args([
-            "hub",
-            "publish",
-            &format!("{session}/report"),
-            &report.to_string(),
-        ])
+        .args(["hub", "publish", "report", &report.to_string()])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -2803,7 +2849,7 @@ fn the_extension_does_nothing_for_a_pi_godel_does_not_own() {
     assert_eq!(did["sent"], json!([]), "{did}");
     assert_eq!(did["names"], json!([]), "{did}");
     assert_eq!(did["status"], json!([]), "{did}");
-    let status = home.godel(&["hub", "latest", &format!("{session}/status"), "--json"]);
+    let status = home.godel(&["hub", "latest", "status", "--owner", &session, "--json"]);
     assert!(
         !status.status.success(),
         "nothing was published: {status:?}"

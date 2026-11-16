@@ -4,13 +4,17 @@
 
 use std::num::NonZeroU64;
 
-use hub::{Entry, Event, Kind, Schema, Seq, Span, Time, Version};
+use hub::{Entry, Event, Kind, Name, Path, Schema, Seq, Span, Time, Topic, Version};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_value, json, to_value};
 
 fn round_trips<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: T) {
     let json = to_value(&value).unwrap();
     assert_eq!(from_value::<T>(json).unwrap(), value);
+}
+
+fn topic(owner: &str, name: &str) -> Topic {
+    Topic::new(Path::parse(owner).unwrap(), Name::parse(name).unwrap())
 }
 
 fn entry() -> Entry {
@@ -27,21 +31,21 @@ fn values_have_wire_shapes() {
     assert_eq!(to_value(Event::Live(Seq(3))).unwrap(), json!({"Live": 3}));
     assert_eq!(to_value(Kind::State).unwrap(), json!("State"));
     let published = Event::Published {
-        topic: wire::Path::parse("/a/t").unwrap(),
+        topic: topic("/a", "x"),
         entry: entry(),
     };
     assert_eq!(
         to_value(&published).unwrap(),
-        json!({"Published": {"topic": "/a/t", "entry":
+        json!({"Published": {"topic": {"owner": "/a", "name": "x"}, "entry":
             {"seq": 7, "time": -5, "version": 2, "value": {"n": 1}}}})
     );
     let removed = Event::Removed {
         seq: Seq(4),
-        topic: wire::Path::parse("/a/t").unwrap(),
+        topic: topic("/a", "memory/x"),
     };
     assert_eq!(
         to_value(&removed).unwrap(),
-        json!({"Removed": {"seq": 4, "topic": "/a/t"}})
+        json!({"Removed": {"seq": 4, "topic": {"owner": "/a", "name": "memory/x"}}})
     );
     assert!(from_value::<Version>(json!(0)).is_err());
 
@@ -63,7 +67,7 @@ fn values_have_wire_shapes() {
     round_trips(removed);
     round_trips(Event::Declared {
         seq: Seq(4),
-        topic: wire::Path::root(),
+        topic: topic("/", "workspaces"),
         version: Version(NonZeroU64::MIN),
         schema: Schema {
             kind: Kind::Series,

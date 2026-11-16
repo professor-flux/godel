@@ -9,7 +9,7 @@ use bridge::{Entry, Failed, Session, Topics};
 use hub::Event;
 use serde_json::{Map, Value, json};
 use tokio::time::{Instant, timeout_at};
-use wire::{Build, Path};
+use wire::{Build, Name, Path, Topic};
 use wire_rpc_socket::{Client, Error};
 
 /// How long one moment may spend on the hub, all its calls together.
@@ -61,9 +61,12 @@ impl HubTopics {
             .map_err(failed)
     }
 
-    async fn held(&self, path: &Path) -> Result<Vec<(Path, Value)>, Failed> {
+    /// Each topic of exactly `owner` whose name is `prefix` or below it, and
+    /// its latest value: a subscribe at `owner` reaches its whole subtree, so
+    /// the rest is left out here.
+    async fn held(&self, owner: &Path, prefix: &Name) -> Result<Vec<(Topic, Value)>, Failed> {
         let client = self.connect().await?;
-        let params = json!({"path": path});
+        let params = json!({"owner": owner});
         let Value::Object(params) = params else {
             return Err(Failed("a call's params are an object".into()));
         };
@@ -75,43 +78,61 @@ impl HubTopics {
                 .map_err(|e| Failed(format!("subscribe gave {item}: {e}")))?;
             match event {
                 Event::Published { topic, entry } => {
-                    held.insert(topic.to_string(), (topic, entry.value));
+                    if &topic.owner == owner && topic.name.is_at_or_below(prefix) {
+                        held.insert(topic, entry.value);
+                    }
                 }
                 Event::Removed { topic, .. } => {
-                    held.remove(&topic.to_string());
+                    held.remove(&topic);
                 }
                 Event::Declared { .. } => {}
                 Event::Live(_) => break,
             }
         }
-        Ok(held.into_values().collect())
+        Ok(held.into_iter().collect())
     }
+}
+
+/// A topic's params: its name, and its owner, which the hub would also take
+/// from the caller where it is the caller.
+fn at(topic: &Topic) -> Map<String, Value> {
+    let mut params = Map::new();
+    params.insert("owner".into(), json!(topic.owner));
+    params.insert("name".into(), json!(topic.name));
+    params
+}
+
+/// `topic`'s params with `key` set to `value`.
+fn with(topic: &Topic, key: &str, value: Value) -> Value {
+    let mut params = at(topic);
+    params.insert(key.into(), value);
+    Value::Object(params)
 }
 
 impl Topics for HubTopics {
     fn declare(
         &mut self,
-        topic: &Path,
+        topic: &Topic,
         schema: Value,
     ) -> impl Future<Output = Result<(), Failed>> + Send {
-        let params = json!({"topic": topic, "schema": schema});
+        let params = with(topic, "schema", schema);
         async move { self.ask("declare", params).await.map(|_| ()) }
     }
 
     fn publish(
         &mut self,
-        topic: &Path,
+        topic: &Topic,
         value: Value,
     ) -> impl Future<Output = Result<(), Failed>> + Send {
-        let params = json!({"topic": topic, "value": value});
+        let params = with(topic, "value", value);
         async move { self.ask("publish", params).await.map(|_| ()) }
     }
 
     fn latest(
         &mut self,
-        topic: &Path,
+        topic: &Topic,
     ) -> impl Future<Output = Result<Option<Entry>, Failed>> + Send {
-        let params = json!({"topic": topic});
+        let params = Value::Object(at(topic));
         async move {
             let answer = self.ask("latest", params).await?;
             let entry: Option<hub::Entry> = serde_json::from_value(answer.clone())
@@ -125,12 +146,13 @@ impl Topics for HubTopics {
 
     fn below(
         &mut self,
-        path: &Path,
-    ) -> impl Future<Output = Result<Vec<(Path, Value)>, Failed>> + Send {
-        let path = path.clone();
+        owner: &Path,
+        prefix: &Name,
+    ) -> impl Future<Output = Result<Vec<(Topic, Value)>, Failed>> + Send {
+        let (owner, prefix) = (owner.clone(), prefix.clone());
         async move {
             let due = self.due;
-            timeout_at(due, self.held(&path))
+            timeout_at(due, self.held(&owner, &prefix))
                 .await
                 .map_err(|_| late())?
         }

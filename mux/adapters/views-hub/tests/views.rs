@@ -52,14 +52,14 @@ async fn a_load_declares_nothing() {
     let hub = Hub::start();
     let views = views(&hub);
     assert_eq!(load(&views, &hub).await, Ok(Kept::Empty));
-    assert_eq!((hub.declares(), hub.versions("/mux-x")), (0, 0));
+    assert_eq!((hub.declares(), hub.versions("/:mux-x")), (0, 0));
     let view = opened(&["/a"]);
     views.save(&name("x"), &view).await.expect("saves");
-    assert_eq!(hub.versions("/mux-x"), 1);
-    hub.declare_newer("/mux-x");
+    assert_eq!(hub.versions("/:mux-x"), 1);
+    hub.declare_newer("/:mux-x");
     let declared = hub.declares();
     assert_eq!(load(&views, &hub).await, Ok(Kept::Found(view)));
-    assert_eq!((hub.declares(), hub.versions("/mux-x")), (declared, 2));
+    assert_eq!((hub.declares(), hub.versions("/:mux-x")), (declared, 2));
 }
 
 /// A topic removed between the two reads of a load, so its entry's version
@@ -108,7 +108,7 @@ async fn a_declared_topic_with_no_entry_is_empty() {
     let views = views(&hub);
     hub.refuse("publish", "OutOfReach");
     assert!(views.save(&name("x"), &opened(&["/a"])).await.is_err());
-    assert_eq!(hub.versions("/mux-x"), 1);
+    assert_eq!(hub.versions("/:mux-x"), 1);
     assert_eq!(load(&views, &hub).await, Ok(Kept::Empty));
 }
 
@@ -124,7 +124,7 @@ async fn a_saved_view_with_a_repeated_tab_is_empty() {
     let views = views(&hub);
     views.save(&name("x"), &View::empty()).await.expect("saves");
     hub.publish(
-        "/mux-x",
+        "/:mux-x",
         json!({"tabs": [{"path": "/a", "arrangement": null}, {"path": "/a", "arrangement": null}]}),
     );
     assert_eq!(load(&views, &hub).await, Ok(Kept::Empty));
@@ -139,8 +139,8 @@ async fn an_unknown_shape_is_empty() {
         .save(&name("x"), &opened(&["/a"]))
         .await
         .expect("saves");
-    hub.declare_newer("/mux-x");
-    hub.publish("/mux-x", json!({"tabs": ["/a"]}));
+    hub.declare_newer("/:mux-x");
+    hub.publish("/:mux-x", json!({"tabs": ["/a"]}));
     assert_eq!(load(&views, &hub).await, Ok(Kept::Empty));
 }
 
@@ -179,8 +179,8 @@ async fn an_old_view_shape_is_empty() {
     // An entry kept under the shape from before a tab held an arrangement.
     let hub = Hub::start();
     let views = views(&hub);
-    hub.declare_newer("/mux-x");
-    hub.publish("/mux-x", json!({"tabs": ["/a"]}));
+    hub.declare_newer("/:mux-x");
+    hub.publish("/:mux-x", json!({"tabs": ["/a"]}));
     assert_eq!(load(&views, &hub).await, Ok(Kept::Empty));
 }
 
@@ -190,9 +190,9 @@ async fn a_view_under_a_version_of_another_shape_is_empty() {
     // only that version's schema says it is not ours.
     let hub = Hub::start();
     let views = views(&hub);
-    hub.declare_newer("/mux-x");
+    hub.declare_newer("/:mux-x");
     hub.publish(
-        "/mux-x",
+        "/:mux-x",
         json!({"tabs": [{"path": "/a", "arrangement": null}]}),
     );
     assert_eq!(load(&views, &hub).await, Ok(Kept::Empty));

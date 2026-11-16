@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::view::view;
 use crate::{
     Caller, Change, Clock, Current, Datastore, End, Entry, Error, Event, Heard, Kind, Listener,
-    Live, Path, Refused, Schema, Seq, Span, Standing, Topic, Value, Version, failed, shape,
+    Live, Name, Path, Refused, Schema, Seq, Span, Standing, Topic, Value, Version, failed, shape,
 };
 
 /// The shared store, on a datastore `S`, a live port `L` and a clock `C`.
@@ -29,7 +29,7 @@ struct Inner<S, L, C> {
 /// A stream of events, from [`Hub::subscribe`], heard through `R`.
 #[derive(Debug)]
 pub struct Subscription<R> {
-    path: Path,
+    owner: Path,
     at: Seq,
     phase: Phase<R>,
 }
@@ -42,18 +42,20 @@ enum Phase<R> {
     Ended(End),
 }
 
-/// Reads reach a path at or below the caller's workspace.
-fn reads(caller: &Caller, path: &Path) -> Result<(), Refused> {
-    if path.is_at_or_below(&caller.parent()) {
+/// Reads reach an owner at or below the caller's workspace.
+fn reads(caller: &Caller, owner: &Path) -> Result<(), Refused> {
+    if owner.is_at_or_below(&caller.parent()) {
         Ok(())
     } else {
         Err(Refused::OutOfReach)
     }
 }
 
-/// Writes reach a topic strictly below the caller.
-fn writes(caller: &Caller, topic: &Topic) -> Result<(), Refused> {
-    if topic.is_below(caller) {
+/// Writes reach an owner at or below the caller, or the caller's workspace
+/// unless that is `/`.
+fn writes(caller: &Caller, owner: &Path) -> Result<(), Refused> {
+    let workspace = caller.parent();
+    if owner.is_at_or_below(caller) || (*owner == workspace && !workspace.is_root()) {
         Ok(())
     } else {
         Err(Refused::OutOfReach)
@@ -107,7 +109,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         topic: &Topic,
         schema: Schema,
     ) -> Result<Version, Error> {
-        writes(caller, topic)?;
+        writes(caller, &topic.owner)?;
         let mut inner = self.lock();
         let current = inner.store.current(topic)?;
         let head = inner.store.head()?;
@@ -128,7 +130,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
                 }
                 next_version(current.version)?
             }
-            // A fresh topic, under the version after its path's last.
+            // A fresh topic, under the version after its last life's last.
             Some(Standing::Removed(last)) => {
                 shape::check(&schema.shape)?;
                 next_version(last.version)?
@@ -153,7 +155,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
 
     /// Publishes a value to a topic, under its current version.
     pub fn publish(&self, caller: &Caller, topic: &Topic, value: Value) -> Result<Entry, Error> {
-        writes(caller, topic)?;
+        writes(caller, &topic.owner)?;
         let mut inner = self.lock();
         let current = inner.store.current(topic)?;
         let head = inner.store.head()?;
@@ -182,12 +184,19 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         Ok(entry)
     }
 
-    /// Removes every topic at or below `path`, and answers them, in path
-    /// order: no call shows them again, and each subscriber hears `Removed`.
-    pub fn remove(&self, caller: &Caller, path: &Path) -> Result<Vec<Topic>, Error> {
-        writes(caller, path)?;
+    /// Removes every topic of exactly `owner` whose name is at or below
+    /// `prefix`, or every one of its topics with none, and answers them, in
+    /// name order: no call shows them again, and each subscriber hears
+    /// `Removed`.
+    pub fn remove(
+        &self,
+        caller: &Caller,
+        owner: &Path,
+        prefix: Option<&Name>,
+    ) -> Result<Vec<Topic>, Error> {
+        writes(caller, owner)?;
         let mut inner = self.lock();
-        let mut topics = inner.store.topics(path)?;
+        let mut topics = inner.store.topics(owner, prefix)?;
         let head = inner.store.head()?;
         if topics.is_empty() {
             return Ok(topics);
@@ -213,7 +222,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         topic: &Topic,
         version: Version,
     ) -> Result<Schema, Error> {
-        reads(caller, topic)?;
+        reads(caller, &topic.owner)?;
         let inner = self.lock();
         inner
             .store
@@ -223,7 +232,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
 
     /// A state's entry or a series' last; none if nothing is published yet.
     pub fn latest(&self, caller: &Caller, topic: &Topic) -> Result<Option<Entry>, Error> {
-        reads(caller, topic)?;
+        reads(caller, &topic.owner)?;
         let inner = self.lock();
         present(inner.store.current(topic)?)?;
         Ok(inner.store.latest(topic)?)
@@ -231,7 +240,7 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
 
     /// A series' entries whose time is in the span, in `Seq` order.
     pub fn range(&self, caller: &Caller, topic: &Topic, span: Span) -> Result<Vec<Entry>, Error> {
-        reads(caller, topic)?;
+        reads(caller, &topic.owner)?;
         let inner = self.lock();
         let current = present(inner.store.current(topic)?)?;
         if current.schema.kind == Kind::State {
@@ -240,16 +249,16 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         Ok(inner.store.range(topic, span)?)
     }
 
-    /// Subscribes to every topic at or below `path`: from `after`, every held
-    /// event after it; without, the current view. Then `Live`, then each
-    /// change as it happens.
+    /// Subscribes to every topic whose owner is at or below `owner`: from
+    /// `after`, every held event after it; without, the current view. Then
+    /// `Live`, then each change as it happens.
     pub fn subscribe(
         &self,
         caller: &Caller,
-        path: &Path,
+        owner: &Path,
         after: Option<Seq>,
     ) -> Result<Subscription<L::Listener>, Error> {
-        reads(caller, path)?;
+        reads(caller, owner)?;
         let inner = self.lock();
         let at = inner.store.head()?;
         if after.is_some_and(|after| after > at) {
@@ -257,12 +266,12 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         }
         // Listening before reading what is held: no event falls between.
         let listener = inner.live.listen();
-        let held = inner.store.held(path, after)?;
+        let held = inner.store.held(owner, after)?;
         drop(inner);
         let mut held = VecDeque::from(view(held, after));
         held.push_back(Event::Live(at));
         Ok(Subscription {
-            path: path.clone(),
+            owner: owner.clone(),
             at,
             phase: Phase::Open { held, listener },
         })
@@ -285,7 +294,11 @@ impl<R: Listener> Subscription<R> {
             match listener.next().await {
                 Heard::Event(event) => {
                     let new = event.seq() > Some(self.at);
-                    if new && event.topic().is_some_and(|t| t.is_at_or_below(&self.path)) {
+                    if new
+                        && event
+                            .topic()
+                            .is_some_and(|t| t.owner.is_at_or_below(&self.owner))
+                    {
                         return Ok(event);
                     }
                 }

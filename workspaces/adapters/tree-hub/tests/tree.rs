@@ -109,7 +109,7 @@ async fn a_refused_read_is_unreachable_not_none() {
 async fn the_kept_topic_is_a_state() {
     let hub = Hub::start();
     tree(&hub).declare(&shape(), WITHIN).await;
-    let declared = hub.declared("/workspaces", 1);
+    let declared = hub.declared("/:workspaces", 1);
     assert_eq!(declared, json!({"kind": "State", "shape": shape()}));
 }
 
@@ -141,7 +141,7 @@ async fn every_call_is_the_users_on_the_kept_topic() {
     assert_eq!(methods, ["declare", "publish", "latest", "schema"]);
     for (method, caller, topic) in &calls {
         let made = (caller.as_str(), topic.as_str());
-        assert_eq!(made, ("/", "/workspaces"), "{method}");
+        assert_eq!(made, ("/", "/:workspaces"), "{method}");
     }
 }
 

@@ -7,17 +7,25 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Segment(String);
 
-/// Text that is not a path, or not a segment.
+/// Text that is not a path, a segment or a topic name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("not a path: {0:?}")]
-pub struct BadPath(pub String);
+pub enum BadPath {
+    /// The text, which is not one.
+    #[error("not a path: {0:?}")]
+    Text(String),
+    /// A topic name written as a path, which a name never is.
+    #[error(
+        r#"a topic name has no leading "/": give the name and its owner, as in "report --owner /a/b""#
+    )]
+    LeadingSlash,
+}
 
 impl Segment {
     /// The segment `name`, or `BadPath` if it is not one.
     pub fn new(name: impl Into<String>) -> Result<Segment, BadPath> {
         let name = name.into();
         if matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\0']) {
-            Err(BadPath(name))
+            Err(BadPath::Text(name))
         } else {
             Ok(Segment(name))
         }
@@ -63,8 +71,8 @@ impl Path {
     pub fn parse(text: &str) -> Result<Path, BadPath> {
         match text.strip_prefix('/') {
             Some("") => Ok(Path::root()),
-            Some(rest) => Path::new(rest.split('/')).map_err(|_| BadPath(text.to_owned())),
-            None => Err(BadPath(text.to_owned())),
+            Some(rest) => Path::new(rest.split('/')).map_err(|_| BadPath::Text(text.to_owned())),
+            None => Err(BadPath::Text(text.to_owned())),
         }
     }
 
@@ -129,7 +137,7 @@ impl<'de> serde::Deserialize<'de> for Path {
 }
 
 /// A segment as a regular expression: anything but `/` and NUL, not `.` or `..`.
-const SEGMENT: &str = r"([^/.\x00][^/\x00]*|\.[^/.\x00][^/\x00]*|\.\.[^/\x00]+)";
+pub(crate) const SEGMENT: &str = r"([^/.\x00][^/\x00]*|\.[^/.\x00][^/\x00]*|\.\.[^/\x00]+)";
 
 impl schemars::JsonSchema for Path {
     fn schema_name() -> std::borrow::Cow<'static, str> {

@@ -2,7 +2,7 @@
 
 use mux::{describe, topic};
 use serde_json::json;
-use wire::{Id, Path, Request, Segment};
+use wire::{Id, Name, Path, Request, Segment, Topic};
 
 #[test]
 fn describe_names_the_five_calls() {
@@ -47,9 +47,10 @@ fn an_arrangement_passes_describe() {
 }
 
 #[test]
-fn topic_is_one_segment() {
+fn topic_is_a_root_topic() {
     let name = Segment::new("main").expect("a segment");
-    assert_eq!(topic(&name), Path::parse("/mux-main").expect("a path"));
+    let want = Topic::new(Path::root(), Name::parse("mux-main").expect("a name"));
+    assert_eq!(topic(&name), want);
 }
 
 #[test]

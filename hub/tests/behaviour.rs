@@ -7,10 +7,11 @@ mod common;
 use std::num::NonZeroU64;
 
 use common::*;
-use hub::{End, Event, Hub, Path, Refused, Seq, Span, Time, Version};
+use hub::{Answered, End, Event, Hub, Path, Refused, Seq, Span, Time, Version};
 use hub_datastore_sqlite::Sqlite;
 use hub_live_tokio::{BOUND, Broadcast};
-use serde_json::json;
+use serde_json::{Map, Value, json};
+use wire::{Fault, Kind};
 
 fn v(n: u64) -> Version {
     Version(NonZeroU64::new(n).unwrap())
@@ -20,7 +21,7 @@ fn v(n: u64) -> Version {
 async fn declare_makes_versions_and_sends_only_new_ones() {
     let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
-    let t = p("/w/p/t");
+    let t = t("/w/p:t");
     let mut sub = hub.subscribe(&c, &p("/w"), None).unwrap();
     until_live(&mut sub).await;
 
@@ -59,6 +60,7 @@ async fn declare_makes_versions_and_sends_only_new_ones() {
 fn bad_shapes_are_refused() {
     let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
+    let t = t("/w/p:t");
     for shape in [
         json!(3),
         json!({ "type": "nope" }),
@@ -66,18 +68,18 @@ fn bad_shapes_are_refused() {
         // The hub never fetches a schema from elsewhere.
         json!({ "$ref": "https://example.com/schema.json" }),
     ] {
-        let r = hub.declare(&c, &p("/w/p/t"), state(shape.clone()));
+        let r = hub.declare(&c, &t, state(shape.clone()));
         assert_eq!(refused(r), Refused::BadShape, "{shape}");
     }
-    assert_eq!(refused(hub.latest(&c, &p("/w/p/t"))), Refused::Undeclared);
-    hub.declare(&c, &p("/w/p/t"), state(json!(true))).unwrap();
+    assert_eq!(refused(hub.latest(&c, &t)), Refused::Undeclared);
+    hub.declare(&c, &t, state(json!(true))).unwrap();
 }
 
 #[test]
 fn refusals_come_in_the_order_of_the_checks() {
     let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
-    let (k, s, none) = (p("/w/p/k"), p("/w/p/s"), p("/w/p/none"));
+    let (k, s, none) = (t("/w/p:k"), t("/w/p:s"), t("/w/p:none"));
     hub.declare(&c, &k, state(int())).unwrap();
     hub.declare(&c, &s, series(int())).unwrap();
 
@@ -107,7 +109,7 @@ fn publish_stamps_and_keeps_by_kind() {
     let clock = SetClock::at(-3);
     let hub = Hub::new(store, Broadcast::new(), clock.clone());
     let c = p("/w/p");
-    let (k, s) = (p("/w/p/k"), p("/w/p/s"));
+    let (k, s) = (t("/w/p:k"), t("/w/p:s"));
     hub.declare(&c, &k, state(int())).unwrap();
     hub.declare(&c, &s, series(int())).unwrap();
     assert_eq!(hub.latest(&c, &k).unwrap(), None);
@@ -144,14 +146,14 @@ fn publish_stamps_and_keeps_by_kind() {
 async fn a_fresh_view_holds_current_topics_and_state_entries() {
     let (_dir, hub) = sqlite_hub();
     let c = p("/a/b");
-    let (k, s) = (p("/a/b/k"), p("/a/b/s"));
+    let (k, s) = (t("/a/b:k"), t("/a/b:s"));
     hub.declare(&c, &k, state(int())).unwrap();
     hub.declare(&c, &s, series(int())).unwrap();
     hub.publish(&c, &k, json!(1)).unwrap();
     let kept = hub.publish(&c, &k, json!(2)).unwrap();
     hub.publish(&c, &s, json!(1)).unwrap();
     let current = hub.declare(&c, &s, series(json!({}))).unwrap();
-    hub.declare(&p("/a/bc"), &p("/a/bc/x"), state(int()))
+    hub.declare(&p("/a/bc"), &t("/a/bc:x"), state(int()))
         .unwrap();
 
     let mut sub = hub.subscribe(&c, &p("/a/b"), None).unwrap();
@@ -159,8 +161,8 @@ async fn a_fresh_view_holds_current_topics_and_state_entries() {
     assert_rising(&view);
     let topics: Vec<_> = view.iter().filter_map(|e| e.topic().cloned()).collect();
     assert!(
-        !topics.contains(&p("/a/bc/x")),
-        "a path outside the subtree"
+        !topics.contains(&t("/a/bc:x")),
+        "an owner outside the subtree"
     );
     assert_eq!(published(&view, &k), vec![kept]);
     assert!(
@@ -177,14 +179,184 @@ async fn a_fresh_view_holds_current_topics_and_state_entries() {
     assert_eq!(s_versions, vec![current]);
 
     // A topic declared later appears when it is.
-    hub.declare(&c, &p("/a/b/later"), state(int())).unwrap();
-    hub.declare(&p("/a/bc"), &p("/a/bc/y"), state(int()))
+    hub.declare(&c, &t("/a/b:later"), state(int())).unwrap();
+    hub.declare(&p("/a/bc"), &t("/a/bc:y"), state(int()))
         .unwrap();
     let [Event::Declared { topic, .. }] = &take(&mut sub, 1).await[..] else {
         panic!("not one Declared");
     };
-    assert_eq!(topic, &p("/a/b/later"));
+    assert_eq!(topic, &t("/a/b:later"));
     assert!(quiet(&mut sub).await, "an event from outside the subtree");
+}
+
+/// `remove` takes the topics of exactly its owner, by whole name segments.
+async fn remove_takes_exact_owner_and_name_prefix<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
+    let c = p("/a/b");
+    let (x, memory2, report, below) = (
+        t("/a/b:memory/x"),
+        t("/a/b:memory2"),
+        t("/a/b:report"),
+        t("/a/b/c:memory/y"),
+    );
+    for topic in [&x, &memory2, &report, &below] {
+        hub.declare(&c, topic, state(int())).unwrap();
+    }
+    assert_eq!(
+        hub.remove(&c, &c, Some(&n("memory"))).unwrap(),
+        vec![x.clone()]
+    );
+    assert_eq!(
+        hub.remove(&c, &c, None).unwrap(),
+        vec![memory2.clone(), report.clone()]
+    );
+    assert_eq!(refused(hub.latest(&c, &report)), Refused::Undeclared);
+    hub.latest(&c, &below).unwrap();
+}
+
+both!(remove_takes_exact_owner_and_name_prefix);
+
+/// A subscription at an owner covers every owner at or below it, by whole
+/// segments, held and live.
+async fn subscribe_reaches_owner_subtree<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
+    let root = Path::root();
+    let (ax, aby, abz) = (t("/a:x"), t("/a/b:y"), t("/ab:z"));
+    for topic in [&ax, &aby, &abz] {
+        hub.declare(&root, topic, state(int())).unwrap();
+    }
+    let mut sub = hub.subscribe(&root, &p("/a"), None).unwrap();
+    let held: Vec<_> = until_live(&mut sub)
+        .await
+        .iter()
+        .filter_map(Event::topic)
+        .cloned()
+        .collect();
+    assert_eq!(held, vec![ax.clone(), aby.clone()]);
+
+    for topic in [&abz, &ax, &abz, &aby] {
+        hub.publish(&root, topic, json!(1)).unwrap();
+    }
+    let live: Vec<_> = take(&mut sub, 2)
+        .await
+        .iter()
+        .filter_map(Event::topic)
+        .cloned()
+        .collect();
+    assert_eq!(live, vec![ax, aby.clone()]);
+    assert!(quiet(&mut sub).await, "an event of /ab");
+
+    // A removal is heard by the same rule.
+    hub.remove(&root, &p("/ab"), Some(&n("z"))).unwrap();
+    assert!(quiet(&mut sub).await, "a removal of /ab:z");
+    hub.remove(&root, &p("/a/b"), Some(&n("y"))).unwrap();
+    let removed = take(&mut sub, 1).await;
+    assert!(
+        matches!(removed.as_slice(), [Event::Removed { topic, .. }] if *topic == aby),
+        "{removed:?}"
+    );
+}
+
+both!(subscribe_reaches_owner_subtree);
+
+fn params(value: Value) -> Map<String, Value> {
+    value.as_object().unwrap().clone()
+}
+
+/// A call's answer as JSON.
+fn value<R: std::fmt::Debug>(answered: Result<Answered<R>, Fault>) -> Value {
+    match answered {
+        Ok(Answered::Value(value)) => value,
+        other => panic!("expected a value, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn owner_defaults_to_caller() {
+    let (_dir, hub) = sqlite_hub();
+    let c = p("/p/s");
+    let schema = json!({"kind": "State", "shape": {"type": "integer"}});
+    value(hub.call(
+        "declare",
+        &c,
+        params(json!({"name": "report", "schema": schema})),
+    ));
+    let entry = value(hub.call("publish", &c, params(json!({"name": "report", "value": 1}))));
+    assert_eq!(entry["value"], json!(1));
+    assert_eq!(
+        hub.latest(&c, &t("/p/s:report")).unwrap().unwrap().value,
+        json!(1)
+    );
+    assert_eq!(
+        value(hub.call("latest", &c, params(json!({"name": "report"}))))["value"],
+        json!(1)
+    );
+
+    // A given owner is the one used.
+    value(hub.call(
+        "declare",
+        &c,
+        params(json!({"name": "report", "schema": schema, "owner": "/p"})),
+    ));
+    value(hub.call(
+        "publish",
+        &c,
+        params(json!({"name": "report", "value": 2, "owner": "/p"})),
+    ));
+    assert_eq!(
+        hub.latest(&c, &t("/p:report")).unwrap().unwrap().value,
+        json!(2)
+    );
+    assert_eq!(
+        hub.latest(&c, &t("/p/s:report")).unwrap().unwrap().value,
+        json!(1)
+    );
+
+    // A subscription with no owner is at the caller.
+    let Ok(Answered::Stream(mut sub)) = hub.call("subscribe", &c, Map::new()) else {
+        panic!("subscribe gave no stream");
+    };
+    let topics: Vec<_> = until_live(&mut sub)
+        .await
+        .iter()
+        .filter_map(Event::topic)
+        .cloned()
+        .collect();
+    assert_eq!(topics, vec![t("/p/s:report"), t("/p/s:report")]);
+
+    // A remove names its owner: a bare one is a usage error and takes
+    // nothing, as the user too.
+    for caller in [&c, &Path::root()] {
+        match hub.call("remove", caller, Map::new()) {
+            Err(Fault::Malformed(Kind::BadParams, _)) => {}
+            other => panic!("a bare remove as {caller}: {other:?}"),
+        }
+    }
+    hub.latest(&c, &t("/p/s:report")).unwrap().unwrap();
+    assert_eq!(
+        value(hub.call("remove", &c, params(json!({"owner": "/p/s"})))),
+        json!([{"owner": "/p/s", "name": "report"}])
+    );
+    hub.latest(&c, &t("/p:report")).unwrap();
+}
+
+#[test]
+fn leading_slash_name_is_refused_with_hint() {
+    let (_dir, hub) = sqlite_hub();
+    let c = p("/p/s");
+    for call in ["declare", "publish", "latest"] {
+        let answered = hub.call(
+            call,
+            &c,
+            params(json!({"name": "/p/s/report", "value": 1, "schema": {}})),
+        );
+        match answered {
+            Err(Fault::Malformed(Kind::BadParams, text)) => {
+                assert!(text.contains(r#"report --owner /a/b"#), "{call}: {text}")
+            }
+            other => panic!("{call}: expected BadParams, got {other:?}"),
+        }
+    }
 }
 
 #[tokio::test]
@@ -192,7 +364,7 @@ async fn a_reopened_store_keeps_everything() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("hub.db");
     let c = p("/w/p");
-    let t = p("/w/p/t");
+    let t = t("/w/p:t");
     let (held, last) = {
         let hub = Hub::new(
             Sqlite::open(&file).unwrap(),
@@ -219,9 +391,9 @@ async fn a_reopened_store_keeps_everything() {
 async fn a_stream_behind_stays_ended() {
     let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
-    let t = p("/w/p/t");
+    let t = t("/w/p:t");
     hub.declare(&c, &t, series(int())).unwrap();
-    let mut sub = hub.subscribe(&c, &t, None).unwrap();
+    let mut sub = hub.subscribe(&c, &c, None).unwrap();
     until_live(&mut sub).await;
     for n in 0..=BOUND {
         hub.publish(&c, &t, json!(n)).unwrap();
@@ -237,10 +409,10 @@ async fn a_closed_listener_ends_the_stream_closed() {
     let (_dir, store) = sqlite();
     let hub = Hub::new(store, Closed, SetClock::at(0));
     let c = p("/w/p");
-    let t = p("/w/p/t");
+    let t = t("/w/p:t");
     hub.declare(&c, &t, state(int())).unwrap();
     hub.publish(&c, &t, json!(1)).unwrap();
-    let mut sub = hub.subscribe(&c, &t, None).unwrap();
+    let mut sub = hub.subscribe(&c, &c, None).unwrap();
     // What is held, and Live, still come first.
     assert_eq!(until_live(&mut sub).await.len(), 2);
     assert_eq!(sub.next().await, Err(End::Closed));
@@ -252,9 +424,10 @@ fn a_failing_clock_does_not_hide_a_refusal() {
     let (_dir, store) = sqlite();
     let hub = Hub::new(store, Broadcast::new(), SetClock::failing());
     let c = p("/w/p");
-    let t = p("/w/p/t");
+    let none = t("/w/p:none");
+    let t = t("/w/p:t");
     assert_eq!(
-        refused(hub.publish(&c, &p("/w/p/none"), json!(1))),
+        refused(hub.publish(&c, &none, json!(1))),
         Refused::Undeclared
     );
     hub.declare(&c, &t, series(int())).unwrap();

@@ -318,7 +318,7 @@ The user sees and changes every tab. A change is checked `OutOfReach`, then
 arrangement, since every path in it is at or below the tab (guard:
 `a_caller_sees_only_paths_within_a_tab`).
 
-**Keeping.** A view is the state topic `/mux-<name>`, written as the user, which
+**Keeping.** A view is the state topic `mux-<name>` of owner `/`, written as the user, which
 the [system design](../../docs/design.md#dependency-order) reserves to its part.
 
 | when | the store |

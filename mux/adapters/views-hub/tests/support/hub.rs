@@ -14,7 +14,8 @@ use wire_rpc_socket::{Answer, Handler, serve};
 /// The build both sides run.
 pub const BUILD: &str = "test-1";
 
-/// What the hub keeps: each topic's shapes, numbered from 1, and its latest entry.
+/// What the hub keeps: each topic's shapes, numbered from 1, and its latest
+/// entry; each topic written `<owner>:<name>`.
 #[derive(Default)]
 struct Memory {
     shapes: HashMap<String, Vec<Value>>,
@@ -88,11 +89,10 @@ impl Handler for Calls {
         if let Some(name) = refusal {
             return Err(Fault::refused(name, "refused on cue"));
         }
-        let topic = params
-            .get("topic")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        // The topic as `<owner>:<name>`, with the owner as sent: a call that
+        // leaves it out is kept as `:<name>`, not as the caller's.
+        let field = |key: &str| params.get(key).and_then(Value::as_str).unwrap_or_default();
+        let topic = format!("{}:{}", field("owner"), field("name"));
         let mut memory = self
             .memory
             .lock()

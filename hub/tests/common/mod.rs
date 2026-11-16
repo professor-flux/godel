@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use hub::{
-    Clock, Datastore, End, Entry, Error, Event, Failure, Heard, Hub, Kind, Listener, Live, Path,
-    Refused, Schema, Seq, Span, Subscription, Time,
+    Clock, Datastore, End, Entry, Error, Event, Failure, Heard, Hub, Kind, Listener, Live, Name,
+    Path, Refused, Schema, Seq, Span, Subscription, Time, Topic,
 };
 use hub_datastore_sqlite::Sqlite;
 use hub_live_tokio::Broadcast;
@@ -24,6 +24,16 @@ pub const WAIT: Duration = Duration::from_secs(5);
 
 pub fn p(s: &str) -> Path {
     Path::parse(s).unwrap()
+}
+
+pub fn n(s: &str) -> Name {
+    Name::parse(s).unwrap()
+}
+
+/// The topic written as its `Display`, `<owner>:<name>`.
+pub fn t(s: &str) -> Topic {
+    let (owner, name) = s.split_once(':').unwrap();
+    Topic::new(p(owner), n(name))
 }
 
 /// A clock that reads what the test set, or fails when told to; clones share
@@ -245,7 +255,7 @@ pub async fn dump<S: Datastore, L: Live>(hub: &Hub<S, L, SetClock>) -> Vec<Event
     until_live(&mut sub).await
 }
 
-pub fn published(events: &[Event], topic: &Path) -> Vec<Entry> {
+pub fn published(events: &[Event], topic: &Topic) -> Vec<Entry> {
     events
         .iter()
         .filter_map(|e| match e {

@@ -162,7 +162,7 @@ impl Parts {
             Tool {
                 name: "godel".into(),
                 description: format!(
-                    "Calls a part of godel with the words of its command line, as [\"hub\", \"publish\", \"/a/state\", \"1\"].\n\n{calls}"
+                    "Calls a part of godel with the words of its command line, as [\"hub\", \"publish\", \"state\", \"1\"].\n\n{calls}"
                 ),
                 input_schema: json!({
                     "type": "object",

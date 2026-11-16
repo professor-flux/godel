@@ -17,16 +17,13 @@ pub use ports::{
     Change, Clock, Current, Datastore, Failure, Heard, Held, Listener, Live, Standing,
 };
 pub use serde_json::Value;
-pub use wire::Path;
+pub use wire::{Name, Path, Topic};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The path a call is made as; the user is `/`.
 pub type Caller = Path;
-
-/// A topic is named by a path.
-pub type Topic = Path;
 
 /// What a topic keeps: one current value, or every value in time order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -37,7 +34,7 @@ pub enum Kind {
     Series,
 }
 
-/// One declared shape of a topic, numbered from 1 at its path's first
+/// One declared shape of a topic, numbered from 1 at the topic's first
 /// declare.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,

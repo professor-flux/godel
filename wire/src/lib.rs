@@ -7,6 +7,7 @@ mod describe;
 mod fault;
 mod message;
 mod path;
+mod topic;
 mod words;
 
 pub use build::{BUILD, Build, BuildAnswer};
@@ -15,6 +16,7 @@ pub use describe::{BadDescribe, Call, Checked, Describe, Param, Schema, decode, 
 pub use fault::{ErrorObject, Fault, Kind};
 pub use message::{Id, Message, Note, Reply, Request};
 pub use path::{BadPath, Path, Segment};
+pub use topic::{Name, Topic};
 pub use words::{Invocation, Parts, Tool, Usage, Words};
 
 /// The longest line either side of a connection reads or writes.

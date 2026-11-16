@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hub::{Clock, Event, Failure, Hub, Path, Schema, Span, Time};
+use hub::{Clock, Event, Failure, Hub, Name, Path, Schema, Span, Time, Topic};
 use hub_clock_system::SystemClock;
 use hub_datastore_sqlite::Sqlite;
 use hub_live_tokio::Broadcast;
@@ -20,6 +20,12 @@ fn build() -> Build {
 
 fn path(text: &str) -> Path {
     Path::parse(text).expect("a path")
+}
+
+/// The topic written as its `Display`, `<owner>:<name>`.
+fn at(text: &str) -> Topic {
+    let (owner, name) = text.split_once(':').expect("owner:name");
+    Topic::new(path(owner), Name::parse(name).expect("a name"))
 }
 
 struct Served<C = SystemClock> {
@@ -77,40 +83,34 @@ async fn socket_matches_core() {
     let served = serve();
     let hub = &served.hub;
     let me = path("/proj/agent");
-    let topic = path("/proj/agent/t");
+    let topic = at("/proj/agent:t");
     let mut client = served.client("/proj/agent").await;
 
     let declared = client
         .call(
             "declare",
-            params(json!({"topic": "/proj/agent/t", "schema": schema("State", json!({"type": "integer"}))})),
+            params(json!({"name": "t", "schema": schema("State", json!({"type": "integer"}))})),
         )
         .await
         .expect("declare");
     assert_eq!(declared, json!(1));
 
     let published = client
-        .call(
-            "publish",
-            params(json!({"topic": "/proj/agent/t", "value": 7})),
-        )
+        .call("publish", params(json!({"name": "t", "value": 7})))
         .await
         .expect("publish");
     let entry = hub.latest(&me, &topic).expect("latest").expect("an entry");
     assert_eq!(published, serde_json::to_value(&entry).expect("json"));
 
     let latest = client
-        .call("latest", params(json!({"topic": "/proj/agent/t"})))
+        .call("latest", params(json!({"name": "t"})))
         .await
         .expect("latest");
     assert_eq!(latest, serde_json::to_value(Some(&entry)).expect("json"));
 
     let version = hub::Version(std::num::NonZeroU64::MIN);
     let shape = client
-        .call(
-            "schema",
-            params(json!({"topic": "/proj/agent/t", "version": 1})),
-        )
+        .call("schema", params(json!({"name": "t", "version": 1})))
         .await
         .expect("schema");
     let core: Schema = hub.schema(&me, &topic, version).expect("schema");
@@ -118,7 +118,10 @@ async fn socket_matches_core() {
 
     let refused = fault(
         client
-            .call("publish", params(json!({"topic": "/other/t", "value": 1})))
+            .call(
+                "publish",
+                params(json!({"name": "t", "owner": "/other", "value": 1})),
+            )
             .await,
     );
     assert_eq!(
@@ -133,7 +136,7 @@ async fn socket_matches_core() {
     let mut stream = served
         .client("/proj/agent")
         .await
-        .stream("subscribe", params(json!({"path": "/proj"})))
+        .stream("subscribe", params(json!({"owner": "/proj"})))
         .await
         .expect("stream");
     for _ in 0..3 {
@@ -147,20 +150,17 @@ async fn socket_matches_core() {
     let item = stream.next().await.expect("an item").expect("not a fault");
     assert_eq!(item, serde_json::to_value(&event).expect("json"));
 
-    let series = path("/proj/agent/s");
+    let series = at("/proj/agent:s");
     client
         .call(
             "declare",
-            params(json!({"topic": "/proj/agent/s", "schema": schema("Series", json!({"type": "integer"}))})),
+            params(json!({"name": "s", "schema": schema("Series", json!({"type": "integer"}))})),
         )
         .await
         .expect("declare");
     for n in 0..2 {
         client
-            .call(
-                "publish",
-                params(json!({"topic": "/proj/agent/s", "value": n})),
-            )
+            .call("publish", params(json!({"name": "s", "value": n})))
             .await
             .expect("publish");
     }
@@ -169,10 +169,7 @@ async fn socket_matches_core() {
         to: Time(i64::MAX),
     };
     let ranged = client
-        .call(
-            "range",
-            params(json!({"topic": "/proj/agent/s", "span": span})),
-        )
+        .call("range", params(json!({"name": "s", "span": span})))
         .await
         .expect("range");
     let core = hub.range(&me, &series, span).expect("range");
@@ -180,15 +177,14 @@ async fn socket_matches_core() {
     assert_eq!(ranged, serde_json::to_value(core).expect("json"));
 
     let removed = client
-        .call("remove", params(json!({"path": "/proj/agent/s"})))
+        .call(
+            "remove",
+            params(json!({"owner": "/proj/agent", "prefix": "s"})),
+        )
         .await
         .expect("remove");
-    assert_eq!(removed, json!(["/proj/agent/s"]));
-    let gone = fault(
-        client
-            .call("latest", params(json!({"topic": "/proj/agent/s"})))
-            .await,
-    );
+    assert_eq!(removed, json!([{"owner": "/proj/agent", "name": "s"}]));
+    let gone = fault(client.call("latest", params(json!({"name": "s"}))).await);
     assert!(matches!(gone, Fault::Refused { name, .. } if name == "Undeclared"));
     // The series' Declared, its two entries, then its Removed, as the core's.
     let mut last = None;
@@ -200,6 +196,36 @@ async fn socket_matches_core() {
     }
     assert!(matches!(last, Some(Event::Removed { topic, .. }) if topic == series));
     a_slow_subscriber_ends_behind().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_publish_without_owner_lands_on_the_callers_topic() {
+    let served = serve();
+    let mut client = served.client("/p/s").await;
+    client
+        .call(
+            "declare",
+            params(
+                json!({"name": "report", "schema": schema("State", json!({"type": "integer"}))}),
+            ),
+        )
+        .await
+        .expect("declare");
+    client
+        .call("publish", params(json!({"name": "report", "value": 5})))
+        .await
+        .expect("publish");
+    let entry = served
+        .hub
+        .latest(&path("/"), &at("/p/s:report"))
+        .expect("latest")
+        .expect("an entry");
+    assert_eq!(entry.value, json!(5));
+    let given = client
+        .call("latest", params(json!({"name": "report", "owner": "/p/s"})))
+        .await
+        .expect("latest");
+    assert_eq!(given, serde_json::to_value(Some(&entry)).expect("json"));
 }
 
 #[test]
@@ -234,14 +260,26 @@ fn the_description_names_the_seven_calls() {
                 .map(|p| (c.name.as_str(), p.name.as_str()))
         })
         .collect();
-    assert_eq!(optional, [("subscribe", "after")]);
+    assert_eq!(
+        optional,
+        [
+            ("declare", "owner"),
+            ("publish", "owner"),
+            ("remove", "prefix"),
+            ("schema", "owner"),
+            ("latest", "owner"),
+            ("range", "owner"),
+            ("subscribe", "owner"),
+            ("subscribe", "after"),
+        ]
+    );
 }
 
 /// A subscriber that never reads ends with `Refused("Behind")`.
 async fn a_slow_subscriber_ends_behind() {
     let served = serve();
     let me = path("/proj/agent");
-    let topic = path("/proj/agent/t");
+    let topic = at("/proj/agent:t");
     served
         .hub
         .declare(
@@ -253,7 +291,7 @@ async fn a_slow_subscriber_ends_behind() {
     let mut stream = served
         .client("/proj/agent")
         .await
-        .stream("subscribe", params(json!({"path": "/proj"})))
+        .stream("subscribe", params(json!({"owner": "/proj"})))
         .await
         .expect("stream");
     let big = "x".repeat(1024);
@@ -284,7 +322,7 @@ async fn a_slow_subscriber_ends_behind() {
 async fn a_closed_stream_frees_its_pump() {
     let served = serve();
     let me = path("/proj/agent");
-    let topic = path("/proj/agent/t");
+    let topic = at("/proj/agent:t");
     served
         .hub
         .declare(
@@ -297,7 +335,7 @@ async fn a_closed_stream_frees_its_pump() {
     let mut stream = served
         .client("/proj/agent")
         .await
-        .stream("subscribe", params(json!({"path": "/proj"})))
+        .stream("subscribe", params(json!({"owner": "/proj"})))
         .await
         .expect("stream");
     stream.next().await.expect("an item").expect("not a fault");
@@ -319,7 +357,7 @@ async fn a_closed_stream_frees_its_pump() {
     let mut stream = served
         .client("/proj/agent")
         .await
-        .stream("subscribe", params(json!({"path": "/proj"})))
+        .stream("subscribe", params(json!({"owner": "/proj"})))
         .await
         .expect("stream");
     loop {
@@ -337,13 +375,13 @@ async fn bad_params_are_malformed() {
     client
         .call(
             "declare",
-            params(json!({"topic": "/proj/agent/t", "schema": schema("Series", json!({"type": "integer"}))})),
+            params(json!({"name": "t", "schema": schema("Series", json!({"type": "integer"}))})),
         )
         .await
         .expect("declare");
     for (method, p) in [
-        ("schema", json!({"topic": "/proj/agent/t", "version": 0})),
-        ("latest", json!({"topic": "nope"})),
+        ("schema", json!({"name": "t", "version": 0})),
+        ("latest", json!({"name": "/proj/agent/t"})),
     ] {
         let got = fault(client.call(method, params(p)).await);
         assert!(
@@ -354,7 +392,7 @@ async fn bad_params_are_malformed() {
     let empty = client
         .call(
             "range",
-            params(json!({"topic": "/proj/agent/t", "span": {"from": 10, "to": 5}})),
+            params(json!({"name": "t", "span": {"from": 10, "to": 5}})),
         )
         .await
         .expect("range");
@@ -377,22 +415,19 @@ async fn a_call_that_panics_answers_failed() {
     client
         .call(
             "declare",
-            params(json!({"topic": "/proj/agent/t", "schema": schema("Series", json!({"type": "integer"}))})),
+            params(json!({"name": "t", "schema": schema("Series", json!({"type": "integer"}))})),
         )
         .await
         .expect("declare");
     let got = fault(
         client
-            .call(
-                "publish",
-                params(json!({"topic": "/proj/agent/t", "value": 1})),
-            )
+            .call("publish", params(json!({"name": "t", "value": 1})))
             .await,
     );
     assert!(matches!(got, Fault::Failed(_)), "{got:?}");
     // The connection, and the hub, still serve.
     let latest = client
-        .call("latest", params(json!({"topic": "/proj/agent/t"})))
+        .call("latest", params(json!({"name": "t"})))
         .await
         .expect("latest");
     assert_eq!(latest, json!(null));

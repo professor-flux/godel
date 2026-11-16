@@ -20,7 +20,7 @@ core's calls on the socket (§5). `godel daemon` wires them into a running hub.
 Hub {
   declare   : Caller × Topic × Schema        → Version | Refused | Failed
   publish   : Caller × Topic × Value         → Entry   | Refused | Failed
-  remove    : Caller × Path                  → [Topic] | Refused | Failed
+  remove    : Caller × Path × Name?          → [Topic] | Refused | Failed
   schema    : Caller × Topic × Version       → Schema  | Refused | Failed
   latest    : Caller × Topic                 → Entry?  | Refused | Failed
   range     : Caller × Topic × Span          → [Entry] | Refused | Failed
@@ -28,7 +28,7 @@ Hub {
 }
 
 Caller  = Path
-Topic   = Path
+Topic   { owner : Path, name : Name }
 Kind    = State | Series
 Version = ℕ
 Seq     = ℕ
@@ -49,9 +49,11 @@ Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
 |---|---|
 | `Path`, `parent(p)` | wire's `Path` ([wire](../../wire/docs/design.md)), as the [system design](../../docs/design.md#workspaces) defines it; the hub reads nothing else into a path |
 | `Caller` | the path the call is made as; the user is `/` |
+| `Topic` | a topic, named by the node that owns it and its name there; two topics are one when both their owner and name are; written `<owner>:<name>` in logs and errors, as `/a/b:memory/x` |
+| `Name` | wire's `Name`: one segment or more, as `report` or `memory/x`, never a path; a name is at or below another by whole segments, so `memory/x` is below `memory` and `memory2` is not |
 | `Shape` | a JSON Schema the value must satisfy |
 | `Value` | a JSON value |
-| `Version` | one declared shape of a topic, numbered from 1 at its path's first declare |
+| `Version` | one declared shape of a topic, numbered from 1 at the topic's first declare |
 | `Seq` | the number the hub gives each `Declared`, `Published` and `Removed`; it only rises, may skip, and no two events share one |
 | `Time` | an instant on the hub's clock, in nanoseconds since the Unix epoch; an entry's `time` is when the hub accepted it |
 | `Span` | the times from `from`, included, to `to`, excluded |
@@ -69,24 +71,27 @@ Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
 | `Ahead` | a subscribe from a `Seq` the hub has not reached |
 | `Failed` | the hub could not complete the call, and changed nothing |
 
-- **A topic's kind is fixed by its path's first declare.** A declare whose
+- **A topic's kind is fixed by its first declare.** A declare whose
   shape differs from the current version's, compared as JSON values, makes a
   new version, even if an older version had that shape; one with the current
   shape returns the current version and makes no event.
-- **A removed topic is gone.** `remove` ends every topic at or below its
-  path, and answers them, none if it found none. No call shows a removed
-  topic again, nor any version or entry it had: `schema`, `latest`, `range`
-  and `publish` answer `Undeclared`, and a subscription leaves it out. Each
-  live subscriber at or above a removed topic hears its `Removed`, and a
-  resumed one hears the `Removed` of each such removal after its `Seq`.
-- **A declare at a removed path starts a fresh topic,** with no entries, under
-  the version after the path's last, of the kind its path's first declare
-  fixed. A `(Topic, Version)` names one shape for ever, so a reader that kept
-  a schema is never wrong about it.
+- **A removed topic is gone.** `remove` ends every topic of exactly its
+  owner whose name is at or below its prefix, or every topic of that owner
+  with no prefix, and answers them, none if it found none; topics of an owner
+  below it are not its. No call shows a removed topic again, nor any version
+  or entry it had: `schema`, `latest`, `range` and `publish` answer
+  `Undeclared`, and a subscription leaves it out. Each live subscriber at or
+  above a removed topic's owner hears its `Removed`, and a resumed one hears
+  the `Removed` of each such removal after its `Seq`.
+- **A declare of a removed topic starts it fresh,** with no entries, under
+  the version after its last, of the kind its first declare fixed. A
+  `(Topic, Version)` names one shape for ever, so a reader that kept a schema
+  is never wrong about it.
 - **An entry names the version it was written under;** `schema` gives that
   version's shape to any reader, until its topic is removed.
 - **A state topic keeps its latest entry; a series keeps every entry.**
-- **A subscription covers every topic at or below its path.** With no `Seq` it
+- **A subscription covers every topic whose owner is at or below its path.**
+  With no `Seq` it
   sends, per topic, the `Declared` of the current version and, for a state,
   its entry; with a `Seq` it sends every held event after it, `Removed`
   included, and each topic's current `Declared`. Either way it adds the
@@ -101,11 +106,20 @@ Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
   `Live`'s included.
 
 **On the wire** ([wire](../../wire/docs/design.md)). The core's `describe()`
-is the hub's `Describe`: it offers the seven calls by these names, with params
-named `topic`, `schema`, `value`, `version`, `span`, `path` and, for
-`subscribe`'s `Seq`, `after`, the only optional one. `subscribe` is a stream
-whose items are `Event`s. `Hub::call` makes one call by its name and params,
-and answers a value, a stream, or a `Fault`.
+is the hub's `Describe`: it offers the seven calls by these names. A call on
+one topic takes its `name` and an optional `owner`; `remove` takes a
+required `owner`, so a bare `remove` is a usage error and never takes all
+of the caller's topics, and an optional `prefix`, a `Name`; `subscribe` an
+optional `owner` and, for its `Seq`, an optional `after`. The other params
+are `schema`, `value`, `version` and `span`, each required. A missing
+`owner` is the caller, so a part names its own topics by name alone
+(`owner_defaults_to_caller`). A `Topic` is
+`{"owner": "/a/b", "name": "memory/x"}`. `subscribe` is a stream whose items
+are `Event`s. `Hub::call` makes one call by its name and params, and answers
+a value, a stream, or a `Fault`; a `name` written with a leading `/` answers
+`Malformed(BadParams, …)` with wire's text, which names the owner form, so a
+caller that writes a topic as a path is told how to write it
+(`leading_slash_name_is_refused_with_hint`).
 
 | hub | wire |
 |---|---|
@@ -126,11 +140,11 @@ only one a test can tell to fail.
 |---|---|---|
 | **Schema first** | No subscriber receives an entry before the `Declared` of its version. Serves invariant 3 ([system](../../docs/design.md)). | `schema_first` |
 | **Nothing is edited** | An accepted entry is never changed. A series loses none; a state's entry is only replaced by a newer one. Serves invariant 3. | `nothing_is_edited` |
-| **A removed topic is gone** | After a `remove`, no call shows the topics it ended, nor any version or entry of theirs; every subscriber at or above one hears its `Removed`, live or on resume. | `a_removed_topic_is_gone` |
-| **A removed path starts fresh** | A declare at a removed path makes a topic with no entries and none of the old versions, under the next version, and refuses another kind. | `a_removed_path_starts_fresh` |
+| **A removed topic is gone** | After a `remove`, no call shows the topics it ended, nor any version or entry of theirs; every subscriber at or above one's owner hears its `Removed`, live or on resume. | `a_removed_topic_is_gone` |
+| **A removed topic starts fresh** | A declare of a removed topic makes it again with no entries and none of the old versions, under the next version, and refuses another kind. | `a_removed_topic_starts_fresh` |
 | **Access follows the tree** | Every call is checked against the access rule before it touches anything, and a refused call changes nothing. Serves invariant 4. | `access` |
 | **Every value fits** | An accepted value satisfies the shape of the version it names. | `every_value_fits_its_version` |
-| **Kind is fixed** | A path's kind never changes, across its removals too. | `kind_is_fixed`, `a_removed_path_starts_fresh` |
+| **Kind is fixed** | A topic's kind never changes, across its removals too. | `kind_is_fixed`, `a_removed_topic_starts_fresh` |
 | **One order** | `Seq` only rises and no two events share one; every stream delivers in `Seq` order. | `one_order` |
 | **Resume has no gap** | A subscription after `s` gets every held event after `s`, then `Live`. | `resume_has_no_gap` |
 | **Publish never waits** | A subscriber that does not read never delays a publish; its stream ends with `Behind` instead. | `publish_never_waits_on_a_slow_subscriber` |
@@ -140,18 +154,26 @@ only one a test can tell to fail.
 
 ## 3. Behaviour
 
-**Imports.** No other part; from wire, `Path`, `Fault`, its `Kind`, `decode`
-and the description types.
+**Imports.** No other part; from wire, `Path`, `Name`, `Topic`, `Fault`, its
+`Kind`, `decode` and the description types.
 
 **Access.** A caller `c` has the workspace `w = parent(c)`, and paths compare
-as the [system design](../../docs/design.md#workspaces) says. A write reaches
-only below its caller, so no topic is `/` and only the user writes a topic of
-one segment.
+as the [system design](../../docs/design.md#workspaces) says. Access is
+decided by a topic's owner, or by the owner a `remove` or `subscribe` names;
+the name plays no part.
 
 ```
-reads  : schema, latest, range, subscribe   reach a path at or below w
-writes : declare, publish, remove           reach a topic or path below c
+reads  : schema, latest, range, subscribe   owner at or below w
+writes : declare, publish, remove           owner at or below c,
+                                            or owner = w when w is not /
 ```
+
+So a session writes its own topics and its project's, and reads its
+project's and every sibling's; a process below a session writes its own and
+its session's, not the project's. Only the user, `/`, writes the topics of
+`/`: a caller directly under `/` has `w = /` and is refused there. Shared
+means shared: any caller that reaches an owner may declare, publish and
+remove any of its topics. Guard: `access`.
 
 A call is checked in this order, and the first failure is its refusal:
 
@@ -174,13 +196,13 @@ every check passes, so it never hides a refusal
 | `declare` of a new topic | makes version 1; sends `Declared` |
 | `declare` with the current shape | returns the current version; sends nothing |
 | `declare` with a new shape, same kind | makes the next version; sends `Declared` |
-| `declare` at a removed path, same kind | makes the version after the path's last, whatever its shape; sends `Declared` |
+| `declare` of a removed topic, same kind | makes the version after its last, whatever its shape; sends `Declared` |
 | `publish` | stamps `seq`, `time` and the current version; a state replaces its entry, a series appends; sends `Published` |
-| `remove` | stamps one `seq` per topic at or below the path, in path order, segment by segment; saves them all at once; sends a `Removed` for each; with none, saves and sends nothing |
+| `remove` | stamps one `seq` per present topic of exactly the owner whose name is at or below the prefix, or per topic of the owner with none, in name order, segment by segment; saves them all at once; sends a `Removed` for each; with none, saves and sends nothing (`remove_takes_exact_owner_and_name_prefix`) |
 | `latest` | returns a state's entry or a series' last; none if nothing is published yet |
 | `range` | returns a series' entries whose `time` is in the span, in `Seq` order |
 | an event is accepted | asks the store and the clock all it needs, then saves, then sends; only a saved event reaches a subscriber, and nothing after the save can fail |
-| `subscribe` | listens for live events before reading what is held, and drops live events at or below the `Seq` its `Live` carries, and those outside its path, so nothing falls between the two |
+| `subscribe` | listens for live events before reading what is held, and drops live events at or below the `Seq` its `Live` carries, and those of an owner not at or below its path, by whole segments, so nothing falls between the two (`subscribe_reaches_owner_subtree`) |
 | the live port reports a listener `Behind` or `Closed` | ends its stream with that `End` |
 
 Every call runs under one lock the core holds, so saving and sending an event,
@@ -202,7 +224,7 @@ Datastore {
   version : Topic × Version → Schema?
   latest  : Topic → Entry?
   range   : Topic × Span → [Entry]
-  topics  : Path → [Topic]
+  topics  : Path × Name? → [Topic]
   held    : Path × Seq? → Held
   save    : Change → ()
 }
@@ -221,13 +243,13 @@ Clock    { now : → Time }
 
 | term | definition |
 |---|---|
-| present | a topic's versions and entries saved after its path's last removal; a topic is removed while it has none |
+| present | a topic's versions and entries saved after its last removal; a topic is removed while it has none |
 | `head` | the last `Seq` saved, `0` before any |
-| `current` | the path's newest version, with the `Seq` of its `Declared`: `Present` while the topic is, `Removed` once it is removed |
+| `current` | the topic's newest version, with the `Seq` of its `Declared`: `Present` while the topic is, `Removed` once it is removed |
 | `version`, `latest`, `range` | read the present only |
 | `range` | the entries in the span, in `Seq` order |
-| `topics` | every present topic at or below the path |
-| `held` | every present version of every topic at or below the path, and, with a `Seq`, every present entry and every removal after it, or with none, each present state topic's entry; the core picks from it what a subscription sends |
+| `topics` | every present topic of exactly the owner whose name is at or below the name given, by whole segments, or every present topic of the owner with none |
+| `held` | every present version of every topic whose owner is at or below the path, by whole segments, and, with a `Seq`, every present entry and every removal after it, or with none, each present state topic's entry; the core picks from it what a subscription sends |
 | `save` | makes the whole change or none of it; `Replace` is the core's order for a state, and replaces only its present entry, `Append` for a series; `Remove` keeps every row and marks each topic removed at its `Seq` |
 | `send` | gives the event to every listener without waiting on any; with none, it does nothing |
 | `listen` | a listener that hears every event sent after it was made |
@@ -249,13 +271,14 @@ Clock    { now : → Time }
 | **A removal deletes nothing** | A `Remove`, and a `Replace` in a topic's fresh start, delete no row of the file, so a removal hides a topic and keeps its history. Serves invariant 3. | `hub-datastore-sqlite`: `a_removal_deletes_nothing` |
 | **A save is whole** | A save that fails leaves the file as it was. | `hub-datastore-sqlite`: `a_failed_save_changes_nothing` |
 | **The file keeps a log** | `open` makes the file write ahead to a log, or fails. | `hub-datastore-sqlite`: `open_without_a_log_fails` |
+| **A one-path file is moved once, whole** | `open` of a file that keeps each topic as one path moves every topic to an owner and a name, split as §6 says, in the one transaction that makes the tables, keeping every `Seq`, time, version, entry and removal, so `head`, version numbering and resumed subscriptions carry on; a file whose topics have owners is left as it is. A move that fails leaves the file as it was and `open` fails with the reason, so the daemon refuses to start. | `hub-datastore-sqlite`, in `tests/migrate.rs`: `splits_old_paths`, `keeps_seq_versions_and_removals`, `second_open_is_a_no_op`, `failed_migration_leaves_old_store` |
 | **A save outlives a power cut** | A save that returned is on disk, so a power cut or system crash loses none, and no `Seq` a subscriber saw is handed out again. | `hub-datastore-sqlite`: `each_commit_is_synced_to_the_log` (the setting only; §6) |
 | **A listener hears what follows** | A listener hears what is sent after it was made, and nothing sent before. | `hub-live-tokio`: `a_listener_hears_what_is_sent_after_it` |
 | **Past the bound is `Behind`** | A listener that leaves `BOUND` events unheard still hears the first; one that leaves more hears `Behind`. | `hub-live-tokio`: `a_listener_past_the_bound_is_behind` |
 | **A dropped live is `Closed`** | A listener of a dropped `Broadcast` hears `Closed`. | `hub-live-tokio`: `a_listener_of_a_dropped_live_is_closed` |
 | **The clock is the wall clock** | `now` is the system's time since the Unix epoch, in nanoseconds. | `hub-clock-system`: `now_is_the_wall_clock_in_nanoseconds` |
-| **The socket speaks the contract** | Over the socket, `declare`, `publish`, `latest`, `schema` and a non-empty `range` answer as the same calls on the core, `remove` answers the topics it ended and they read as removed, a refusal arrives by name and text, a subscription's events arrive as the core's, and a subscriber that does not read ends with `Refused("Behind", …)`. | `hub-rpc-socket`: `socket_matches_core` |
-| **The description is the contract's** | The `Describe` names the seven calls in contract order, `subscribe` a stream, and `after` its only optional param. | `hub-rpc-socket`: `the_description_names_the_seven_calls` |
+| **The socket speaks the contract** | Over the socket, `declare`, `publish`, `latest`, `schema` and a non-empty `range` answer as the same calls on the core, `remove` answers the topics it ended and they read as removed, a refusal arrives by name and text, a subscription's events arrive as the core's, a call with no `owner` lands on the caller's own topic, and a subscriber that does not read ends with `Refused("Behind", …)`. | `hub-rpc-socket`: `socket_matches_core`, `a_publish_without_owner_lands_on_the_callers_topic` |
+| **The description is the contract's** | The `Describe` names the seven calls in contract order, `subscribe` a stream, and `owner`, `prefix` and `after` its only optional params. | `hub-rpc-socket`: `the_description_names_the_seven_calls` |
 | **Bad params are malformed** | A call whose params do not decode answers `Malformed(BadParams, …)`. | `hub-rpc-socket`: `bad_params_are_malformed` |
 | **A closed stream frees its pump** | A stream whose caller closed frees its pump, and a new subscriber still reaches `Live`. | `hub-rpc-socket`: `a_closed_stream_frees_its_pump` |
 | **A panic answers `Failed`** | A call that panics answers `Failed`, and the connection serves the next call. | `hub-rpc-socket`: `a_call_that_panics_answers_failed` |
@@ -266,6 +289,9 @@ Clock    { now : → Time }
   hub believes it, so access stops mistakes, not a process that lies about
   where it is. Deferred: `Caller` becomes a pass the hub can verify.
 - **A series keeps every entry, and nothing bounds it.**
+- **An owner is taken as given.** The hub never knew the tree, so it does
+  not check that an owner names a live node; a write to an owner no node
+  holds is accepted if the access rule allows it.
 - **A subscriber of a quiet path that does not read is ended by traffic
   elsewhere,** since `hub-live-tokio` counts its bound over all topics.
 - **A resumed subscription sees only a state's current entry,** not the ones
@@ -289,10 +315,23 @@ Clock    { now : → Time }
 - **A removed topic's rows stay in the file,** so a removal frees no space,
   as a series' entries already do not.
 - **The user can remove a topic another part keeps,** such as the kept tree
-  at `/workspaces` or a live view at `/mux-<name>`, since the hub reads
-  nothing into a path and so cannot tell one apart. Default: accepted, the
+  at `/:workspaces` or a live view at `/:mux-<name>`, since the hub reads
+  nothing into a name and so cannot tell one apart. Default: accepted, the
   user's call, like any write at `/`.
-- **A hub built before `remove` shows removed topics again** if it opens a
-  file this one wrote, since the file names no version of its own tables.
+- **A one-path topic's owner is read from its segments.**
+  `hub-datastore-sqlite`'s `open` starts the name at the first segment that
+  is one of the bridge's name heads (`status`, `turn`, `usage`, `report`,
+  `tasks`, `conversation`, `memory`, `facts`), with all before it the owner,
+  so `/godel/memory/x` is `/godel:memory/x`. A path with no such segment
+  takes the longest leading run of segments of 8 characters of `a-z0-9` as
+  node ids, the owner, and the rest as the name; a path of ids alone is its
+  parent's topic named by its last segment, and `open` logs it once the move
+  is committed. In such a path, a name whose first segment has the id shape
+  is read as part of the owner, and an old-level session's topic with no
+  head, such as `/godel/features`, goes to owner `/`. Only this split reads
+  segments so; no call reads a name into an owner.
+- **A hub that keeps a topic as one path cannot use a file this one wrote,**
+  since the file names no version of its own tables: it finds no `topic`
+  column, and its calls on topics fail. No test opens a file so.
 - **A resumed subscriber hears every removal after its `Seq`,** one per life
-  a path ended, though each says only to drop what it holds of the topic.
+  a topic ended, though each says only to drop what it holds of the topic.

@@ -1,7 +1,7 @@
 # wire — design
 
 wire is the call format every part of godel speaks, and the shapes the parts
-share: a path, a call's answer, and the one description of a part's calls from
+share: a path, a hub topic, a call's answer, and the one description of a part's calls from
 which its server, the command line and agent tools are built. It sits below
 every part and holds no state or behaviour of its own
 ([system design](../../docs/design.md)).
@@ -15,6 +15,8 @@ no I/O.
 ```
 Path     = [Segment]
 Segment  = a name, as the system design defines it
+Name     = [Segment], at least one
+Topic    { owner : Path, name : Name }
 
 Request  { id : Id, method : Name, params : { caller : Path, … } }
 Reply    = Result(Id, Value) | Error(Id?, Fault)
@@ -33,6 +35,8 @@ build    : Build → Matched(Build) | Mismatch(Build)
 | term | definition |
 |---|---|
 | `Path`, `Segment` | as the [system design](../../docs/design.md#workspaces) defines them; wire holds the one type every part uses |
+| `Name` | a hub topic's key under its owner, such as `report` or `memory/x`; never a `Path` and never compared to the tree, so it has no leading `/` |
+| `Topic` | a hub topic: the node that owns it and its name there; wire holds it because the parts that write topics depend on wire, not the hub |
 | `Request` | a JSON-RPC 2.0 request; `method` is the call's name as its part's contract names it, `params` are named, and `caller` is always among them |
 | `Reply` | a JSON-RPC 2.0 response: the call's value, or a fault; a fault to a request whose id could not be read has none |
 | `Note` | a JSON-RPC 2.0 notification sent after a stream call's `Result`: `item` with one value, or `end`, with the fault that ended the stream if one did |
@@ -68,6 +72,7 @@ says so.
 | guarantee | statement | guard |
 |---|---|---|
 | **One path rule** | A path parses only as the system design says, and prints as it parsed. | `only_segments_make_a_path`, `a_segment_is_exactly_the_rule`, `a_path_is_exactly_segments`, `the_schema_pattern_is_the_rule`, `paths_compare_by_whole_segments`, `parse_round_trips` |
+| **One topic rule** | A name parses only as one segment or more joined by `/`, prints as it parsed, and compares by whole segments; one that starts with `/` is refused with a hint naming the owner flag; a topic encodes to its owner and its name. | `name_round_trips`, `name_refuses`, `name_prefix_is_whole_segments`, `name_schema_pattern_matches_parse`, `topic_json_shape`, `topics_order_by_owner_then_name` |
 | **Faults round-trip** | Every fault encodes to its JSON-RPC error and decodes back to the same fault; no refusal decodes as a failure, and every other error code decodes as a failure. | `faults_round_trip`, `every_other_code_is_a_failure`, `a_refusal_without_its_name_is_a_failure` |
 | **Values round-trip** | Every shared shape, bytes of any size included, encodes to the JSON below and decodes back the same. | `values_round_trip`, `messages_round_trip`, `requests_round_trip`, `messages_are_the_lines_the_design_shows` |
 | **A bad request is answered as JSON-RPC says** | Not JSON, not a request, a `null` id or a batch is answered as below; a notification is answered by nothing. | `a_bad_request_is_answered_as_the_design_says`, `wire-rpc-socket`: `notifications_and_a_last_line_without_newline` |
@@ -90,7 +95,7 @@ has no runtime directory of the user's.
 
 ```
 request   {"jsonrpc":"2.0","id":7,"method":"publish",
-           "params":{"caller":"/b","topic":"/a/state","value":{"x":1}}}
+           "params":{"caller":"/b","name":"state","value":{"x":1},"owner":"/a"}}
 refused   {"jsonrpc":"2.0","id":7,"error":{"code":1,
            "message":"the topic is outside your reach",
            "data":{"refused":"OutOfReach"}}}
@@ -119,6 +124,8 @@ No side sends a line past the limit: a client refuses to as
 | shape | JSON |
 |---|---|
 | `Path` | a string, `"/"` or `"/a/b"` |
+| `Name` | a string, `"report"` or `"memory/x"`, with no leading `/` |
+| `Topic` | `{"owner": "/a/b", "name": "memory/x"}`; written `/a/b:memory/x` in logs and errors only |
 | a record | an object of its named fields |
 | a sum | its variant's name alone when it carries nothing, as `"Running"`; else an object of one field, the name, holding what it carries, as `{"Exited":{"Exit":0}}` |
 | bytes | base64 chunks, as an array of strings, each decoding to at most 64 KiB |

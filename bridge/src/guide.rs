@@ -45,7 +45,6 @@ fn doing(sibling: &Sibling, statuses: &BTreeMap<Path, Status>) -> String {
 /// gave nothing, and each listed sibling's status.
 pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, Status>) -> String {
     let mut page = String::new();
-    let at = shell_words::quote(&session.to_string()).into_owned();
     let parent = session.path().parent();
     let mut line = |text: &str| {
         page.push_str(text);
@@ -96,7 +95,7 @@ pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, 
             line(&format!("  and {} more, {running} running", rest.len()));
         }
         if !place.siblings.is_empty() {
-            line("  read one's last report: godel hub latest SESSION_PATH/report");
+            line("  read one's last report: godel hub latest report --owner SESSION_PATH");
         }
         line("");
     }
@@ -108,46 +107,48 @@ pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, 
             "  Read anything at or below {parent}: your project and every session in it."
         ));
     }
-    // A session in a project also controls its project's plain processes.
-    let more = if parent.is_root() { "." } else { "," };
-    line(&format!(
-        "  Change only what is below {session}: your own topics, and processes you start{more}"
-    ));
-    if !parent.is_root() {
+    // A session in a project also writes its project's topics and controls
+    // its project's plain processes.
+    if parent.is_root() {
+        line(&format!(
+            "  Change only your own topics and what is below {session}: processes you start."
+        ));
+    } else {
+        line(&format!(
+            "  Change only your project's topics, your own, and what is below {session}: processes you start,"
+        ));
         line("  and start, run, rename or end your project's plain processes.");
     }
     line("");
+    // Each call names its topic, and the hub takes the caller as its owner.
     line("What to publish, from your shell");
     line("  report, when a turn of real work ends; needs_you is what the user must do, or empty:");
-    line(&format!(
-        r#"    godel hub publish {at}/report '{{"summary":"...","produced":"...","checks":"...","needs_you":"..."}}'"#
-    ));
-    line("  tasks, whenever your plan changes; the whole list, each todo, doing, blocked or done:");
-    line(&format!(
-        r#"    godel hub publish {at}/tasks '{{"tasks":[{{"title":"...","state":"todo"}}]}}'"#
-    ));
-    line("  memory, anything a later session would otherwise have to rediscover; one topic each,");
-    line("  declared first, and published as deleted once it is stale or repeated:");
-    line(&format!(
-        r#"    godel hub declare {at}/memory/NAME '{{"kind":"State","shape":{{"type":"object"}}}}'"#
-    ));
-    line(&format!(
-        r#"    godel hub publish {at}/memory/NAME '{{"title":"...","text":"..."}}'"#
-    ));
-    line(&format!(
-        r#"    godel hub publish {at}/memory/NAME '{{"deleted":true}}'"#
-    ));
-    line("  facts, when the user asks for the same thing twice; keep each current:");
-    line(&format!(
-        r#"    godel hub declare {at}/facts/NAME '{{"kind":"State","shape":{{"type":"object"}}}}'"#
-    ));
-    line(&format!(
-        r#"    godel hub publish {at}/facts/NAME '{{...}}'"#
-    ));
-    line("");
-    line("More");
     line(
-        "  godel hub --help and godel workspaces --help; add --help after any call for its detail.",
+        r#"    godel hub publish report '{"summary":"...","produced":"...","checks":"...","needs_you":"..."}'"#,
+    );
+    line("  tasks, whenever your plan changes; the whole list, each todo, doing, blocked or done:");
+    line(r#"    godel hub publish tasks '{"tasks":[{"title":"...","state":"todo"}]}'"#);
+    line(
+        "  memory, what a later session would otherwise rediscover; one topic each, declared first, deleted once stale:",
+    );
+    line(r#"    godel hub declare memory/NAME '{"kind":"State","shape":{"type":"object"}}'"#);
+    line(r#"    godel hub publish memory/NAME '{"title":"...","text":"..."}'"#);
+    line(r#"    godel hub publish memory/NAME '{"deleted":true}'"#);
+    line("  facts, when the user asks for the same thing twice; keep each current:");
+    line(r#"    godel hub declare facts/NAME '{"kind":"State","shape":{"type":"object"}}'"#);
+    line(r#"    godel hub publish facts/NAME '{...}'"#);
+    if !parent.is_root() {
+        let project = shell_words::quote(&parent.to_string()).into_owned();
+        line(&format!(
+            "  your project's memory and facts, which any session in it may write or remove: add --owner {project}, as in"
+        ));
+        line(&format!(
+            r#"    godel hub publish memory/NAME '{{"title":"...","text":"..."}}' --owner {project}"#
+        ));
+    }
+    line("");
+    line(
+        "More: godel hub --help and godel workspaces --help; add --help after any call for its detail.",
     );
     page
 }

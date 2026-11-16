@@ -5,21 +5,31 @@
 use std::num::NonZeroU64;
 
 use hub::{
-    Change, Current, Datastore, Entry, Held, Kind, Path, Schema, Seq, Span, Standing, Time, Version,
+    Change, Current, Datastore, Entry, Held, Kind, Name, Path, Schema, Seq, Span, Standing, Time,
+    Topic, Version,
 };
 use hub_datastore_sqlite::Sqlite;
 use serde_json::json;
 
-fn series() -> Path {
-    Path::parse("/w/p/series").unwrap()
+/// The topic `name` of `owner`.
+fn t(owner: &str, name: &str) -> Topic {
+    Topic::new(Path::parse(owner).unwrap(), Name::parse(name).unwrap())
 }
 
-fn state() -> Path {
-    Path::parse("/w/p/state").unwrap()
+fn owner() -> Path {
+    Path::parse("/w/p").unwrap()
 }
 
-fn gone() -> Path {
-    Path::parse("/w/p/gone").unwrap()
+fn series() -> Topic {
+    t("/w/p", "series")
+}
+
+fn state() -> Topic {
+    t("/w/p", "state")
+}
+
+fn gone() -> Topic {
+    t("/w/p", "gone")
 }
 
 fn v1() -> Version {
@@ -36,7 +46,7 @@ fn rows(file: &std::path::Path) -> [i64; 3] {
     })
 }
 
-fn declare(topic: &Path, seq: u64, kind: Kind) -> Change {
+fn declare(topic: &Topic, seq: u64, kind: Kind) -> Change {
     Change::Declare(
         topic.clone(),
         Current {
@@ -65,7 +75,7 @@ type Seen = (
     [Option<Standing>; 3],
     [Option<Entry>; 2],
     Vec<Entry>,
-    Vec<Path>,
+    Vec<Topic>,
     Held,
     Held,
 );
@@ -87,7 +97,7 @@ fn seen(store: &Sqlite) -> Seen {
             store.latest(&state()).unwrap(),
         ],
         store.range(&series(), span).unwrap(),
-        store.topics(&Path::root()).unwrap(),
+        store.topics(&owner(), None).unwrap(),
         store.held(&Path::root(), None).unwrap(),
         store.held(&Path::root(), Some(Seq(0))).unwrap(),
     )
@@ -122,7 +132,7 @@ fn saved_survives_reopen() {
         store.current(&gone()).unwrap(),
         Some(Standing::Removed(_))
     ));
-    assert_eq!(store.topics(&Path::root()).unwrap().len(), 2);
+    assert_eq!(store.topics(&owner(), None).unwrap().len(), 2);
     let resumed = store.held(&Path::root(), Some(Seq(0))).unwrap();
     assert_eq!(resumed.removals, vec![(gone(), Seq(8))]);
 
@@ -142,7 +152,7 @@ fn the_file_refuses_edits() {
     assert!(plain.execute("UPDATE entries SET value = '9'", []).is_err());
     assert!(
         plain
-            .execute("DELETE FROM entries WHERE topic = '/w/p/series'", [])
+            .execute("DELETE FROM entries WHERE name = 'series'", [])
             .is_err()
     );
     assert!(
@@ -175,7 +185,7 @@ fn a_removal_deletes_nothing() {
         Some(Standing::Removed(_))
     ));
     assert_eq!(store.latest(&series()).unwrap(), None);
-    assert!(store.topics(&Path::root()).unwrap().is_empty());
+    assert!(store.topics(&owner(), None).unwrap().is_empty());
 
     // A fresh start's entry replaces only its own present.
     let v2 = Version(NonZeroU64::new(2).unwrap());
@@ -241,4 +251,98 @@ fn open_without_a_log_fails() {
 fn open_in_a_missing_dir_fails() {
     let dir = tempfile::tempdir().unwrap();
     assert!(Sqlite::open(&dir.path().join("missing").join("hub.db")).is_err());
+}
+
+/// The topics of a `held`'s versions, entries and removals, each sorted.
+fn held_topics(held: &Held) -> [Vec<Topic>; 3] {
+    let mut versions: Vec<Topic> = held.versions.iter().map(|(t, _)| t.clone()).collect();
+    let mut entries: Vec<Topic> = held.entries.iter().map(|(t, _)| t.clone()).collect();
+    let mut removals: Vec<Topic> = held.removals.iter().map(|(t, _)| t.clone()).collect();
+    versions.sort();
+    entries.sort();
+    removals.sort();
+    [versions, entries, removals]
+}
+
+#[test]
+fn owner_subtree_respects_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Sqlite::open(&dir.path().join("hub.db")).unwrap();
+    let (x, y, z) = (t("/a", "x"), t("/a/b", "y"), t("/ab", "z"));
+    let (gone_y, gone_z) = (t("/a/b", "gone"), t("/ab", "gone"));
+    for (seq, topic) in [&x, &y, &z, &gone_y, &gone_z].into_iter().enumerate() {
+        store
+            .save(declare(topic, seq as u64 + 1, Kind::State))
+            .unwrap();
+    }
+    for (seq, topic) in [(6, &x), (7, &y), (8, &z)] {
+        store
+            .save(Change::Replace(topic.clone(), entry(seq, 1)))
+            .unwrap();
+    }
+    store
+        .save(Change::Remove(vec![
+            (gone_y.clone(), Seq(9)),
+            (gone_z.clone(), Seq(10)),
+        ]))
+        .unwrap();
+
+    let a = Path::parse("/a").unwrap();
+    let mine = vec![x.clone(), y.clone()];
+    assert_eq!(
+        held_topics(&store.held(&a, None).unwrap()),
+        [mine.clone(), mine.clone(), vec![]]
+    );
+    assert_eq!(
+        held_topics(&store.held(&a, Some(Seq(0))).unwrap()),
+        [mine.clone(), mine, vec![gone_y.clone()]]
+    );
+    let all = vec![x, y, z];
+    assert_eq!(
+        held_topics(&store.held(&Path::root(), Some(Seq(0))).unwrap()),
+        [all.clone(), all, vec![gone_y, gone_z]]
+    );
+}
+
+#[test]
+fn name_prefix_respects_segments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Sqlite::open(&dir.path().join("hub.db")).unwrap();
+    let names = ["memory", "memory/x", "memory2", "report", "memory/gone"];
+    for (seq, name) in names.into_iter().enumerate() {
+        store
+            .save(declare(&t("/a", name), seq as u64 + 1, Kind::State))
+            .unwrap();
+    }
+    store
+        .save(declare(&t("/a/b", "memory/y"), 6, Kind::State))
+        .unwrap();
+    store
+        .save(Change::Remove(vec![(t("/a", "memory/gone"), Seq(7))]))
+        .unwrap();
+
+    let a = Path::parse("/a").unwrap();
+    let sorted = |mut topics: Vec<Topic>| {
+        topics.sort();
+        topics
+    };
+    let memory = Name::parse("memory").unwrap();
+    assert_eq!(
+        sorted(store.topics(&a, Some(&memory)).unwrap()),
+        vec![t("/a", "memory"), t("/a", "memory/x")]
+    );
+    assert_eq!(
+        sorted(store.topics(&a, None).unwrap()),
+        vec![
+            t("/a", "memory"),
+            t("/a", "memory/x"),
+            t("/a", "memory2"),
+            t("/a", "report")
+        ]
+    );
+    assert_eq!(
+        store.topics(&Path::parse("/a/b").unwrap(), None).unwrap(),
+        vec![t("/a/b", "memory/y")]
+    );
+    assert!(store.topics(&Path::root(), None).unwrap().is_empty());
 }

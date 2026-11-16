@@ -1,6 +1,6 @@
 //! The `tree` port of workspaces, on the hub over `wire-rpc-socket`: the
-//! kept tree is the state topic `/workspaces`, written as the user `/`, in
-//! the hub's contract types.
+//! kept tree is the state topic `workspaces` of owner `/`, written as the
+//! user `/`, in the hub's contract types.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -8,12 +8,17 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use wire::{Build, Fault, Path};
+use wire::{Build, Fault, Name, Path, Topic};
 use wire_rpc_socket::{Client, Error};
 use workspaces::ports::{Entry, Published, Reached, Tree};
 
-/// The topic the tree is kept at: one segment, so only the user writes it.
-const TOPIC: &str = "/workspaces";
+/// The topic the tree is kept at: owner `/`, so only the user writes it.
+fn topic() -> Topic {
+    match Name::parse("workspaces") {
+        Ok(name) => Topic::new(Path::root(), name),
+        Err(e) => unreachable!("`workspaces` is a name: {e}"),
+    }
+}
 
 /// How long `answers` waits before each try, so a hub that answers but
 /// refuses is called once in each wait, not at once again.
@@ -113,7 +118,9 @@ impl Tree for HubTree {
     async fn latest(&self, within: Duration) -> Reached<Option<Entry>> {
         reach("latest", within, async {
             let mut client = self.connect().await?;
-            let latest = ask(&mut client, "latest", json!({"topic": TOPIC})).await;
+            let Topic { owner, name } = topic();
+            let params = json!({"owner": owner, "name": name});
+            let latest = ask(&mut client, "latest", params).await;
             let entry: Option<hub::Entry> = match latest {
                 Err(missed) if missed.undeclared() => None,
                 latest => latest?,
@@ -121,7 +128,7 @@ impl Tree for HubTree {
             let Some(entry) = entry else {
                 return Ok(None);
             };
-            let params = json!({"topic": TOPIC, "version": entry.version});
+            let params = json!({"owner": owner, "name": name, "version": entry.version});
             let schema: hub::Schema = ask(&mut client, "schema", params).await?;
             Ok(Some(Entry {
                 version: entry.version.0.get(),
@@ -139,7 +146,8 @@ impl Tree for HubTree {
                 kind: hub::Kind::State,
                 shape: shape.clone(),
             };
-            let params = json!({"topic": TOPIC, "schema": schema});
+            let Topic { owner, name } = topic();
+            let params = json!({"owner": owner, "name": name, "schema": schema});
             let version: hub::Version = ask(&mut client, "declare", params).await?;
             Ok(version.0.get())
         })
@@ -149,7 +157,8 @@ impl Tree for HubTree {
     async fn publish(&self, value: &Value, within: Duration) -> Reached<Published> {
         reach("publish", within, async {
             let mut client = self.connect().await?;
-            let params = json!({"topic": TOPIC, "value": value});
+            let Topic { owner, name } = topic();
+            let params = json!({"owner": owner, "name": name, "value": value});
             match ask::<hub::Entry>(&mut client, "publish", params).await {
                 Err(missed) if missed.undeclared() => Ok(Published::Undeclared),
                 published => published.map(|_| Published::Taken),

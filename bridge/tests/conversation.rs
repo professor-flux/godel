@@ -102,7 +102,7 @@ fn a_start_and_a_prompt_keep_the_conversation() {
     let conversation = conversation();
     for moment in [Moment::Started, Moment::Prompted] {
         let (topic, value) = kept(&session(), &moment, Some(&conversation)).expect("kept");
-        assert_eq!(topic.to_string(), "/notes/conversation", "{moment:?}");
+        assert_eq!(topic.to_string(), "/notes:conversation", "{moment:?}");
         assert_eq!(
             value,
             json!({"id": ID, "transcript": TRANSCRIPT, "resuming": false})
@@ -175,10 +175,14 @@ fn the_conversation_is_declared() {
         .map(|(topic, _)| topic.to_string())
         .collect();
     assert!(
-        declared.contains(&"/notes/conversation".to_owned()),
+        declared.contains(&"/notes:conversation".to_owned()),
         "{declared:?}"
     );
-    assert_eq!(session().conversation().to_string(), "/notes/conversation");
+    assert_eq!(session().conversation().to_string(), "/notes:conversation");
+    // Every topic the bridge declares is the session's own.
+    for (topic, _) in bridge::declares(&session()) {
+        assert_eq!(topic.owner.to_string(), "/notes", "{topic}");
+    }
 }
 
 #[test]

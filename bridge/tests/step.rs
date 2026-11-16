@@ -1,11 +1,11 @@
 //! The bridge's rules, at the core's seam.
 
 use bridge::{
-    EVENTS, Entry, Held, LIMIT, Mark, Memory, Moment, Named, Session, Status, Step, Usage,
-    hook_by_id, is_hook, is_line, line_by_id, rules, step,
+    EVENTS, Entry, Failed, Held, LIMIT, Mark, Memory, Moment, Named, Session, Status, Step, Topics,
+    Usage, hook_by_id, is_hook, is_line, line_by_id, rules, run, step,
 };
 use serde_json::{Value, json};
-use wire::Path;
+use wire::{Name, Path, Topic};
 
 fn session() -> Session {
     Session::new(Path::parse("/notes").expect("a path")).expect("a session")
@@ -22,7 +22,7 @@ fn status_of(status: Status) -> Option<Entry> {
 /// The status a step publishes, last if it publishes more.
 fn published(step: &Step) -> Option<Status> {
     let (topic, value) = step.publish.last()?;
-    assert_eq!(topic.to_string(), "/notes/status");
+    assert_eq!(topic.to_string(), "/notes:status");
     Some(serde_json::from_value(value.clone()).expect("a status"))
 }
 
@@ -59,7 +59,7 @@ fn every_moment_gives_its_status() {
 fn a_prompt_marks_the_turn_before_the_status() {
     let step = step(&session(), &Moment::Prompted, &Held::default());
     let topics: Vec<_> = step.publish.iter().map(|(t, _)| t.to_string()).collect();
-    assert_eq!(topics, ["/notes/turn", "/notes/status"]);
+    assert_eq!(topics, ["/notes:turn", "/notes:status"]);
 }
 
 #[test]
@@ -320,9 +320,15 @@ fn told(held: &Held) -> String {
     bridge::told(&session(), None, held)
 }
 
-fn memory(name: &str, value: Value) -> (Path, Value) {
-    let topic = Path::parse(&format!("/notes/memory/{name}")).expect("a path");
-    (topic, value)
+fn memory(name: &str, value: Value) -> (Topic, Value) {
+    memory_of("/notes", name, value)
+}
+
+/// The memory `name` of `owner`.
+fn memory_of(owner: &str, name: &str, value: Value) -> (Topic, Value) {
+    let owner = Path::parse(owner).expect("a path");
+    let name = Name::parse(&format!("memory/{name}")).expect("a name");
+    (Topic::new(owner, name), value)
 }
 
 #[test]
@@ -340,10 +346,7 @@ fn a_deleted_memory_stays_out() {
         ..Held::default()
     };
     let told = told(&held);
-    assert!(
-        told.contains("/notes/memory/colour: colour: teal"),
-        "{told}"
-    );
+    assert!(told.contains("\n- memory/colour: colour: teal"), "{told}");
     assert!(!told.contains("animal"), "{told}");
     assert!(!told.contains("fern"), "{told}");
     assert!(!told.contains("no text"), "{told}");
@@ -375,8 +378,11 @@ fn the_rules_always_fit() {
     let told = told(&held);
     assert!(told.chars().count() <= LIMIT, "{}", told.chars().count());
     assert!(told.starts_with(&rules_of(None)));
-    assert!(told.contains("/notes/memory/m0: t"), "the titles follow");
-    assert!(told.contains("godel hub latest TOPIC"), "{told}");
+    assert!(told.contains("\n- memory/m0: t"), "the titles follow");
+    assert!(
+        told.contains("godel hub latest NAME --owner OWNER"),
+        "{told}"
+    );
     // Pasted unfilled, a placeholder in `<` and `>` is a shell redirect.
     for line in told.lines().filter(|line| line.contains("godel hub ")) {
         assert!(!line.contains(['<', '>']), "{line}");
@@ -438,4 +444,150 @@ fn the_start_rules_are_short_and_show_no_hub_call() {
     let chars = told.chars().count();
     assert!(chars <= START_CHARS, "{chars}: {told}");
     assert!(!told.contains("godel hub"), "{told}");
+}
+
+/// A stand-in hub that holds memories and records every `below`.
+#[derive(Default)]
+struct Kept {
+    memories: Vec<(Topic, Value)>,
+    below: Vec<String>,
+}
+
+impl Topics for Kept {
+    async fn declare(&mut self, _: &Topic, _: Value) -> Result<(), Failed> {
+        Ok(())
+    }
+
+    async fn publish(&mut self, _: &Topic, _: Value) -> Result<(), Failed> {
+        Ok(())
+    }
+
+    async fn latest(&mut self, _: &Topic) -> Result<Option<Entry>, Failed> {
+        Ok(None)
+    }
+
+    async fn below(&mut self, owner: &Path, prefix: &Name) -> Result<Vec<(Topic, Value)>, Failed> {
+        self.below.push(format!("{owner}:{prefix}"));
+        Ok(self
+            .memories
+            .iter()
+            .filter(|(topic, _)| &topic.owner == owner && topic.name.is_at_or_below(prefix))
+            .cloned()
+            .collect())
+    }
+}
+
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let waker = std::task::Waker::noop();
+    let mut context = std::task::Context::from_waker(waker);
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
+}
+
+/// What a start at `at` is told, with `kept` in the hub, and the `below`
+/// reads it made.
+fn started(at: &str, kept: Vec<(Topic, Value)>) -> (String, Vec<String>) {
+    let session = Session::new(Path::parse(at).expect("a path")).expect("a session");
+    let mut topics = Kept {
+        memories: kept,
+        ..Kept::default()
+    };
+    let held = block_on(run(&mut topics, &session, &Moment::Started, None)).expect("told");
+    (bridge::told(&session, None, &held), topics.below)
+}
+
+#[test]
+fn start_loads_project_memories() {
+    let (told, below) = started(
+        "/p/s",
+        vec![
+            memory_of("/p", "b", json!({"title": "bee", "text": "shared"})),
+            memory_of("/p/s", "a", json!({"title": "ant", "text": "own"})),
+            memory_of("/p/t", "c", json!({"title": "cat", "text": "a sibling's"})),
+        ],
+    );
+    assert_eq!(below, ["/p/s:memory", "/p:memory"]);
+    let own = told.find("\n- memory/a: ant: own").expect("its own memory");
+    let line = told
+        .find("\nYour project's memories (owner /p):")
+        .expect("the project's line");
+    let shared = told
+        .find("\n- memory/b: bee: shared")
+        .expect("the project's memory");
+    assert!(own < line && line < shared, "{told}");
+    assert!(!told.contains("a sibling's"), "{told}");
+}
+
+#[test]
+fn start_without_project_memories() {
+    let (told, below) = started(
+        "/p/s",
+        vec![memory_of(
+            "/p/s",
+            "a",
+            json!({"title": "ant", "text": "own"}),
+        )],
+    );
+    assert_eq!(below, ["/p/s:memory", "/p:memory"]);
+    assert!(told.contains("\n- memory/a: ant: own"), "{told}");
+    assert!(!told.contains("project's"), "{told}");
+}
+
+#[test]
+fn session_under_root_loads_no_project() {
+    let (told, below) = started(
+        "/s",
+        vec![
+            memory_of("/", "r", json!({"title": "root", "text": "the user's"})),
+            memory_of("/s", "a", json!({"title": "ant", "text": "own"})),
+        ],
+    );
+    assert_eq!(below, ["/s:memory"]);
+    assert!(told.contains("\n- memory/a: ant: own"), "{told}");
+    assert!(!told.contains("the user's"), "{told}");
+    assert!(!told.contains("project's"), "{told}");
+}
+
+#[test]
+fn project_memories_cut_short_stay_under_the_projects_line() {
+    let long = "x".repeat(LIMIT / 2);
+    let (told, _) = started(
+        "/p/s",
+        vec![
+            memory_of("/p/s", "a", json!({"title": "ant", "text": long})),
+            memory_of("/p", "b", json!({"title": "bee", "text": long})),
+        ],
+    );
+    assert!(told.chars().count() <= LIMIT, "{}", told.chars().count());
+    assert!(!told.contains(&long), "cut short: {told}");
+    let own = told.find("\n- memory/a: ant").expect("its own title");
+    let line = told
+        .find("\nYour project's memories (owner /p):")
+        .expect("the project's line");
+    let shared = told.find("\n- memory/b: bee").expect("the project's title");
+    assert!(own < line && line < shared, "{told}");
+}
+
+#[test]
+fn project_memories_cut_short_with_none_of_its_own_have_no_own_header() {
+    let long = "x".repeat(LIMIT / 2);
+    let (told, _) = started(
+        "/p/s",
+        vec![
+            memory_of("/p", "a", json!({"title": "ant", "text": long})),
+            memory_of("/p", "b", json!({"title": "bee", "text": long})),
+        ],
+    );
+    assert!(!told.contains(&long), "cut short: {told}");
+    assert!(!told.contains("Your memories"), "{told}");
+    let line = told
+        .find("\nYour project's memories (owner /p):")
+        .expect("the project's line");
+    let ant = told.find("\n- memory/a: ant").expect("a project title");
+    let bee = told.find("\n- memory/b: bee").expect("a project title");
+    assert!(line < ant && ant < bee, "{told}");
 }

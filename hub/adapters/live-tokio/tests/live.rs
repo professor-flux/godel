@@ -4,13 +4,13 @@
 
 use std::num::NonZeroU64;
 
-use hub::{End, Entry, Event, Heard, Listener, Live, Path, Seq, Time, Version};
+use hub::{End, Entry, Event, Heard, Listener, Live, Name, Path, Seq, Time, Topic, Version};
 use hub_live_tokio::{BOUND, Broadcast};
 use serde_json::json;
 
 fn event(n: u64) -> Event {
     Event::Published {
-        topic: Path::parse("/w/p/t").unwrap(),
+        topic: Topic::new(Path::parse("/w/p").unwrap(), Name::parse("t").unwrap()),
         entry: Entry {
             seq: Seq(n),
             time: Time(0),

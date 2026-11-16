@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hub::{
-    Change, Current, Datastore, Entry, Failure, Held, Kind, Path, Schema, Seq, Span, Standing,
-    Topic, Version,
+    Change, Current, Datastore, Entry, Failure, Held, Kind, Name, Path, Schema, Seq, Span,
+    Standing, Topic, Version,
 };
 
 /// What a [`Memory`] holds.
@@ -166,20 +166,28 @@ impl Datastore for Memory {
             .collect())
     }
 
-    fn topics(&self, path: &Path) -> Result<Vec<Topic>, Failure> {
+    fn topics(&self, owner: &Path, prefix: Option<&Name>) -> Result<Vec<Topic>, Failure> {
         let rows = self.rows()?;
         Ok(rows
             .versions
             .keys()
-            .filter(|t| t.is_at_or_below(path) && rows.present_versions(t).next().is_some())
+            .filter(|t| {
+                t.owner == *owner
+                    && prefix.is_none_or(|prefix| t.name.is_at_or_below(prefix))
+                    && rows.present_versions(t).next().is_some()
+            })
             .cloned()
             .collect())
     }
 
-    fn held(&self, path: &Path, after: Option<Seq>) -> Result<Held, Failure> {
+    fn held(&self, owner: &Path, after: Option<Seq>) -> Result<Held, Failure> {
         let rows = self.rows()?;
         let mut held = Held::default();
-        for (topic, all) in rows.versions.iter().filter(|(t, _)| t.is_at_or_below(path)) {
+        for (topic, all) in rows
+            .versions
+            .iter()
+            .filter(|(t, _)| t.owner.is_at_or_below(owner))
+        {
             held.versions.extend(
                 rows.present_versions(topic)
                     .map(|c| (topic.clone(), c.clone())),

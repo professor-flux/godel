@@ -8,15 +8,15 @@ use mux::{Failed, Kept, Name, View, Views, topic};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
-use wire::{Build, Fault, Path, schema_of};
+use wire::{Build, Fault, Path, Topic, schema_of};
 use wire_rpc_socket::{Client, Error};
 
 /// How long a call to the hub, its wait for the connection and connecting
 /// included, may take before it fails.
 pub const HUB_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Views kept as `State` topics `/mux-<name>` of the hub at `socket`, written
-/// as caller `/`, in the hub's contract types.
+/// Views kept as `State` topics `mux-<name>` of owner `/` in the hub at
+/// `socket`, written as caller `/`, in the hub's contract types.
 pub struct HubViews {
     socket: PathBuf,
     build: Build,
@@ -100,9 +100,9 @@ impl HubViews {
     }
 
     /// Declares the view's topic; the version the hub names for its shape.
-    async fn declare(&self, topic: &Path) -> Result<Version, Failed> {
-        self.call("declare", json!({"topic": topic, "schema": shape()}))
-            .await
+    async fn declare(&self, topic: &Topic) -> Result<Version, Failed> {
+        let params = json!({"owner": topic.owner, "name": topic.name, "schema": shape()});
+        self.call("declare", params).await
     }
 }
 
@@ -131,13 +131,13 @@ impl Views for HubViews {
     /// this build's shape.
     async fn load(&self, name: &Name) -> Result<Kept, Failed> {
         let topic = topic(name);
-        let latest: Option<Option<Entry>> = self.read("latest", json!({"topic": topic})).await?;
+        let params = json!({"owner": topic.owner, "name": topic.name});
+        let latest: Option<Option<Entry>> = self.read("latest", params).await?;
         let Some(entry) = latest.flatten() else {
             return Ok(Kept::Empty);
         };
-        let written: Option<Schema> = self
-            .read("schema", json!({"topic": topic, "version": entry.version}))
-            .await?;
+        let params = json!({"owner": topic.owner, "name": topic.name, "version": entry.version});
+        let written: Option<Schema> = self.read("schema", params).await?;
         Ok(Some(entry)
             .filter(|_| written == Some(shape()))
             .and_then(|entry| serde_json::from_value::<View>(entry.value).ok())
@@ -148,8 +148,7 @@ impl Views for HubViews {
         let topic = topic(name);
         let value = serde_json::to_value(view).map_err(|e| Failed(e.to_string()))?;
         self.declare(&topic).await?;
-        self.call::<Entry>("publish", json!({"topic": topic, "value": value}))
-            .await
-            .map(drop)
+        let params = json!({"owner": topic.owner, "name": topic.name, "value": value});
+        self.call::<Entry>("publish", params).await.map(drop)
     }
 }

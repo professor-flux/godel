@@ -21,7 +21,8 @@ fn undeclared() -> Fault {
 }
 
 /// What the hub keeps: each topic's schemas, numbered from 1, and its latest
-/// entry; and every call it took, as (method, caller, topic).
+/// entry; and every call it took, as (method, caller, topic), each topic
+/// written `<owner>:<name>`.
 #[derive(Default)]
 struct Memory {
     schemas: HashMap<String, Vec<Value>>,
@@ -82,7 +83,13 @@ impl Handler for Calls {
         if self.silent.load(Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
-        let topic = params["topic"].as_str().unwrap_or_default().to_owned();
+        // The topic as `<owner>:<name>`, with the owner as sent: a call that
+        // leaves it out is kept as `:<name>`, not as the caller's.
+        let topic = format!(
+            "{}:{}",
+            params["owner"].as_str().unwrap_or_default(),
+            params["name"].as_str().unwrap_or_default()
+        );
         let mut memory = self
             .memory
             .lock()

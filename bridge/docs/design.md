@@ -87,7 +87,7 @@ arg… name one                           nothing; arg… alone
 arg… hold --fork-session                --resume <its id> where one is kept, else nothing
 ```
 
-It resumes the conversation `<session>/conversation` keeps
+It resumes the conversation the session's topic `conversation` keeps
 ([CLI reference](https://code.claude.com/docs/en/cli-reference.md)) while that
 conversation's transcript is a plain file holding a message among its first
 1,000 records and 16 MiB. It first marks the conversation `resuming`, and the resumed
@@ -166,20 +166,29 @@ agent, so removing it loses nothing.
 
 ### A session's topics
 
-Every topic sits under the session's own path, so the hub's access rule lets
-only that session and the user write it. A state topic holds the current value; a series
-holds a log.
+A hub topic is an owner, a node's path, and a name under it
+([hub](../../hub/docs/design.md)). Every topic the bridge names is owned by the
+session, so the hub's access rule lets only that session, the processes below
+it, and the user write it. A session in a project also writes its project's
+topics, and the agent keeps the project's memories and facts there, shared:
+any session in the project may declare, publish or remove them, with no author
+kept. A state topic holds the current value; a series holds a log.
 
-| topic | kind | written by | holds |
-|---|---|---|---|
-| `<session>/status` | state | bridge | `Status` |
-| `<session>/turn` | state | bridge | nothing; its entry's time is when the current turn began |
-| `<session>/usage` | state | bridge | `Usage` |
-| `<session>/conversation` | state | bridge | `Conversation`, the one the session last ran |
-| `<session>/report` | series | agent | `Report` |
-| `<session>/tasks` | state | agent | `Tasks`, the whole current list |
-| `<session>/facts/<name>` | state | agent | any shape the agent declares |
-| `<session>/memory/<name>` | state | agent | `Memory` |
+| owner | name | kind | written by | holds |
+|---|---|---|---|---|
+| session | `status` | state | bridge | `Status` |
+| session | `turn` | state | bridge | nothing; its entry's time is when the current turn began |
+| session | `usage` | state | bridge | `Usage` |
+| session | `conversation` | state | bridge | `Conversation`, the one the session last ran |
+| session | `report` | series | agent | `Report` |
+| session | `tasks` | state | agent | `Tasks`, the whole current list |
+| session | `facts/<name>` | state | agent | any shape the agent declares |
+| session | `memory/<name>` | state | agent | `Memory` |
+| project | `facts/<name>` | state | any session in it | any shape a session declares |
+| project | `memory/<name>` | state | any session in it | `Memory` |
+
+`Session::topic` gives a topic of the session; a session directly under `/`
+has no project (`Session::project` is none), so it has only its own.
 
 ```
 Status = Idle | Working { worked } | Waiting { waiting_on, worked }
@@ -210,7 +219,7 @@ Conversation = Claude { id : Text, transcript : Text, resuming : Bool }
 
 | harness event ([hooks](https://code.claude.com/docs/en/hooks.md)) | the bridge |
 |---|---|
-| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, tells the agent who it is, its rules, tasks, last report and memories, and sets its title; after compaction, which can fall mid-turn, it only tells |
+| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, tells the agent who it is, its rules, tasks, last report, its memories and its project's, and sets its title; after compaction, which can fall mid-turn, it only tells |
 | `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working`, and sets the title where it changed |
 | `PermissionRequest` | publishes `Waiting` |
 | `PostToolUse`, `PostToolUseFailure` | publishes `Working { worked : true }` |
@@ -378,10 +387,13 @@ Never publish a secret.
 Run `godel guide` before you use the hub: …
 ```
 
-Its rules show no `godel hub` call; the guide holds those. Only a list of
-memories cut short to fit says how to read one, with `godel hub latest`. The
-name is read as for the title, so a session workspaces does not name is told
-its path alone.
+The memories follow, each as `- <name>: <title>: <text>`: the session's own
+under `Your memories:`, then its project's under `Your project's memories
+(owner <project>):`. Its rules show no `godel hub` call; the guide holds those.
+Only a list of memories cut short to fit says how to read one, with `godel hub
+latest NAME --owner OWNER`, in the header of the session's own; a session
+with no memories of its own shows only its project's line and titles. The name is read as for the title, so a session
+workspaces does not name is told its path alone.
 
 ### pi
 
@@ -720,16 +732,21 @@ call is made as, read as that session each time it runs:
 - who is nearby: the other sessions in its parent, each with its label, path and
   what it is doing, and the call that reads one's last report;
 - what it may do: read at or below its parent, change only below itself, and
-  in a project, start, run, rename or end its project's plain processes;
+  in a project, its project's topics, and start, run, rename or end its
+  project's plain processes;
 - what to publish, `report`, `tasks`, `memory` and `facts`, each with when to use
   it and the exact `godel hub` calls, so the agent declares each topic it
-  names. Each call is a line of its own with nothing after it, and carries the
-  session's path, quoted for a shell where it needs it.
+  names; in a project, that its project's memory and facts are the same calls
+  with `--owner <project>`, which any session in it may write or remove, with
+  one such call. Each call is a line of its own with nothing after it but the
+  project's `--owner`. A call names its topic, never a path: the hub takes the
+  caller as a topic's owner where none is given, and the project's path is
+  quoted for a shell where it needs it.
 - where to find more: `godel hub --help`, `godel workspaces --help`.
 
-What the agent fills in is a bare word, `NAME` or `SESSION_PATH`, as is the
-start text's `TOPIC`, and the values are left as `...`, so a call pasted
-unfilled holds no shell redirect.
+What the agent fills in is a bare word, `NAME` or `SESSION_PATH`, as are the
+start text's `NAME` and `OWNER`, and the values are left as `...`, so a call
+pasted unfilled holds no shell redirect.
 
 It reads the same `watch` of the parent as the title, then, from the hub, the
 `status` of each sibling it lists that runs. It lists at most 8 siblings,
@@ -806,6 +823,8 @@ parts below it, and the runtime holds no part's rules.
 | **The guide teaches without the daemon, and only inside a session** | an agent left with nothing when a part is down, a page that claims to be live with nothing read, or a page printed for no session | `the_guide_without_workspaces_still_teaches`, `a_page_with_nothing_read_claims_nothing_live`, `a_guide_workspaces_cannot_place_reads_no_hub`, `godel_guide_without_a_daemon_still_teaches`, `godel_guide_outside_a_session_says_so` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |
 | **A deleted memory is never told** | stale text returning to the agent | `a_deleted_memory_stays_out` |
+| **A start tells the session's memories, then its project's, and no one else's** | a session that never learns what its project kept, a project's memories shown as its own, a sibling's or a process's memories told, or a session under `/` told the user's | `start_loads_project_memories`, `start_without_project_memories`, `session_under_root_loads_no_project`, `project_memories_cut_short_stay_under_the_projects_line`, `below_takes_the_exact_owner_and_the_names_at_or_below`, `a_start_holds_its_own_memories_then_its_projects`, `a_session_writes_its_projects_memory_and_every_session_in_it_is_told` |
+| **Every topic the bridge declares is the session's own** | the bridge writing its state into the project or `/` | `the_conversation_is_declared` |
 | **The agent is named after the label** | a session the agent lists with no name, or with the name it had before a rename | `a_session_is_named_after_its_label_and_a_rename_reaches_it`, `a_session_is_titled_by_its_project_and_label`, `a_session_is_named_by_its_label_and_its_projects`, `a_session_kept_under_the_root_has_no_project` |
 | **Only a start, a compaction and a prompt read the name** | a workspaces call at every tool moment | `a_start_a_compaction_and_a_prompt_read_the_name`, `a_start_and_a_prompt_set_the_title`, `no_other_moment_sets_a_title` |
 | **A title the agent shows is not set again** | a rename written to the transcript at every message | `a_title_the_agent_shows_is_not_set_again`, `the_shown_title_is_read_from_the_hook_input` |
@@ -864,9 +883,13 @@ any project's, which Claude Code runs together.
 
 **What is told fits the harness's limit.** A hook's text past 10,000 characters is
 moved to a file, with a short preview in its place. The rules come first, then
-the tasks and last report, then all memories if they fit. Otherwise each
-memory's topic and title follow, as many as fit, and the agent reads the rest
-with `godel hub latest` or `subscribe`.
+the tasks and last report, then all memories if they fit, the session's own
+before its project's. Otherwise each memory's name and title follow in the same
+order, the project's under their line, as many as fit, and the agent reads the
+rest with `godel hub latest` or `subscribe`. The memories are read as two
+`subscribe`s up to `Live`, one at the session and one at its project, each kept
+to the topics of exactly that owner whose name is at or below `memory`, so a
+process's topics below the session, or a sibling's, are never told.
 
 **The stock shapes stay fixed.** A new declare replaces a shape, so the bridge's
 next declare would undo any the agent changed. What the agent grows are the separate `facts`
@@ -920,6 +943,9 @@ report as they stand.
   calls on that connection fail, with the same effect as a lost moment. Reading the
   memories opens its own connection, so they can still be told. No test drops a
   connection partway through a moment.
+- **Loading memories reads the owner's whole subtree and filters on the client,**
+  so a project with many sessions makes the start's read longer, and one past
+  its deadline tells no project memories.
 - **A connection that fails while opening is tried again by the next call,** so a
   read can fail and a later one succeed. A `Stop` can then miss `worked` and mark a
   missing report `Ok`, which no later moment corrects, and a `Waiting` can lose
@@ -937,9 +963,9 @@ report as they stand.
 - **A session runs the `godel` on its `PATH`,** so a daemon run from elsewhere can
   be another build, and its moments then publish nothing.
 - **Any tool counts as work,** so a turn that only runs `ls` owes a report.
-- **A plain process an older build kept at `<session>/memory` could write under
-  that path,** as anything in a session's reach could. A drawn id never sits
-  there, since no topic the bridge names is 8 characters long.
+- **A plain process below a session writes the session's topics,** memories
+  included, as the hub's access rule lets it, and one directly in a project
+  writes the project's memories and facts as a session there does.
 - **A session that crashes publishes nothing,** so `status` goes stale, and only
   the tree shows it stopped.
 - **The kept conversation is the last one started or prompted in the session,**
@@ -1027,7 +1053,11 @@ report as they stand.
 - **A folder or path that holds a newline adds lines to the guide.** A folder
   is any absolute path, so one can at any time; a path can only where an older
   build kept it, since workspaces draws ids of a-z0-9.
-- **The kept memories are the session's.** A new session starts without another's.
+- **The kept memories are the session's and its project's.** A new session
+  starts with its project's, and without another session's own.
+- **A project's memories and facts have no author and no lock:** two sessions
+  that publish one at once leave the later, and either may delete or remove what
+  the other wrote.
 - **The installed hooks and status line have not run in real Claude Code;**
   their commands have been run as `sh -c` runs them. Claude Code is taken to
   read `CLAUDE_CONFIG_DIR/settings.json` where that is set, else
@@ -1126,14 +1156,12 @@ report as they stand.
 
 - Sending the agent back once when it skips a report, if `Missing` shows too many
   gaps.
-- Memories at project level, written by a project's sessions; only the user
-  writes a project's own topics.
 - The agent's calls as tools, through wire's `Describe`. Agents use
   `godel <part> <call>` until then.
 - The board, and a key on it that deletes a memory.
 - Following an opencode `/new`, if opencode's session-created event ever names
   the session it replaces.
-- opencode's own todo tool feeding `<session>/tasks`.
+- opencode's own todo tool feeding the session's `tasks`.
 - opencode's usage line drawn in its footer.
 - Driving opencode over ACP.
 - A Codex session titled after its label, if Codex lets a hook name its thread.

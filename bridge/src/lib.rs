@@ -23,7 +23,7 @@ use std::future::Future;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wire::{Path, Segment, schema_of};
+use wire::{Name, Path, Topic, schema_of};
 
 pub use conversation::{
     Conversation, forks_claude, is_message, names_claude, names_opencode, resumes,
@@ -36,7 +36,20 @@ pub use settings::{
 };
 pub use told::{LIMIT, rules, told};
 
-/// A session's path, which the bridge's topics sit under.
+/// The name of one of the bridge's own topics.
+fn name(text: &str) -> Name {
+    match Name::parse(text) {
+        Ok(name) => name,
+        Err(e) => unreachable!("{text:?} is one of the bridge's names: {e}"),
+    }
+}
+
+/// The name every memory's name sits under, in a session and its project.
+fn memories() -> Name {
+    name("memory")
+}
+
+/// A session's path, which owns the bridge's topics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session(Path);
 
@@ -52,20 +65,19 @@ impl Session {
     }
 
     /// The session's topic `name`, one of the bridge's own names.
-    fn topic(&self, name: &str) -> Path {
-        match Segment::new(name) {
-            Ok(segment) => self.0.child(segment),
-            Err(_) => self.0.clone(),
-        }
+    fn topic(&self, text: &str) -> Topic {
+        Topic::new(self.0.clone(), name(text))
     }
 
-    /// The path every memory of the session sits under.
-    pub fn memories(&self) -> Path {
-        self.topic("memory")
+    /// The session's project, whose topics it shares with every session in
+    /// it; none for a session directly under `/`, which has no project.
+    pub fn project(&self) -> Option<Path> {
+        let parent = self.0.parent();
+        (!parent.is_root()).then_some(parent)
     }
 
     /// The topic that keeps the conversation the session runs.
-    pub fn conversation(&self) -> Path {
+    pub fn conversation(&self) -> Topic {
         self.topic("conversation")
     }
 }
@@ -257,8 +269,9 @@ pub struct Held {
     pub report: Option<Entry>,
     /// The session's `tasks`.
     pub tasks: Option<Entry>,
-    /// Each memory's topic and latest value.
-    pub memories: Vec<(Path, Value)>,
+    /// Each memory's topic and latest value: the session's own, then its
+    /// project's.
+    pub memories: Vec<(Topic, Value)>,
 }
 
 impl Held {
@@ -286,14 +299,14 @@ impl Held {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
     /// What to publish, in order.
-    pub publish: Vec<(Path, Value)>,
+    pub publish: Vec<(Topic, Value)>,
     /// Whether the agent is told its rules and what the hub holds: the text
     /// also needs the session's name, read beside the hub, so `told` makes it.
     pub tell: bool,
 }
 
 /// The bridge's own topics and the schema each is declared with.
-pub fn declares(session: &Session) -> Vec<(Path, Value)> {
+pub fn declares(session: &Session) -> Vec<(Topic, Value)> {
     let state = |shape: Value| json!({"kind": "State", "shape": shape});
     vec![
         (session.topic("status"), state(schema_of::<Status>())),
@@ -315,7 +328,7 @@ pub fn kept(
     session: &Session,
     moment: &Moment,
     conversation: Option<&Conversation>,
-) -> Option<(Path, Value)> {
+) -> Option<(Topic, Value)> {
     if !matches!(moment, Moment::Started | Moment::Prompted) {
         return None;
     }
@@ -367,28 +380,30 @@ pub trait Topics: Send {
     /// Declares `topic` with `schema`; the same shape changes nothing.
     fn declare(
         &mut self,
-        topic: &Path,
+        topic: &Topic,
         schema: Value,
     ) -> impl Future<Output = Result<(), Failed>> + Send;
 
     /// Publishes `value` to `topic`.
     fn publish(
         &mut self,
-        topic: &Path,
+        topic: &Topic,
         value: Value,
     ) -> impl Future<Output = Result<(), Failed>> + Send;
 
     /// The latest entry of `topic`, if any.
     fn latest(
         &mut self,
-        topic: &Path,
+        topic: &Topic,
     ) -> impl Future<Output = Result<Option<Entry>, Failed>> + Send;
 
-    /// Each topic below `path` and its latest value.
+    /// Each topic of exactly `owner` whose name is `prefix` or below it, and
+    /// its latest value.
     fn below(
         &mut self,
-        path: &Path,
-    ) -> impl Future<Output = Result<Vec<(Path, Value)>, Failed>> + Send;
+        owner: &Path,
+        prefix: &Name,
+    ) -> impl Future<Output = Result<Vec<(Topic, Value)>, Failed>> + Send;
 }
 
 async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> Held {
@@ -400,7 +415,16 @@ async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> 
                 .latest(&session.topic("report"))
                 .await
                 .unwrap_or(None);
-            held.memories = topics.below(&session.memories()).await.unwrap_or_default();
+            // The session's own, then its project's, which every session in
+            // the project shares; a session under `/` has no project.
+            held.memories = topics
+                .below(session.path(), &memories())
+                .await
+                .unwrap_or_default();
+            if let Some(project) = session.project() {
+                let shared = topics.below(&project, &memories()).await;
+                held.memories.extend(shared.unwrap_or_default());
+            }
         }
         Moment::Asked { .. } => {
             held.status = topics
