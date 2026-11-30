@@ -1,0 +1,42 @@
+name: Bug
+description: Something in godel does not work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. godel
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: godel commit
+      description: The commit you installed from, e.g. the output of `git rev-parse --short HEAD` in your checkout, or the date you ran `cargo install`.
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options: [macOS, Linux, other]
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent, if one is involved
+      options: [none, Claude Code, Codex, opencode, pi]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The daemon's errors, from ~/Library/Logs/godel.log on macOS or `journalctl --user -u godel` on Linux. Remove anything private first.
+      render: text
