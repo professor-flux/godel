@@ -4,7 +4,7 @@
 
 **Live dashboards into everything your agents are doing.**
 
-[License: Apache-2.0](LICENSE) · [Design](docs/design.md) · [For agents](AGENTS.md)
+[License: Apache-2.0](LICENSE) · [Design](docs/design.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [For agents](AGENTS.md)
 
 https://github.com/user-attachments/assets/2f4e5b18-fc4f-490c-9f9f-b31aa219f96e
 

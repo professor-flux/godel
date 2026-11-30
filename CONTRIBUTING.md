@@ -1,0 +1,43 @@
+# Contributing
+
+Thanks for wanting to help. godel is early and built by one person, so the
+easiest way in is to **open an issue first** for anything bigger than a small
+fix, and say what you would like to change and why.
+
+## Build and check
+
+You need Rust; `rust-toolchain.toml` pins the version, and `rustup` installs it
+for you. Then:
+
+```sh
+git config core.hooksPath .githooks   # format and lint on commit, the full gate on push
+scripts/check.sh                      # formatting, lints, tests and cargo deny
+```
+
+`scripts/check.sh` is the one gate: CI runs the same script on every pull
+request, and a pull request is merged once it passes. It needs a running user
+service manager (launchd on macOS, `systemd --user` on Linux), and
+`cargo install --locked cargo-deny`.
+
+## How the code is laid out
+
+Read [AGENTS.md](AGENTS.md) and [docs/conventions.md](docs/conventions.md)
+before changing anything. Each part (`wire`, `hub`, `workspaces`, `mux`,
+`bridge`) has its own `docs/design.md` and `docs/conventions.md`, which are its
+contract; the root `docs/` covers the `godel` binary and what spans the parts. A
+change that alters a part's behaviour updates its contract in the same pull
+request.
+
+## Pull requests
+
+- One change per pull request, with its tests and docs.
+- The title is the squashed commit's subject: `<part>: <what changed>`,
+  imperative, at most 72 characters, no trailing period; `godel` for the root
+  or several parts. For example `hub: keep a series' last entry on restart`.
+- Pull requests are squash-merged once the check passes and the maintainer
+  approves.
+
+## Licence
+
+godel is licensed under [Apache-2.0](LICENSE). By submitting a contribution you
+agree it is licensed under the same terms, as section 5 of the licence says.

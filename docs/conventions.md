@@ -114,6 +114,9 @@ godel/                        binary: wires cores to adapters; every OS process 
 - **Every change reaches `main` as a pull request, squash-merged; the PR title is
   the squashed commit's subject**, in the same format. Why: `main` holds one commit
   per change, each with its docs and tests, so it never shows a half-done state.
+  GitHub's `main` ruleset enforces it: no direct push, force-push or deletion,
+  linear history, squash only, the `check` job passing; an admin may merge a pull
+  request past a failing check.
 - **Nothing is merged without the user's approval.** Why: the user owns what
   becomes the shared history.
 
