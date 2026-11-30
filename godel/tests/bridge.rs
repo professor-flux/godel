@@ -3504,6 +3504,24 @@ fn says_unregistered(launched: &Output, agent: &str) {
 }
 
 #[test]
+fn godel_guide_board_needs_no_daemon() {
+    // Past finding its caller, the board page reads neither part.
+    let home = Home::new();
+    let output = home
+        .command()
+        .args(["guide", "board"])
+        .env("GODEL_PATH", SESSION)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = text(&output);
+    assert!(
+        page.contains("godel hub subscribe --owner /notes --json\n"),
+        "{page}"
+    );
+}
+
+#[test]
 fn godel_guide_board_gives_calls_that_start_end_and_restart_a_board() {
     let mut home = Home::new();
     home.start();

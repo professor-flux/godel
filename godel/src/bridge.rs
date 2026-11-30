@@ -504,11 +504,20 @@ async fn told(
     }
 }
 
-/// Prints the guide's page, or with `board` the board's, read as the
+/// Which page `godel guide` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The guide: where the session is, who is nearby, how it publishes.
+    Guide,
+    /// How the session's agent builds the user a live board.
+    Board,
+}
+
+/// Prints the page, read as the
 /// session a command calls as: 0 when it prints, 1 outside a session, where
 /// the caller is refused or cannot be found, 64 where `GODEL_PATH` is no
 /// path.
-pub async fn guide(build: Build, board: bool) -> ExitCode {
+pub async fn guide(build: Build, page: Page) -> ExitCode {
     let path = match crate::command::caller(&build).await {
         Ok(path) => path,
         Err(Unmade::NoDaemon(why)) => {
@@ -523,7 +532,7 @@ pub async fn guide(build: Build, board: bool) -> ExitCode {
     let Some(session) = Session::new(path) else {
         return outside();
     };
-    if board {
+    if page == Page::Board {
         let _ = write!(std::io::stdout(), "{}", bridge::board(&session));
         return ExitCode::SUCCESS;
     }

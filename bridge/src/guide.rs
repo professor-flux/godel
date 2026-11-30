@@ -186,8 +186,8 @@ pub fn board(session: &Session) -> String {
         "   subscribes again. It only reads: a board never publishes.".into(),
         String::new(),
         "3. Start it as a plain process of godel's in the project, not as a change to your".into(),
-        "   own interface. It runs in the project's folder, so give the program's full path:"
-            .into(),
+        "   own interface. It runs in the project's folder: give the program's full path,".into(),
+        "   and its own runner where this one says python3:".into(),
         format!(
             r#"    godel workspaces start {home} board '{{"argv":["python3","BOARD_FILE"],"env":[]}}' '"Plain"'"#
         ),

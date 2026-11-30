@@ -70,9 +70,11 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, agent, flag] if word == "install" && flag == "--remove" => {
             return Ok(install_agent(agent, agents::Edit::Remove));
         }
-        [word] if word == "guide" => return Ok(runtime.block_on(bridge::guide(build, false))),
+        [word] if word == "guide" => {
+            return Ok(runtime.block_on(bridge::guide(build, bridge::Page::Guide)));
+        }
         [word, page] if word == "guide" && page == "board" => {
-            return Ok(runtime.block_on(bridge::guide(build, true)));
+            return Ok(runtime.block_on(bridge::guide(build, bridge::Page::Board)));
         }
         [word, ..] if command::asks(word) => {
             return Ok(runtime.block_on(command::run(words, build)));

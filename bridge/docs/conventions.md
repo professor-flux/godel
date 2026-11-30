@@ -8,7 +8,7 @@ the parts is in the root [conventions](../../docs/conventions.md).
 Where each lives is in the root [Crates](../../docs/conventions.md#crates)
 block; what each does:
 
-- `bridge`: moments, `step`, what the agent is told, the guide's page, the
+- `bridge`: moments, `step`, what the agent is told, the guide's page and the board's, the
   settings, the conversation kept and resumed, the session's name, the `Topics`
   and `Names` ports.
 - `bridge-topics-hub`: the `Topics` port, in the hub.
@@ -18,7 +18,8 @@ block; what each does:
 
 `godel` reads a moment from stdin and drives the core; it reads the kept
 conversation, and whether its transcript holds a message, before it execs the
-agent; and it prints the guide for `godel guide`.
+agent; and it prints the guide for `godel guide` and the board page for
+`godel guide board`.
 
 ## Stack
 
