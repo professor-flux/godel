@@ -782,12 +782,13 @@ topics and redraws in a pane of the project's tab. Past finding its caller it
 reads neither the hub nor the tree. The page:
 
 1. reads the topics with `godel hub subscribe --owner <project> --json`: each
-   topic's shape (`Declared`) and current value (`Published`), then `Live`,
-   then each publish or removal; the stream never ends by itself, so an agent
-   reading it stops at `Live`;
+   topic's shape (`Declared`) and each state's current value (`Published`),
+   then `Live`, then each new shape, publish or removal; the stream never ends
+   by itself, so an agent reading it stops at `Live`;
 2. has the program run that subscribe, keep each topic's latest value, drop a
-   removed one, redraw on every event and subscribe again where it exits; a
-   board only reads;
+   removed one, redraw on every event, and where the subscribe exits forget
+   what it kept and subscribe again, since a fresh stream sends no removals;
+   a board only reads;
 3. starts it as a plain process directly in the project, with
    `godel workspaces start <project> board '<command>' '"Plain"'`, never as a
    change to the agent's own interface. Only there does it read the whole
