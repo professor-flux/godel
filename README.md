@@ -41,7 +41,7 @@ a board cheap: an agent asked for one reads the shapes, knows exactly what each
 topic holds, and writes a program that subscribes to them. Nothing is scraped
 from a screen and nothing is guessed.
 
-godel is one daemon that keeps three things, and a terminal view of them:
+godel is one daemon that holds the first three, and a bridge for each agent:
 
 | Part | Holds |
 |---|---|
