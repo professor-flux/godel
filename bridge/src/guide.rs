@@ -148,7 +148,49 @@ pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, 
     }
     line("");
     line(
-        "More: godel hub --help and godel workspaces --help; add --help after any call for its detail.",
+        "More: godel guide board, when the user asks for a live board; godel hub --help and godel workspaces --help; add --help after any call.",
     );
+    page
+}
+
+/// `godel guide board`: how to build the user a live board of the hub's
+/// topics, at the session's real paths. Its own page, so the guide stays one.
+pub fn board(session: &Session) -> String {
+    let parent = session.path().parent();
+    // A board reads the whole project; a session with none reads its own.
+    let reads = if parent.is_root() {
+        session.path().clone()
+    } else {
+        parent
+    };
+    let reads = shell_words::quote(&reads.to_string()).into_owned();
+    let you = shell_words::quote(&session.to_string()).into_owned();
+    let lines = [
+        format!("godel guide board for {you}: a live board, built when the user asks for one."),
+        String::new(),
+        "A board is a small program that reads the hub's topics and draws them, in a pane".into(),
+        "beside you; it redraws whenever any session publishes. What it shows and how it".into(),
+        "looks are the user's to say.".into(),
+        String::new(),
+        "1. Read what the topics hold: subscribe prints each topic's shape (Declared),".into(),
+        "   then Live, then every publish as it lands (Published):".into(),
+        format!("    godel hub subscribe --owner {reads} --json"),
+        String::new(),
+        "2. Write the program, in any language: it runs that same subscribe, keeps each".into(),
+        "   topic's latest value, and on every Published line redraws the whole screen".into(),
+        "   and flushes. It only reads: a board never publishes.".into(),
+        String::new(),
+        "3. Start it beside you as a plain process of godel's, not as a change to your".into(),
+        "   own interface; it runs in your folder and shows in your tab:".into(),
+        format!(
+            r#"    godel workspaces start {you} board '{{"argv":["python3","board.py"],"env":[]}}' '"Plain"'"#
+        ),
+        String::new(),
+        "4. To change it, edit the program, end the board at the path the start printed,".into(),
+        "   and start it again with the same call:".into(),
+        "    godel workspaces end BOARD_PATH".into(),
+    ];
+    let mut page = lines.join("\n");
+    page.push('\n');
     page
 }

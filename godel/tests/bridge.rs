@@ -3502,3 +3502,53 @@ fn says_unregistered(launched: &Output, agent: &str) {
         "{said}"
     );
 }
+
+#[test]
+fn godel_guide_board_gives_calls_that_start_end_and_restart_a_board() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let scribe = home.start_session(&project, "scribe");
+    let mut command = home.command();
+    let output = command
+        .args(["guide", "board"])
+        .env("GODEL_PATH", &scribe)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = text(&output);
+    assert!(
+        page.contains(&format!("godel hub subscribe --owner {project} --json\n")),
+        "{page}"
+    );
+    // The start call, pasted as printed, starts a plain process beside the
+    // session; only the program it runs is the board's own.
+    let start = page
+        .lines()
+        .find(|line| line.trim_start().starts_with("godel workspaces start "))
+        .unwrap_or_else(|| panic!("no start call in:\n{page}"));
+    let [head, value, " ", kind, ""] = start.split('\'').collect::<Vec<_>>()[..] else {
+        panic!("the start call quotes only its command: {start}");
+    };
+    let value: Value = serde_json::from_str(value).expect("a command");
+    assert_eq!(value["argv"][0], "python3", "{start}");
+    let command = json!({"argv": ["sleep", "30"], "env": []}).to_string();
+    let mut words: Vec<&str> = head.split_whitespace().skip(1).collect();
+    words.extend([command.as_str(), kind, "--json"]);
+    let started = home.godel(&words);
+    assert!(started.status.success(), "{started:?}");
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let board = started["path"].as_str().expect("a path").to_owned();
+    assert!(board.starts_with(&format!("{scribe}/")), "{board}");
+    // To change it: end it at that path, and start it again the same way.
+    assert!(
+        page.contains("    godel workspaces end BOARD_PATH\n"),
+        "{page}"
+    );
+    let ended = home.godel(&["workspaces", "end", &board]);
+    assert!(ended.status.success(), "{ended:?}");
+    let again = home.godel(&words);
+    assert!(again.status.success(), "{again:?}");
+    let again: Value = serde_json::from_slice(&again.stdout).unwrap();
+    let _ = home.godel(&["workspaces", "end", again["path"].as_str().expect("a path")]);
+}

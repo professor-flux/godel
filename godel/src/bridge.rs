@@ -504,10 +504,10 @@ async fn told(
     }
 }
 
-/// Prints the guide's page, read as the session a command calls as: 0 when
+/// Prints the guide's page, or with `board` the board's, read as the session a command calls as: 0 when
 /// it prints, 1 outside a session, where the caller is refused or cannot be
 /// found, 64 where `GODEL_PATH` is no path.
-pub async fn guide(build: Build) -> ExitCode {
+pub async fn guide(build: Build, board: bool) -> ExitCode {
     let path = match crate::command::caller(&build).await {
         Ok(path) => path,
         Err(Unmade::NoDaemon(why)) => {
@@ -522,6 +522,10 @@ pub async fn guide(build: Build) -> ExitCode {
     let Some(session) = Session::new(path) else {
         return outside();
     };
+    if board {
+        let _ = write!(std::io::stdout(), "{}", bridge::board(&session));
+        return ExitCode::SUCCESS;
+    }
     // The hub's deadline starts first, so the two reads end within one.
     let page = match (topics(&session, build.clone()), names(build)) {
         (Some(mut topics), Some(mut names)) => {

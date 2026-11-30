@@ -70,7 +70,10 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, agent, flag] if word == "install" && flag == "--remove" => {
             return Ok(install_agent(agent, agents::Edit::Remove));
         }
-        [word] if word == "guide" => return Ok(runtime.block_on(bridge::guide(build))),
+        [word] if word == "guide" => return Ok(runtime.block_on(bridge::guide(build, false))),
+        [word, page] if word == "guide" && page == "board" => {
+            return Ok(runtime.block_on(bridge::guide(build, true)));
+        }
         [word, ..] if command::asks(word) => {
             return Ok(runtime.block_on(command::run(words, build)));
         }
@@ -88,7 +91,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, name] if word == "view" => view(&runtime, name, build)?,
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }
