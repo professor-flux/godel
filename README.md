@@ -21,6 +21,8 @@ one in a pane, in whatever shape you want, and it stays live as they work.
   application's next step.
 - **You decide how it looks.** A board is a small program an agent writes on
   request: a kanban, a leaderboard, a timeline. Ask for a change and it redraws.
+- **Live, not polled.** A board subscribes to the hub, so it redraws the moment
+  any agent publishes anything it shows: no refresh, no polling, no stale view.
 - **Works with the agents you use:** Claude Code, Codex, opencode and pi.
 
 ## How it works
@@ -84,8 +86,10 @@ godel hub publish facts/pr/142 --owner /PROJECT \
   '{"title":"auth refresh","status":"blocked","blocked_by":"ci","feedback":[]}'
 ```
 
-A board is any program that subscribes and draws. This one prints each PR's
-latest state as it changes:
+A board is any program that subscribes and draws. The hub sends it every
+publish as it happens, from every agent in the project, so it redraws on each
+one. This one keeps each PR's latest state and redraws whenever any PR is
+published:
 
 ```python
 import json, subprocess
