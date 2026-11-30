@@ -28,7 +28,7 @@ use wire::{Name, Path, Topic, schema_of};
 pub use conversation::{
     Conversation, forks_claude, is_message, names_claude, names_opencode, resumes,
 };
-pub use guide::page;
+pub use guide::{board, page};
 pub use moment::{EVENTS, Moment};
 pub use name::{Named, Place, Retitle, Sibling, answer, reads_name, retitle, shown, titles};
 pub use settings::{

@@ -504,10 +504,19 @@ async fn told(
     }
 }
 
-/// Prints the guide's page, read as the session a command calls as: 0 when
-/// it prints, 1 outside a session, where the caller is refused or cannot be
+/// Which page `godel guide` prints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// The guide: where the session is, who is nearby, how it publishes.
+    Guide,
+    /// How the session's agent builds the user a live board.
+    Board,
+}
+
+/// Prints the page, read as the session a command calls as: 0 when it
+/// prints, 1 outside a session, where the caller is refused or cannot be
 /// found, 64 where `GODEL_PATH` is no path.
-pub async fn guide(build: Build) -> ExitCode {
+pub async fn guide(build: Build, page: Page) -> ExitCode {
     let path = match crate::command::caller(&build).await {
         Ok(path) => path,
         Err(Unmade::NoDaemon(why)) => {
@@ -522,12 +531,16 @@ pub async fn guide(build: Build) -> ExitCode {
     let Some(session) = Session::new(path) else {
         return outside();
     };
-    // The hub's deadline starts first, so the two reads end within one.
-    let page = match (topics(&session, build.clone()), names(build)) {
-        (Some(mut topics), Some(mut names)) => {
-            bridge::guide(&mut names, &mut topics, &session).await
-        }
-        _ => bridge::page(&session, None, &Default::default()),
+    let page = match page {
+        // The board page reads neither part.
+        Page::Board => bridge::board(&session),
+        // The hub's deadline starts first, so the two reads end within one.
+        Page::Guide => match (topics(&session, build.clone()), names(build)) {
+            (Some(mut topics), Some(mut names)) => {
+                bridge::guide(&mut names, &mut topics, &session).await
+            }
+            _ => bridge::page(&session, None, &Default::default()),
+        },
     };
     // A reader that left has what it wanted.
     let _ = write!(std::io::stdout(), "{page}");

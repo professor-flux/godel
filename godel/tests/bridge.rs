@@ -3502,3 +3502,90 @@ fn says_unregistered(launched: &Output, agent: &str) {
         "{said}"
     );
 }
+
+#[test]
+fn godel_guide_board_needs_no_daemon() {
+    // Past finding its caller, the board page reads neither part.
+    let home = Home::new();
+    let output = home
+        .command()
+        .args(["guide", "board"])
+        .env("GODEL_PATH", SESSION)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let page = text(&output);
+    assert!(
+        page.contains("godel hub subscribe --owner /notes --json\n"),
+        "{page}"
+    );
+}
+
+#[test]
+fn godel_guide_board_gives_calls_that_start_end_and_restart_a_board() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let scribe = home.start_session(&project, "scribe");
+    let as_scribe = |words: &[&str]| {
+        home.command()
+            .args(words)
+            .env("GODEL_PATH", &scribe)
+            .output()
+            .unwrap()
+    };
+    let output = as_scribe(&["guide", "board"]);
+    assert!(output.status.success(), "{output:?}");
+    let page = text(&output);
+    let subscribe = format!("    godel hub subscribe --owner {project} --json\n");
+    assert!(page.contains(&subscribe), "{page}");
+    // The start call, pasted as printed by the session, starts a plain
+    // process in the project; only the program it runs is the board's own.
+    let start = page
+        .lines()
+        .find(|line| line.trim_start().starts_with("godel workspaces start "))
+        .unwrap_or_else(|| panic!("no start call in:\n{page}"));
+    let [head, value, " ", kind, ""] = start.split('\'').collect::<Vec<_>>()[..] else {
+        panic!("the start call quotes only its command and kind: {start}");
+    };
+    let value: Value = serde_json::from_str(value).expect("a command");
+    assert_eq!(value["argv"][0], "python3", "{start}");
+    let command = json!({"argv": ["sleep", "30"], "env": []}).to_string();
+    let mut words: Vec<&str> = head.split_whitespace().skip(1).collect();
+    words.extend([command.as_str(), kind, "--json"]);
+    let started = as_scribe(&words);
+    assert!(started.status.success(), "{started:?}");
+    let started: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let board = started["path"].as_str().expect("a path").to_owned();
+    assert!(
+        board.starts_with(&format!("{project}/")) && !board.starts_with(&scribe),
+        "{board}"
+    );
+    // The board, calling as itself, reads the whole project.
+    let mut reader = home
+        .command()
+        .args(subscribe.split_whitespace().skip(1))
+        .env("GODEL_PATH", &board)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let lines = std::io::BufReader::new(reader.stdout.take().unwrap());
+    let live = std::io::BufRead::lines(lines)
+        .map_while(Result::ok)
+        .any(|line| line.starts_with("{\"Live\""));
+    let _ = reader.kill();
+    let read = reader.wait_with_output().unwrap();
+    assert!(live, "{}", String::from_utf8_lossy(&read.stderr));
+    // To change it: end it at that path, and start it again the same way.
+    assert!(
+        page.contains("    godel workspaces end BOARD_PATH\n"),
+        "{page}"
+    );
+    let ended = as_scribe(&["workspaces", "end", &board]);
+    assert!(ended.status.success(), "{ended:?}");
+    let again = as_scribe(&words);
+    assert!(again.status.success(), "{again:?}");
+    let again: Value = serde_json::from_slice(&again.stdout).unwrap();
+    let _ = home.godel(&["workspaces", "end", again["path"].as_str().expect("a path")]);
+}
