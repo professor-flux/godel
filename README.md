@@ -1,0 +1,123 @@
+<div align="center">
+
+# godel
+
+**Live dashboards into everything your agents are doing.**
+
+[License: Apache-2.0](LICENSE) · [Design](docs/design.md) · [For agents](AGENTS.md)
+
+<!-- demo video goes here -->
+
+</div>
+
+Run many coding-agent sessions at once, in workspaces that stay alive. Tell
+your agents what to keep track of, and ask any of them for a board: it builds
+one in a pane, in whatever shape you want, and it stays live as they work.
+
+- **Many sessions, kept alive.** Projects and the agent sessions in them live
+  in a tree, survive closing the window, and start again where they were.
+- **You decide what is tracked.** Agents report what you ask for, in a shape you
+  describe: a PR's status and why it is blocked, an experiment's score, a job
+  application's next step.
+- **You decide how it looks.** A board is a small program an agent writes on
+  request: a kanban, a leaderboard, a timeline. Ask for a change and it redraws.
+- **Works with the agents you use:** Claude Code, Codex, opencode and pi.
+
+## How it works
+
+```
+  your agents                    the hub                     your boards
+  ───────────                    ───────                     ───────────
+  dev/feature-a  ──┐                                    ┌──▶ dev: kanban of PRs
+  dev/feature-b  ──┼─ report ──▶ typed topics, kept ────┼──▶ research: top ideas
+  research/runs  ──┘  as they      and live             └──▶ job hunt: next steps
+                      work
+```
+
+Every topic in the hub has a declared shape (a JSON Schema). That is what makes
+a board cheap: an agent asked for one reads the shapes, knows exactly what each
+topic holds, and writes a program that subscribes to them. Nothing is scraped
+from a screen and nothing is guessed.
+
+godel is one daemon that keeps three things, and a terminal view of them:
+
+| Part | Holds |
+|---|---|
+| **hub** | the topics your agents and boards publish and subscribe to |
+| **workspaces** | the tree of projects, sessions and processes, kept alive |
+| **mux** | your views of the tree: tabs and panes, drawn in your terminal |
+| **bridge** | what teaches each agent to report into the hub |
+
+## Quick start
+
+godel needs Rust 1.95 or newer to build, and runs on macOS (launchd) and
+Linux (systemd).
+
+```sh
+cargo install --locked --git https://github.com/professor-flux/godel godel
+godel install            # the daemon, as your user service
+godel install claude     # and/or: codex, opencode, pi
+godel                    # open the view
+```
+
+In the view, `Ctrl+Space` opens the menu; the bar at the foot shows every key,
+and every key can be clicked. Make a project, start a session in it, and work as
+you normally would. Then ask the agent for something like:
+
+> For every PR you open, track its status, why it is blocked, and the
+> reviewer's feedback. Then build me a live board of it in a new pane.
+
+## Make your own board
+
+You never have to write this yourself; it is what an agent does when you ask.
+A topic is declared once with its shape, then published to as work happens:
+
+```sh
+godel hub declare facts/pr/142 --owner /PROJECT '{"kind":"State","shape":{
+  "type":"object","required":["title","status"],
+  "properties":{"title":{"type":"string"},
+    "status":{"enum":["open","review","blocked","merged"]},
+    "blocked_by":{"enum":["ci","review","conflict","me"]},
+    "feedback":{"type":"array","items":{"type":"string"}}}}}'
+
+godel hub publish facts/pr/142 --owner /PROJECT \
+  '{"title":"auth refresh","status":"blocked","blocked_by":"ci","feedback":[]}'
+```
+
+A board is any program that subscribes and draws. This one prints each PR's
+latest state as it changes:
+
+```python
+import json, subprocess
+
+hub = subprocess.Popen(["godel", "hub", "subscribe", "--owner", "/PROJECT", "--json"],
+                       stdout=subprocess.PIPE, text=True)
+prs = {}
+for line in hub.stdout:
+    event = json.loads(line)
+    if "Published" in event and event["Published"]["topic"]["name"].startswith("facts/pr/"):
+        published = event["Published"]
+        prs[published["topic"]["name"]] = published["entry"]["value"]
+        print("\033[2J\033[H", end="")
+        for name, pr in sorted(prs.items()):
+            print(f'{name[9:]:>5}  {pr["status"]:<8} {pr.get("blocked_by", ""):<9} {pr["title"]}', flush=True)
+```
+
+`godel guide`, run inside a session, shows the session's project path, who is
+nearby, what it may read and change, and the exact calls to publish.
+`godel hub --help` lists every call.
+
+## Status
+
+godel is early and built by one person for daily use. It runs every day on
+macOS; the Linux service is written but not yet run on a real machine. Expect
+the shapes of the built-in topics and the command line to change.
+
+## For agents
+
+Working on this repository? Read [AGENTS.md](AGENTS.md) and
+[docs/conventions.md](docs/conventions.md) before making changes.
+
+## License
+
+[Apache-2.0](LICENSE).
