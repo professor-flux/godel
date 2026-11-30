@@ -8,9 +8,9 @@ the parts is in the root [conventions](../../docs/conventions.md).
 Where each lives is in the root [Crates](../../docs/conventions.md#crates)
 block; what each does:
 
-- `bridge`: moments, `step`, what the agent is told, the guide's page and the board's, the
-  settings, the conversation kept and resumed, the session's name, the `Topics`
-  and `Names` ports.
+- `bridge`: moments, `step`, what the agent is told, the guide's page and the
+  board's, the settings, the conversation kept and resumed, the session's name,
+  the `Topics` and `Names` ports.
 - `bridge-topics-hub`: the `Topics` port, in the hub.
 - `bridge-names-workspaces`: the `Names` port, in workspaces: a `watch` of the
   session's parent, read up to `Live`, giving the session's place; and, beside

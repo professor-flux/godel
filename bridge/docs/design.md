@@ -852,7 +852,7 @@ stays one page.
 | **The guide reads as the session, within its reach** | a guide that reads above the session or as the user | `the_guide_reads_its_place_and_the_shown_sessions_status_only`, `the_parent_is_watched_as_the_session`, `godel_guide_works_inside_a_session` |
 | **The guide names no agent CLI** | a page that serves only one agent | `the_guide_is_agent_neutral` |
 | **The board page's calls start a board that reads the project** | a board started below the session, which the hub refuses the project, or one pasted with a kind that is not JSON | `the_board_page_gives_each_call_at_the_projects_path`, `a_board_of_a_session_with_no_project_lives_below_it`, `godel_guide_board_gives_calls_that_start_end_and_restart_a_board` |
-| **The board page reads neither part** | a board page lost with the daemon down | `godel_guide_board_needs_no_daemon` |
+| **The board page needs no daemon** | a board page lost with the daemon down | `godel_guide_board_needs_no_daemon` |
 | **A board is a plain process that only reads** | a board built into one agent's interface, one that publishes, or one stuck on a stream it never leaves | `the_board_is_a_plain_process_that_only_reads` |
 | **The guide points to the board page** | a board an agent cannot find how to build | `the_guide_points_to_the_board_page` |
 | **The guide teaches without the daemon, and only inside a session** | an agent left with nothing when a part is down, a page that claims to be live with nothing read, or a page printed for no session | `the_guide_without_workspaces_still_teaches`, `a_page_with_nothing_read_claims_nothing_live`, `a_guide_workspaces_cannot_place_reads_no_hub`, `godel_guide_without_a_daemon_still_teaches`, `godel_guide_outside_a_session_says_so` |
