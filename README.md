@@ -6,7 +6,7 @@
 
 [License: Apache-2.0](LICENSE) · [Design](docs/design.md) · [For agents](AGENTS.md)
 
-<!-- demo video goes here -->
+https://github.com/user-attachments/assets/2f4e5b18-fc4f-490c-9f9f-b31aa219f96e
 
 </div>
 
