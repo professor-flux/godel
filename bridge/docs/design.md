@@ -72,6 +72,7 @@ godel bridge line --by-id <agent> [--then <command>]
 godel bridge pi [arg…]       exec pi, under an id its session owns; see pi
 godel guide                  print the guide's page for the session a godel call
                              is made as
+godel guide board            print the board page for that session
 ```
 
 A new session runs `godel bridge <agent>`, its agent `claude`, `pi`, `opencode` or `codex`,
@@ -742,7 +743,8 @@ call is made as, read as that session each time it runs:
   project's `--owner`. A call names its topic, never a path: the hub takes the
   caller as a topic's owner where none is given, and the project's path is
   quoted for a shell where it needs it.
-- where to find more: `godel hub --help`, `godel workspaces --help`.
+- where to find more: `godel guide board`, when the user asks for a live
+  board, then `godel hub --help`, `godel workspaces --help`.
 
 What the agent fills in is a bare word, `NAME` or `SESSION_PATH`, as are the
 start text's `NAME` and `OWNER`, and the values are left as `...`, so a call
@@ -771,6 +773,33 @@ no agent CLI, so it serves any agent that runs in a session; what is Claude
 Code's alone, the hooks and the status line, stays in `godel bridge`. Its text
 is the bridge core's, since it teaches the bridge's own topics and reads both
 parts below it, and the runtime holds no part's rules.
+
+### The board page
+
+`godel guide board` prints, for the same session and at its real paths, how
+its agent builds the user a live board: a small program that reads the hub's
+topics and redraws in a pane of the project's tab. Past finding its caller it
+reads neither the hub nor the tree. The page:
+
+1. reads the topics with `godel hub subscribe --owner <project> --json`: each
+   topic's shape (`Declared`) and current value (`Published`), then `Live`,
+   then each publish or removal; the stream never ends by itself, so an agent
+   reading it stops at `Live`;
+2. has the program run that subscribe, keep each topic's latest value, drop a
+   removed one, redraw on every event and subscribe again where it exits; a
+   board only reads;
+3. starts it as a plain process directly in the project, with
+   `godel workspaces start <project> board '<command>' '"Plain"'`, never as a
+   change to the agent's own interface. Only there does it read the whole
+   project: a process reads at or below its parent, and a session in a project
+   may start the project's plain processes. It runs in the project's folder,
+   so the command gives the program's full path, `BOARD_FILE`;
+4. changes it by ending it at the path the start printed, `BOARD_PATH`, and
+   starting it again with the same call.
+
+A session kept directly under `/` has no project: its board reads, and lives,
+below the session. The guide's last line points to this page, so the guide
+stays one page.
 
 ## 2. Guarantees
 
@@ -820,6 +849,9 @@ parts below it, and the runtime holds no part's rules.
 | **The guide's calls are the caller's** | an agent publishing to a path that is not its own, or one the shell splits, or a call line with more after it, or one whose placeholder a shell reads as a redirect | `the_guides_commands_use_the_callers_path`, `a_path_the_shell_would_split_is_quoted`, `the_guide_gives_the_reach_rule_at_the_real_paths`, `each_call_line_is_only_the_call`, `no_call_in_the_guide_holds_a_shell_redirect` |
 | **The guide reads as the session, within its reach** | a guide that reads above the session or as the user | `the_guide_reads_its_place_and_the_shown_sessions_status_only`, `the_parent_is_watched_as_the_session`, `godel_guide_works_inside_a_session` |
 | **The guide names no agent CLI** | a page that serves only one agent | `the_guide_is_agent_neutral` |
+| **The board page's calls start a board that reads the project** | a board started below the session, which the hub refuses the project, or one pasted with a kind that is not JSON | `the_board_page_gives_each_call_at_the_projects_path`, `a_board_of_a_session_with_no_project_lives_below_it`, `godel_guide_board_gives_calls_that_start_end_and_restart_a_board` |
+| **A board is a plain process that only reads** | a board built into one agent's interface, one that publishes, or one stuck on a stream it never leaves | `the_board_is_a_plain_process_that_only_reads` |
+| **The guide points to the board page** | a board an agent cannot find how to build | `the_guide_points_to_the_board_page` |
 | **The guide teaches without the daemon, and only inside a session** | an agent left with nothing when a part is down, a page that claims to be live with nothing read, or a page printed for no session | `the_guide_without_workspaces_still_teaches`, `a_page_with_nothing_read_claims_nothing_live`, `a_guide_workspaces_cannot_place_reads_no_hub`, `godel_guide_without_a_daemon_still_teaches`, `godel_guide_outside_a_session_says_so` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |
 | **A deleted memory is never told** | stale text returning to the agent | `a_deleted_memory_stays_out` |

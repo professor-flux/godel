@@ -155,6 +155,8 @@ godel install codex [--remove]
                     installs godel's hooks into codex's `hooks.json`, or
                     takes them out
 godel guide         inside a session, the bridge's one page for its agent
+godel guide board   inside a session, how its agent builds the user a live
+                    board: a plain process in the project that subscribes
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start, for claude, pi, opencode or codex, and its moments,
                     each a process that exits

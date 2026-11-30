@@ -157,33 +157,38 @@ pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, 
 /// topics, at the session's real paths. Its own page, so the guide stays one.
 pub fn board(session: &Session) -> String {
     let parent = session.path().parent();
-    // A board reads the whole project; a session with none reads its own.
-    let reads = if parent.is_root() {
+    // A board lives directly in the project, where it reads every session in
+    // it and outlives the one that started it; a session with no project
+    // keeps it below itself.
+    let home = if parent.is_root() {
         session.path().clone()
     } else {
         parent
     };
-    let reads = shell_words::quote(&reads.to_string()).into_owned();
+    let home = shell_words::quote(&home.to_string()).into_owned();
     let you = shell_words::quote(&session.to_string()).into_owned();
     let lines = [
         format!("godel guide board for {you}: a live board, built when the user asks for one."),
         String::new(),
         "A board is a small program that reads the hub's topics and draws them, in a pane".into(),
-        "beside you; it redraws whenever any session publishes. What it shows and how it".into(),
-        "looks are the user's to say.".into(),
+        "of the project's tab; it redraws whenever any session publishes. What it shows".into(),
+        "and how it looks are the user's to say.".into(),
         String::new(),
-        "1. Read what the topics hold: subscribe prints each topic's shape (Declared),".into(),
-        "   then Live, then every publish as it lands (Published):".into(),
-        format!("    godel hub subscribe --owner {reads} --json"),
+        "1. Read what the topics hold. Subscribe prints each topic's shape (Declared) and".into(),
+        "   current value (Published), then Live, then each publish (Published) or removal".into(),
+        "   (Removed) as it lands. It never ends by itself: to read, stop it at Live.".into(),
+        format!("    godel hub subscribe --owner {home} --json"),
         String::new(),
         "2. Write the program, in any language: it runs that same subscribe, keeps each".into(),
-        "   topic's latest value, and on every Published line redraws the whole screen".into(),
-        "   and flushes. It only reads: a board never publishes.".into(),
+        "   topic's latest value, drops a removed one, and on every event redraws the whole".into(),
+        "   screen and flushes. Where the subscribe exits, it subscribes again. It only".into(),
+        "   reads: a board never publishes.".into(),
         String::new(),
-        "3. Start it beside you as a plain process of godel's, not as a change to your".into(),
-        "   own interface; it runs in your folder and shows in your tab:".into(),
+        "3. Start it as a plain process of godel's in the project, not as a change to your".into(),
+        "   own interface. It runs in the project's folder, so give the program's full path:"
+            .into(),
         format!(
-            r#"    godel workspaces start {you} board '{{"argv":["python3","board.py"],"env":[]}}' '"Plain"'"#
+            r#"    godel workspaces start {home} board '{{"argv":["python3","BOARD_FILE"],"env":[]}}' '"Plain"'"#
         ),
         String::new(),
         "4. To change it, edit the program, end the board at the path the start printed,".into(),

@@ -371,20 +371,20 @@ fn the_guide_points_to_the_board_page() {
 }
 
 #[test]
-fn the_board_page_gives_each_call_at_the_real_paths() {
+fn the_board_page_gives_each_call_at_the_projects_path() {
     let board = board(&session());
     for call in [
         "    godel hub subscribe --owner /p1 --json\n",
-        r#"    godel workspaces start /p1/s1 board '{"argv":["python3","board.py"],"env":[]}' '"Plain"'"#,
+        r#"    godel workspaces start /p1 board '{"argv":["python3","BOARD_FILE"],"env":[]}' '"Plain"'"#,
         "    godel workspaces end BOARD_PATH\n",
     ] {
         assert!(board.contains(call), "{call}:\n{board}");
     }
-    // Every word of a call but its JSON value is pasteable as it stands.
+    // Every word of a call but its JSON values is pasteable as it stands.
     for call in board.lines().filter(|line| line.starts_with("    godel ")) {
         for word in shell_words::split(call).expect("words") {
             assert!(
-                word.starts_with('{') || !word.contains(['<', '>']),
+                word.starts_with(['{', '"']) || !word.contains(['<', '>']),
                 "{call}"
             );
         }
@@ -393,11 +393,14 @@ fn the_board_page_gives_each_call_at_the_real_paths() {
 }
 
 #[test]
-fn the_board_page_reads_the_whole_project() {
-    // A session at the root has no project: its board reads what is below it.
+fn a_board_of_a_session_with_no_project_lives_below_it() {
     let board = board(&session_at("/s1"));
     assert!(
         board.contains("    godel hub subscribe --owner /s1 --json\n"),
+        "{board}"
+    );
+    assert!(
+        board.contains("    godel workspaces start /s1 board '"),
         "{board}"
     );
 }
@@ -405,7 +408,16 @@ fn the_board_page_reads_the_whole_project() {
 #[test]
 fn the_board_is_a_plain_process_that_only_reads() {
     let board = board(&session());
-    for said in ["plain process", "Published", "redraw", "never publishes"] {
+    for said in [
+        "plain process",
+        "Declared",
+        "Published",
+        "Removed",
+        "stop it at Live",
+        "subscribes again",
+        "redraw",
+        "never publishes",
+    ] {
         assert!(board.contains(said), "{said}:\n{board}");
     }
     for word in ["Claude", "claude", "hook", "status line", "/resume", "Bash"] {

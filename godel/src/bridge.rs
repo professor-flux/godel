@@ -504,9 +504,10 @@ async fn told(
     }
 }
 
-/// Prints the guide's page, or with `board` the board's, read as the session a command calls as: 0 when
-/// it prints, 1 outside a session, where the caller is refused or cannot be
-/// found, 64 where `GODEL_PATH` is no path.
+/// Prints the guide's page, or with `board` the board's, read as the
+/// session a command calls as: 0 when it prints, 1 outside a session, where
+/// the caller is refused or cannot be found, 64 where `GODEL_PATH` is no
+/// path.
 pub async fn guide(build: Build, board: bool) -> ExitCode {
     let path = match crate::command::caller(&build).await {
         Ok(path) => path,
