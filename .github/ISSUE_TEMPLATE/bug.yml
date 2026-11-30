@@ -21,7 +21,7 @@ body:
     id: commit
     attributes:
       label: godel commit
-      description: The commit you installed from, e.g. the output of `git rev-parse --short HEAD` in your checkout, or the date you ran `cargo install`.
+      description: The commit you installed, shown after `#` in `cargo install --list`, e.g. `godel v0.0.0 (https://github.com/professor-flux/godel#abc1234)`.
   - type: dropdown
     id: os
     attributes:
@@ -33,7 +33,7 @@ body:
     id: agent
     attributes:
       label: Agent, if one is involved
-      options: [none, Claude Code, Codex, opencode, pi]
+      options: [none, Claude Code, Codex, opencode, pi, other]
   - type: textarea
     id: logs
     attributes:

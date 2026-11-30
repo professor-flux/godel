@@ -13,12 +13,14 @@ will get an answer before any fix is made public, and credit if you want it.
 ## What is in scope
 
 godel runs a daemon as your user and lets agent sessions talk to it over local
-sockets. Reports that matter most:
+sockets. Anything running as your user can reach those sockets by design, so
+the access rules between sessions keep agents tidy; they are not a security
+boundary. A session getting past them is a bug: open an issue.
 
-- a session reading or changing what the access rules say it may not: another
-  project's topics, processes or views;
-- anything that lets another local user, or a process outside godel, reach the
-  daemon's sockets or its store;
+Reports that matter most:
+
+- anything that lets another local user, or another machine, reach the daemon's
+  sockets or its store;
 - a hook, plugin or installed setting that runs something the user did not ask
   for, or leaks a session's input.
 

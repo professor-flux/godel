@@ -15,7 +15,7 @@ scripts/check.sh                      # formatting, lints, tests and cargo deny
 ```
 
 `scripts/check.sh` is the one gate: CI runs the same script on every pull
-request, and a pull request merges only when it passes. It needs a running user
+request, and a pull request is merged once it passes. It needs a running user
 service manager (launchd on macOS, `systemd --user` on Linux), and
 `cargo install --locked cargo-deny`.
 
@@ -23,8 +23,10 @@ service manager (launchd on macOS, `systemd --user` on Linux), and
 
 Read [AGENTS.md](AGENTS.md) and [docs/conventions.md](docs/conventions.md)
 before changing anything. Each part (`wire`, `hub`, `workspaces`, `mux`,
-`bridge`, `godel`) has its own `docs/design.md`, which is its contract: a change
-that alters a part's behaviour updates its design in the same pull request.
+`bridge`) has its own `docs/design.md` and `docs/conventions.md`, which are its
+contract; the root `docs/` covers the `godel` binary and what spans the parts. A
+change that alters a part's behaviour updates its contract in the same pull
+request.
 
 ## Pull requests
 
