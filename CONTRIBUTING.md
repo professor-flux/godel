@@ -15,10 +15,10 @@ scripts/check.sh                      # formatting, lints, tests, cargo deny, sh
 ```
 
 `scripts/check.sh` is the one gate: CI runs the same script on every pull
-request, on Linux and on macOS, and a pull request is merged once it passes.
-It needs `cargo install --locked cargo-deny`, `shellcheck` (`brew install
-shellcheck`, or your package manager's) for `install.sh`, and on Linux a
-running user service manager (`systemd --user`).
+request, on Linux and on macOS, and the Linux job, `check`, must pass before a
+pull request is merged. It needs `cargo install --locked cargo-deny`,
+`shellcheck` (`brew install shellcheck`, or your package manager's) for the
+shell scripts, and on Linux a running user service manager (`systemd --user`).
 
 ## How the code is laid out
 
