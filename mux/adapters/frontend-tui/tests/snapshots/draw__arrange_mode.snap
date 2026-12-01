@@ -25,6 +25,6 @@ expression: "shown(&model, 24, 120)"
 "                       │                                               │                                                "
 "                       │                                               │                                                "
 "                       │                                               │                                                "
-" arrows  move it  h  hide it  f  float it, or tile it again  d  this tab back to its default  Esc  done                 "
+" arrows  move it  h  hide it  f  float it, or tile it again  r  resize it  d  this tab back to its default  Esc  done   "
 
 cursor: 0,0

@@ -16,11 +16,11 @@ use crate::view::Refused;
 pub type Weight = NonZeroU16;
 
 /// The fewest rows or columns a pane starts floating with.
-const LEAST_FLOAT: u16 = 3;
+pub(crate) const LEAST_FLOAT: u16 = 3;
 /// How far a floating pane moves at a time: a cell is about twice as tall as
 /// it is wide.
-const NUDGE_ROWS: u16 = 1;
-const NUDGE_COLS: u16 = 2;
+pub(crate) const NUDGE_ROWS: u16 = 1;
+pub(crate) const NUDGE_COLS: u16 = 2;
 
 /// The share of a top process with children.
 const TOP: Weight = Weight::MIN.saturating_add(1);
@@ -157,7 +157,7 @@ pub fn settle(arrangement: &Arrangement, tab: &Path, processes: &Ordered) -> Arr
         .as_ref()
         .and_then(|split| prune(split, &|path| live.contains(&path)));
     Arrangement {
-        tiled: at_end(kept, tiles(new)),
+        tiled: at_end(kept, new),
         floating: arrangement
             .floating
             .iter()
@@ -301,8 +301,8 @@ pub fn nudge(
 }
 
 /// `arrangement` with `new` tiled, wherever it was: after `focus` in its split,
-/// at weight 1, or at the end of the root split if `focus` is the root or is
-/// not tiled.
+/// or at the end of the root split if `focus` is the root or is not tiled; at
+/// the mean weight of the split it joins.
 pub fn beside(arrangement: &Arrangement, focus: Option<&Path>, new: &Path) -> Arrangement {
     let mut placed = without(arrangement, new);
     let root = placed.tiled.take();
@@ -310,7 +310,7 @@ pub fn beside(arrangement: &Arrangement, focus: Option<&Path>, new: &Path) -> Ar
         .clone()
         .zip(focus)
         .and_then(|(root, focus)| after(root, focus, new));
-    placed.tiled = after_focus.or_else(|| at_end(root, tiles([new])));
+    placed.tiled = after_focus.or_else(|| at_end(root, [new]));
     placed
 }
 
@@ -329,7 +329,8 @@ fn moved(mut root: Split, pane: &Path, direction: Direction) -> Option<Split> {
         children.remove(at);
         let (_, parent) = children_at(&mut root, &trail)?;
         let beside_split = split_at + usize::from(forward);
-        parent.insert(beside_split, child(Split::Pane(pane.clone())));
+        let weight = mean(parent);
+        parent.insert(beside_split, (weight, Split::Pane(pane.clone())));
     } else {
         children.remove(at);
         let (_, neighbour) = children.get_mut(at.saturating_sub(1))?;
@@ -351,20 +352,38 @@ fn after(mut root: Split, focus: &Path, new: &Path) -> Option<Split> {
     let mut trail = trail(&root, focus)?;
     let at = trail.pop()?;
     let (_, children) = children_at(&mut root, &trail)?;
-    children.insert(at + 1, child(Split::Pane(new.clone())));
+    let weight = mean(children);
+    children.insert(at + 1, (weight, Split::Pane(new.clone())));
     Some(root)
 }
 
-/// `root` with `new` at the end of its split, normal, wrapping `root` in
+/// `root` with the panes `new` at the end of its split, each at the mean
+/// weight of the children there before them, normal, wrapping `root` in
 /// `Across` if it is a `Down` or a pane.
-fn at_end(root: Option<Split>, new: Vec<(Weight, Split)>) -> Option<Split> {
+fn at_end<'a>(root: Option<Split>, new: impl IntoIterator<Item = &'a Path>) -> Option<Split> {
     let mut children = match root {
         Some(Split::Across(children)) => children,
         Some(root) => vec![child(root)],
         None => Vec::new(),
     };
-    children.extend(new);
+    let weight = mean(&children);
+    children.extend(
+        new.into_iter()
+            .map(|path| (weight, Split::Pane(path.clone()))),
+    );
     normal(Split::Across(children))
+}
+
+/// The weight a pane joining `children` takes: their mean, rounded down, and
+/// 1 when there are none. Where the user sized a split in cells, a pane of
+/// weight 1 would get no room.
+fn mean(children: &[(Weight, Split)]) -> Weight {
+    let sum: u64 = children.iter().map(|(w, _)| u64::from(w.get())).sum();
+    let count = u64::try_from(children.len()).unwrap_or(u64::MAX).max(1);
+    u16::try_from(sum / count)
+        .ok()
+        .and_then(Weight::new)
+        .unwrap_or(Weight::MIN)
 }
 
 /// `arrangement` with `pane` nowhere in it, normal.
@@ -392,7 +411,7 @@ fn without(arrangement: &Arrangement, pane: &Path) -> Arrangement {
 }
 
 /// The child indices from `split` down to the tile of `pane`.
-fn trail(split: &Split, pane: &Path) -> Option<Vec<usize>> {
+pub(crate) fn trail(split: &Split, pane: &Path) -> Option<Vec<usize>> {
     match split {
         Split::Pane(path) => (path == pane).then(Vec::new),
         Split::Across(children) | Split::Down(children) => {

@@ -5,7 +5,8 @@ use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 use mux::{
-    Activity, Area, Arrangement, Layout, Name, Ordered, Tab, View, beside, settle, standing,
+    Activity, Area, Arrangement, Edge, Layout, Name, Ordered, Sides, Tab, View, beside, settle,
+    standing,
 };
 use wire::Path;
 use workspaces::{
@@ -234,6 +235,8 @@ pub enum Mode {
     InPanel,
     /// It arranges the tab shown, on the process in focus.
     Arrange,
+    /// Its arrows size the process in focus in the tab shown.
+    Resize,
     /// It edits the line typed at the foot.
     Line(Field, String),
     /// `y` ends these projects and processes, the first and what is below
@@ -284,6 +287,25 @@ pub(crate) enum Grip {
     Process(Path, MouseButton),
     /// To the selection.
     Selecting,
+    /// To this line between tiled panes, which follows the mouse while the
+    /// tab is laid out as when it was gripped.
+    Line(Edge, Laid),
+    /// To these sides of this float's border, which follow the mouse while
+    /// the tab is laid out as when it was gripped.
+    Float(Path, Sides, Laid),
+}
+
+/// How the tab shown is laid out, as a grip of a line or a border holds it:
+/// when any of it changes, from this frontend or another, a pane ending or
+/// the terminal resized, the line or border it names may be another's, so
+/// the grip lets go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Laid {
+    tab: Path,
+    arrangement: Arrangement,
+    area: Area,
+    zoom: Option<Path>,
+    mode: Mode,
 }
 
 /// What a pane shows of its process.
@@ -401,14 +423,17 @@ pub struct Model {
     pub(crate) name: Name,
     pub(crate) size: TermSize,
     pub(crate) view: View,
-    /// What this frontend last asked each tab to be, drawn in place of the
-    /// view's until a watched view holds it, a view comes once the calls are
-    /// all answered, the calls are all answered with a view come since the
-    /// last was made, or the last call fails.
-    pub(crate) arranging: BTreeMap<Path, Option<Arrangement>>,
+    /// What this frontend asked each tab to be, oldest first, of the asks
+    /// whose view has not come; the newest is drawn in place of the view's
+    /// until a watched view holds it, a view of another's comes once the
+    /// calls are all answered, the calls are all answered with another's
+    /// view come since the last was made, or the last call fails. A view of
+    /// an older ask is that ask's own, late, and ends only it and those
+    /// before it.
+    pub(crate) arranging: BTreeMap<Path, Vec<Option<Arrangement>>>,
     /// How many `arrange` calls of each tab are not answered yet.
     pub(crate) unanswered: BTreeMap<Path, usize>,
-    /// The tabs whose ask a view not holding it came after, with calls out.
+    /// The tabs whose ask another's view came after, with calls out.
     pub(crate) overtaken: BTreeSet<Path>,
     pub(crate) tree: Tree,
     /// The tree a watch is sending, until it is `Live`.
@@ -419,6 +444,9 @@ pub struct Model {
     /// Whether `/` was opened, for want of a tab to show, since the last view.
     pub(crate) root_asked: bool,
     pub(crate) focus: BTreeMap<Path, Path>,
+    /// The pane each tab zooms: drawn over the whole tab while it is the
+    /// tab's focus and its layout draws it.
+    pub(crate) zoomed: BTreeMap<Path, Path>,
     /// The session last chosen in each tab, to seat while it is there.
     pub(crate) seats: BTreeMap<Path, Path>,
     /// The agent the next new session offers first: the last one started.
@@ -494,6 +522,7 @@ impl Model {
             showing: None,
             root_asked: false,
             focus: BTreeMap::new(),
+            zoomed: BTreeMap::new(),
             seats: BTreeMap::new(),
             agent: Agent::FIRST,
             sessions_seen: BTreeSet::new(),
@@ -540,7 +569,7 @@ impl Model {
     /// How `tab` is arranged: as this frontend last asked, or else as the view
     /// says; none is the default.
     pub fn arrangement(&self, tab: &Path) -> Option<&Arrangement> {
-        match self.arranging.get(tab) {
+        match self.arranging.get(tab).and_then(|asked| asked.last()) {
             Some(asked) => asked.as_ref(),
             None => viewed_arrangement(&self.view, tab),
         }
@@ -884,6 +913,45 @@ impl Model {
             .any(|a| a.hidden.contains(path))
     }
 
+    /// What a change to `tab` starts from: its arrangement for the processes
+    /// now, or on a default tab what the default draws.
+    pub(crate) fn current(&self, tab: &Path) -> Arrangement {
+        let processes = self.draws(tab);
+        match self.seated(tab) {
+            Some(arrangement) => settle(&arrangement, tab, &processes),
+            None => mux::adopt(tab, self.seat_of(tab).as_ref(), &processes),
+        }
+    }
+
+    /// How the tab shown is laid out now, for a grip to hold.
+    pub(crate) fn laid(&self) -> Option<Laid> {
+        let tab = self.shown.clone()?;
+        Some(Laid {
+            arrangement: self.current(&tab),
+            area: self.area(),
+            zoom: self.zoom_of(&tab).cloned(),
+            mode: self.mode.clone(),
+            tab,
+        })
+    }
+
+    /// The lines the tab shown draws between its tiled panes, where a drag
+    /// grips them: none while it is zoomed.
+    pub fn edges(&self) -> Vec<Edge> {
+        match self.shown.as_ref() {
+            Some(tab) if self.zoom_of(tab).is_none() => mux::edges(&self.current(tab), self.area()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pane `tab` zooms: the one it was asked to, while it is the tab's
+    /// focus.
+    pub fn zoom_of(&self, tab: &Path) -> Option<&Path> {
+        self.zoomed
+            .get(tab)
+            .filter(|pane| self.focus.get(tab) == Some(*pane))
+    }
+
     /// The arrangement of the tab shown with `new` beside the focus; none for
     /// a default tab, which stores nothing.
     pub(crate) fn placed(&self, new: &Path) -> Option<Arrangement> {
@@ -936,8 +1004,22 @@ impl Model {
         Some(gutters(laid, area))
     }
 
-    /// The layout of the tab shown.
+    /// The layout of the tab shown: while it zooms a pane its layout draws,
+    /// that pane alone over the whole tab.
     pub fn layout(&self) -> Option<Layout> {
-        self.layout_with(None)
+        let laid = self.layout_with(None)?;
+        let zoomed = self
+            .shown
+            .as_ref()
+            .and_then(|tab| self.zoom_of(tab))
+            .filter(|pane| laid.drawn.iter().any(|(drawn, _)| drawn == *pane));
+        Some(match zoomed {
+            Some(pane) => Layout {
+                drawn: vec![(pane.clone(), self.area())],
+                floating: 0,
+                left: 0,
+            },
+            None => laid,
+        })
     }
 }

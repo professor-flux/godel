@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crossterm::event::KeyCode;
-use mux::Area;
+use mux::{Area, Edge};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Borders;
@@ -73,6 +73,7 @@ const WORK_ITEMS: &[Item] = &[
     spare("c", "close"),
     spare("t", "tab"),
     spare("n", "pane"),
+    spare("z", "zoom"),
     spare("m", "arrange"),
     spare("r", "run"),
     spare("e", "end"),
@@ -90,6 +91,7 @@ pub const MENU_ITEMS: &[Item] = &[
     action("c", "close"),
     action("t", "tab"),
     action("n", "pane"),
+    action("z", "zoom"),
     action("m", "arrange"),
     action("r", "run"),
     action("e", "end"),
@@ -112,11 +114,17 @@ const ARRANGE_ITEMS: &[Item] = &[
         "float it, or tile it again",
         Press::Key(KeyCode::Char('f')),
     ),
+    item("r", "resize it", Press::Key(KeyCode::Char('r'))),
     item(
         "d",
         "this tab back to its default",
         Press::Key(KeyCode::Char('d')),
     ),
+    item("Esc", "done", Press::Key(KeyCode::Esc)),
+];
+const RESIZE_ITEMS: &[Item] = &[
+    item("arrows", "size it", Press::Nothing),
+    item("Enter", "done", Press::Key(KeyCode::Enter)),
     item("Esc", "done", Press::Key(KeyCode::Esc)),
 ];
 const LINE_ITEMS: &[Item] = &[
@@ -154,6 +162,7 @@ fn items(model: &Model) -> &'static [Item] {
         Mode::Prefix => MENU_ITEMS,
         Mode::InPanel => PANEL_ITEMS,
         Mode::Arrange => ARRANGE_ITEMS,
+        Mode::Resize => RESIZE_ITEMS,
         Mode::Line(Field::SessionAgent(..), _) => AGENT_ITEMS,
         Mode::Line(..) => LINE_ITEMS,
         Mode::Confirm(_) => CONFIRM_ITEMS,
@@ -248,13 +257,23 @@ pub fn view_label(model: &Model) -> String {
     format!(" {} ", model.name())
 }
 
+/// The mark after a zoomed tab's label.
+pub const ZOOMED: &str = "[z]";
+
 /// A tab as the tab line shows it: its label, after the glyph of its
-/// mark when it has one, a blank each side.
+/// mark when it has one and before [`ZOOMED`] when it zooms a pane, a blank
+/// each side.
 pub fn tab_label(model: &Model, tab: &Path) -> String {
-    match model.tab_activity(tab) {
-        Some(activity) => format!(" {} {} ", activity.glyph(), model.label_of(tab)),
-        None => format!(" {} ", model.label_of(tab)),
-    }
+    let mark = model
+        .tab_activity(tab)
+        .map(|activity| format!("{} ", activity.glyph()))
+        .unwrap_or_default();
+    let zoom = if model.zoom_of(tab).is_some() {
+        format!(" {ZOOMED}")
+    } else {
+        String::new()
+    };
+    format!(" {mark}{}{zoom} ", model.label_of(tab))
 }
 
 /// Each tab with its first column and its columns, on the tab line after the
@@ -396,6 +415,8 @@ pub enum Spot {
     Pane(Path),
     /// The border of a floating process.
     Border(Path),
+    /// A line between tiled panes.
+    Line(Edge),
     /// Nothing that answers.
     Nothing,
 }
@@ -448,8 +469,18 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
             return Spot::Border(path.clone());
         }
     }
-    tiled
-        .iter()
-        .find(|(_, inside)| rect(inside).contains(at))
-        .map_or(Spot::Nothing, |(path, _)| Spot::Pane(path.clone()))
+    if let Some((path, _)) = tiled.iter().find(|(_, inside)| rect(inside).contains(at)) {
+        return Spot::Pane(path.clone());
+    }
+    model
+        .edges()
+        .into_iter()
+        .find(|edge| on_edge(edge, col, row))
+        .map_or(Spot::Nothing, Spot::Line)
+}
+
+/// Whether the cell at (`col`, `row`) is on `edge`.
+fn on_edge(edge: &Edge, col: u16, row: u16) -> bool {
+    let (at, along) = if edge.across { (col, row) } else { (row, col) };
+    at == edge.at && (edge.from..edge.from.saturating_add(edge.len)).contains(&along)
 }

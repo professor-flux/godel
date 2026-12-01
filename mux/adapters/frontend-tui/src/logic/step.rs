@@ -8,8 +8,8 @@ use std::num::NonZeroU16;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use mux::{
-    Activity, Area, Arrangement, Direction, Layout, View, float, hide, is_news, move_pane, nudge,
-    settle, tile,
+    Activity, Area, Arrangement, Direction, Layout, Sides, View, drag, float, hide, is_news,
+    move_pane, nudge, resize, stretch, tile,
 };
 use wire::{Fault, Name, Path, Segment};
 use workspaces::calls::fault;
@@ -90,7 +90,14 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         Input::Key(key) => {
             clear_error(&mut model);
             model.selection = None;
+            let laid = model.laid();
             on_key(&mut model, key, &mut fx);
+            // A key that changes the mode, the zoom or the arrangement lets go
+            // of a line or a border, even if a later one puts it back.
+            if matches!(model.grip, Some(Grip::Line(..) | Grip::Float(..))) && model.laid() != laid
+            {
+                model.grip = None;
+            }
         }
         Input::Mouse(mouse) => on_mouse(&mut model, mouse, &mut fx),
         Input::Paste(text) => on_paste(&mut model, &text, &mut fx),
@@ -116,13 +123,28 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
                 fx.push(Effect::Call(Op::Open(Path::root())));
             }
             adopt(&mut model, view);
-            // What it holds is done, and with no call out it stands; what is
-            // left has a call out, so may be overtaken; see `arrange_answered`.
+            // A view of one of this frontend's asks is that ask's own: it and
+            // those before it are done, and once the newest is, so is the
+            // ask. Another's view with no call out stands; with one, it may
+            // be overtaken; see `arrange_answered`.
+            let overtaken = &mut model.overtaken;
             model.arranging.retain(|tab, asked| {
-                model.unanswered.contains_key(tab)
-                    && asked.as_ref() != viewed_arrangement(&model.view, tab)
+                let viewed = viewed_arrangement(&model.view, tab);
+                match asked.iter().position(|a| a.as_ref() == viewed) {
+                    Some(at) => {
+                        asked.drain(..=at);
+                        !asked.is_empty()
+                    }
+                    None if model.unanswered.contains_key(tab) => {
+                        overtaken.insert(tab.clone());
+                        true
+                    }
+                    None => false,
+                }
             });
-            model.overtaken = model.arranging.keys().cloned().collect();
+            model
+                .overtaken
+                .retain(|tab| model.arranging.contains_key(tab));
         }
         Input::Heard(event) => {
             lays_out = false;
@@ -218,6 +240,7 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         Mode::Prefix => in_menu(model, &key, fx),
         Mode::InPanel => in_panel(model, &key, fx),
         Mode::Arrange => in_arrange(model, &key, fx),
+        Mode::Resize => in_resize(model, &key, fx),
         // The agent is chosen, not typed: Tab moves it, and keys typed do nothing.
         Mode::Line(Field::SessionAgent(project, label, folder, agent), text) => {
             let agent = if key.code == KeyCode::Tab {
@@ -294,7 +317,7 @@ fn alt_arrow(key: &KeyEvent) -> Option<Direction> {
 /// Gives focus to the nearest pane in `direction`, sharing the most of its
 /// edge; from the leftmost pane, left is the panel, when it is shown.
 fn move_focus(model: &mut Model, direction: Direction) {
-    let layout = model.layout();
+    let layout = model.layout_with(None);
     let (Some(layout), Some(tab), Some(focus)) =
         (layout, model.shown.clone(), model.focus().cloned())
     else {
@@ -353,7 +376,7 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                         report(model, &path, &mouse, fx);
                         return;
                     }
-                    Some(Grip::Selecting) => return,
+                    Some(Grip::Selecting | Grip::Line(..) | Grip::Float(..)) => return,
                     None if !matches!(at, Spot::Pane(_)) => return,
                     None => {}
                 }
@@ -375,7 +398,13 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                     drag_selection(model, &mouse, released, fx);
                     MouseButton::Left
                 }
-                Some(Grip::Selecting) | None => return,
+                Some(grip @ (Grip::Line(..) | Grip::Float(..))) if button == MouseButton::Left => {
+                    if !released {
+                        drag_grip(model, grip, &mouse, fx);
+                    }
+                    MouseButton::Left
+                }
+                Some(Grip::Selecting | Grip::Line(..) | Grip::Float(..)) | None => return,
             };
             if released && button == began {
                 model.grip = None;
@@ -415,7 +444,7 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             if let Some(tab) = model.shown.clone() {
                 model.focus.insert(tab, path.clone());
             }
-            if model.mode == Mode::Arrange {
+            if sizing(model) {
                 return;
             }
             model.mode = Mode::Work;
@@ -439,11 +468,19 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
         }
         Spot::Border(path) => {
             if let Some(tab) = model.shown.clone() {
-                model.focus.insert(tab, path);
+                model.focus.insert(tab, path.clone());
             }
-            if model.mode != Mode::Arrange {
+            if !sizing(model) {
                 model.mode = Mode::Work;
             }
+            let sides = sides_at(model, &path, mouse);
+            model.grip = model.laid().map(|laid| Grip::Float(path, sides, laid));
+        }
+        Spot::Line(edge) => {
+            if !sizing(model) {
+                model.mode = Mode::Work;
+            }
+            model.grip = model.laid().map(|laid| Grip::Line(edge, laid));
         }
         Spot::Nothing => {
             if matches!(model.mode, Mode::Prefix | Mode::InPanel) {
@@ -451,6 +488,64 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
     }
+}
+
+/// Whether the mode arranges or sizes the tab shown, so a press on a pane
+/// only focuses it.
+fn sizing(model: &Model) -> bool {
+    matches!(model.mode, Mode::Arrange | Mode::Resize)
+}
+
+/// The sides of the border of the float at `path` the mouse is on: one, or
+/// two at a corner.
+fn sides_at(model: &Model, path: &Path, mouse: &MouseEvent) -> Sides {
+    let Some(inside) = model.layout().and_then(|l| area_of(&l, path)) else {
+        return Sides::default();
+    };
+    Sides {
+        top: mouse.row + 1 == inside.row,
+        bottom: mouse.row == inside.row + inside.rows.get(),
+        left: mouse.column + 1 == inside.col,
+        right: mouse.column == inside.col + inside.cols.get(),
+    }
+}
+
+/// A drag of a line or a float's border: it follows the mouse, and the tab's
+/// arrangement is asked of the mux as each change is made. Once the tab is
+/// laid out other than as the grip holds it, the grip lets go.
+fn drag_grip(model: &mut Model, grip: Grip, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
+    let (Some(tab), Some(now)) = (model.shown.clone(), model.laid()) else {
+        model.grip = None;
+        return;
+    };
+    let held = match &grip {
+        Grip::Line(_, laid) | Grip::Float(_, _, laid) => laid,
+        Grip::Process(..) | Grip::Selecting => return,
+    };
+    if *held != now {
+        model.grip = None;
+        return;
+    }
+    let from = current(model, &tab);
+    let area = model.area();
+    let to = match &grip {
+        Grip::Line(edge, _) => {
+            let at = if edge.across { mouse.column } else { mouse.row };
+            drag(&from, edge, at, area)
+        }
+        Grip::Float(path, sides, _) => stretch(&from, path, *sides, mouse.row, mouse.column, area),
+        Grip::Process(..) | Grip::Selecting => return,
+    };
+    if to == from {
+        return;
+    }
+    arrange(model, &tab, Some(to), fx);
+    // The grip holds the tab as its own drag lays it out.
+    model.grip = match (grip, model.laid()) {
+        (Grip::Line(edge, _), Some(laid)) => Some(Grip::Line(edge, laid)),
+        (Grip::Float(path, sides, _), Some(laid)) => Some(Grip::Float(path, sides, laid)),
+        _ => None,
+    };
 }
 
 /// A foot item pressed.
@@ -644,6 +739,7 @@ fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
     let focus = model.focus().cloned();
     match (key.code, shown, focus) {
         (KeyCode::Esc, _, _) => model.mode = Mode::Work,
+        (KeyCode::Char('r'), Some(_), _) => model.mode = Mode::Resize,
         (KeyCode::Char('d'), Some(tab), _) => arrange(model, &tab, None, fx),
         (KeyCode::Char('h'), Some(tab), Some(focus)) => {
             let hidden = hide(&current(model, &tab), &focus);
@@ -675,6 +771,31 @@ fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
     }
 }
 
+/// A key in resize mode: the arrows size the process in focus, Enter and Esc
+/// leave, and every other key is dropped.
+fn in_resize(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    model.mode = Mode::Resize;
+    if key.modifiers != KeyModifiers::NONE {
+        return;
+    }
+    if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+        model.mode = Mode::Work;
+        return;
+    }
+    let (Some(direction), Some(tab), Some(focus)) = (
+        direction(key.code),
+        model.shown.clone(),
+        model.focus().cloned(),
+    ) else {
+        return;
+    };
+    let from = current(model, &tab);
+    let sized = resize(&from, &focus, direction, model.area());
+    if sized != from {
+        arrange(model, &tab, Some(sized), fx);
+    }
+}
+
 /// Whether `arrangement` floats `pane`.
 fn floats(arrangement: &Arrangement, pane: &Path) -> bool {
     arrangement.floating.iter().any(|f| f.path == *pane)
@@ -693,11 +814,7 @@ fn direction(code: KeyCode) -> Option<Direction> {
 /// What a change to `tab` starts from: its arrangement for the processes now,
 /// or on a default tab what the default draws.
 fn current(model: &Model, tab: &Path) -> Arrangement {
-    let processes = model.draws(tab);
-    match model.seated(tab) {
-        Some(arrangement) => settle(&arrangement, tab, &processes),
-        None => mux::adopt(tab, model.seat_of(tab).as_ref(), &processes),
-    }
+    model.current(tab)
 }
 
 /// Asks that `tab` be arranged so, and draws it so meanwhile; moves faster
@@ -709,7 +826,8 @@ fn arrange(model: &mut Model, tab: &Path, arrangement: Option<Arrangement>, fx: 
     }
     model.overtaken.remove(tab);
     *model.unanswered.entry(tab.clone()).or_default() += 1;
-    model.arranging.insert(tab.clone(), arrangement.clone());
+    let asked = model.arranging.entry(tab.clone()).or_default();
+    asked.push(arrangement.clone());
     fx.push(Effect::Call(Op::Arrange(tab.clone(), arrangement)));
 }
 
@@ -764,7 +882,17 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
             }
             model.shown = next;
         }
-        ('m', Some(_), _) => model.mode = Mode::Arrange,
+        ('m', Some(tab), _) => {
+            model.zoomed.remove(&tab);
+            model.mode = Mode::Arrange;
+        }
+        ('z', Some(tab), Some(focus)) => {
+            if model.zoom_of(&tab) == Some(&focus) {
+                model.zoomed.remove(&tab);
+            } else {
+                model.zoomed.insert(tab, focus);
+            }
+        }
         ('n', Some(tab), Some(focus)) => {
             let drawn = drawn(model);
             let at = drawn.iter().position(|p| *p == focus).map_or(0, |i| i + 1);
@@ -808,9 +936,9 @@ fn shown_row(model: &Model) -> usize {
         .unwrap_or(0)
 }
 
-/// The processes drawn in the tab shown, in label order.
+/// The processes the tab shown draws when it zooms none, in label order.
 fn drawn(model: &Model) -> Vec<Path> {
-    let drawn = model.layout().map(|l| l.drawn).unwrap_or_default();
+    let drawn = model.layout_with(None).map(|l| l.drawn).unwrap_or_default();
     model
         .ordered(drawn.into_iter().map(|(p, _)| p))
         .paths()
@@ -1077,10 +1205,10 @@ fn adopt(model: &mut Model, view: View) {
 
 /// A call of `arrange` of `tab` answered. The watch can skip a value, since a
 /// watcher that falls behind has its stream ended and the one made again sends
-/// only the view then, so with none left unanswered the next view stands
-/// whether it holds this value or not. If the last call was not stored, or a
-/// view came while it was out and may be the last there is, the view is what
-/// is true now.
+/// only the view then, so with none left unanswered the next view of
+/// another's stands. If the last call was not stored, or another's view came
+/// while it was out and may be the last there is, the view is what is true
+/// now.
 fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
     let left = model.unanswered.remove(tab).unwrap_or(1).saturating_sub(1);
     if left > 0 {
@@ -1426,6 +1554,7 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
     {
         arrange(model, &tab, Some(placed), fx);
     }
+    refocus(model);
     let layout: Vec<(Path, Area)> = model.layout().map(|l| l.drawn).unwrap_or_default();
     let resizes = in_use || layout != model.laid;
     model.laid.clone_from(&layout);
@@ -1500,7 +1629,14 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
             _ => {}
         }
     }
+}
 
+/// Keeps focus on a process the tab shown draws, as it draws them zooming
+/// none: what just arrived takes it, and one that leaves gives it to the next
+/// in label order. Then drops each zoom whose pane is no longer its tab's
+/// focus, or no longer drawn in the tab shown.
+fn refocus(model: &mut Model) {
+    let layout = model.layout_with(None).map(|l| l.drawn).unwrap_or_default();
     let drawn = model.ordered(layout.into_iter().map(|(p, _)| p));
     let drawn = drawn.paths();
     let arrived = model.arrived.take();
@@ -1524,11 +1660,15 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
                 })
                 .or(drawn.first().cloned());
             match next {
-                Some(next) => model.focus.insert(tab, next),
+                Some(next) => model.focus.insert(tab.clone(), next),
                 None => model.focus.remove(&tab),
             };
         }
     }
+    let focus = model.focus.clone();
+    model.zoomed.retain(|zoomed_tab, pane| {
+        focus.get(zoomed_tab) == Some(pane) && (*zoomed_tab != tab || drawn.contains(pane))
+    });
 }
 
 /// What the hub's subscription sent: of each `status`, the activity it holds,

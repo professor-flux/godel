@@ -82,6 +82,10 @@ beside : Arrangement × Path? × Path  → Arrangement
 float  : Arrangement × Path × Area   → Arrangement
 tile   : Arrangement × Path          → Arrangement
 nudge  : Arrangement × Path × Direction × Area → Arrangement
+edges  : Arrangement × Area                → [Edge]
+drag   : Arrangement × Edge × ℕ × Area      → Arrangement
+resize : Arrangement × Path × Direction × Area → Arrangement
+stretch : Arrangement × Path × Sides × ℕ × ℕ × Area → Arrangement
 read   : Value → Activity?
 standing : Activity × Bool → Activity
 is_news  : Activity? × Activity? → Bool
@@ -92,6 +96,8 @@ Split       = Pane(Path) | Across([(Weight, Split)]) | Down([(Weight, Split)])
 Float       { path : Path, row : ℕ, col : ℕ, rows : ℕ⁺, cols : ℕ⁺ }
 Weight      = ℕ⁺
 Direction   = Up | Down | Left | Right
+Edge   { split : [ℕ], after : ℕ, across : Bool, at : ℕ, from : ℕ, len : ℕ }
+Sides  { top : Bool, bottom : Bool, left : Bool, right : Bool }
 Area   { row : ℕ, col : ℕ, rows : ℕ⁺, cols : ℕ⁺ }
 Layout { drawn : [(Path, Area)], floating : ℕ, left : ℕ }
 Views  { load : Name → Kept, save : Name × View → () | Failed }
@@ -116,6 +122,11 @@ Activity = Idle | Working | Done | Failed | Waiting
 | `check` | whether an arrangement is well formed for the tab at that path; the one test of it, made by `apply` and on reading a kept view |
 | `move_pane`, `hide`, `beside` | an arrangement with the tiled pane moved a step, a pane hidden, or a pane tiled after another, or at the end of the root split when the focus floats or nothing is in focus (`no_tiled_focus_goes_to_the_end_of_the_root`); each pure and normal |
 | `float`, `tile`, `nudge` | an arrangement with a pane floating last, a pane at the end of the root split, or the floating pane moved a step inside the area; each pure and normal |
+| `edges` | every line the layout draws between neighbouring tiled children of a settled arrangement in an area, outer splits first; pure |
+| `Edge` | such a line: the child indices from the root to the split it divides, the child before it, whether it runs down a column (an `Across`) or along a row (a `Down`), the column or row it is drawn on, the last of the child before it, and the cells it runs |
+| `drag` | an arrangement with a line moved to a column or row, as near as the children on each side allow: neither gets less than it needs to draw every pane in it (20 columns or 5 rows a pane, by weight along a split of the line's kind, the neediest child across one of the other), or than it has, if less; the split's weights become its children's sizes in cells, and a child left out for room takes their mean, or less where the mean would draw it there, so it stays out on that screen and comes back on one with room; unchanged when the line does not move; pure and normal |
+| `resize` | an arrangement with a pane a step bigger or smaller by an arrow: a tiled pane's line at its right or bottom, or else at its left or top, in the nearest split along the arrow holding it, dragged 2 columns or 1 row the way the arrow points; a floating pane's right or bottom border stretched so; pure and normal |
+| `stretch` | an arrangement with a float's border sides, one or a corner's two, dragged to a cell, from where the area draws it: the inside never under 3 by 3, or its size if less, and the border inside the tab; only a side that moves is stored; pure |
 | `Area` | a rectangle of a frontend's terminal: its top row, its left column and its size |
 | `drawn`, `floating`, `left` | the processes given an area; how many of the last of those float, bottom first, each area being the inside of its border; and how many got none for want of room |
 | `Views` | the port the core declares for keeping views; `mux-views-hub` fills it |
@@ -140,14 +151,16 @@ Frontend {
 }
 
 Model  { name : Name, view : View, tree : Tree, shown : Path?,
-         arranging : Path ↦ Arrangement?, focus : Path ↦ Path,
+         arranging : Path ↦ [Arrangement?], focus : Path ↦ Path,
+         zoomed : Path ↦ Path,
          seats : Path ↦ Path, agent : Agent,
          pending : Path?, screens : Screens,
          mode : Mode, menu : ℕ, panel : Panel, selection : Selection?,
          opened : Folder, activities : Path ↦ Activity, unseen : [Path],
          owed : Path ↦ hub.Time, nudged : (Path × Activity) ↦ hub.Time }
 Tree   { processes : Path ↦ Process, projects : Path ↦ Project }
-Mode   = Work | Prefix | InPanel | Arrange | Line(Field, Text) | Confirm([Path])
+Mode   = Work | Prefix | InPanel | Arrange | Resize | Line(Field, Text)
+       | Confirm([Path])
 Field  = Process(Path) | ProjectLabel | ProjectFolder(Label)
        | SessionLabel(Path) | SessionFolder(Path, Label)
        | SessionAgent(Path, Label, Folder, Agent) | Rename(Path)
@@ -169,12 +182,14 @@ TermSize { rows : ℕ, cols : ℕ }
 |---|---|
 | `shown` | the tab this frontend shows; each frontend has its own, so two frontends of one view show tabs independently |
 | `focus` | for each tab, the process that receives the user's keys while the tab is shown; this frontend's alone |
+| `zoomed` | for each tab, the pane the user zoomed in it, which it zooms while that pane is the tab's focus; dropped when the focus moves off it, when the tab shown no longer draws it, on `Zoom` again and on `Arrange`; this frontend's alone, and not kept past it |
+| zoom | a tab zooming a pane its layout draws lays out that pane alone over its whole area, with no line, border or count of what is left out; its other panes keep their places, undrawn |
 | `seats` | for each tab, the session last chosen in it, by a panel row, by `NewSession` or by its tab giving way; this frontend's alone |
 | `agent` | the agent the next `NewSession` offers first: that of the last session this frontend asked to start, `claude` until it asks; an agent chosen and then cancelled is not kept; this frontend's alone, and not kept past it |
 | `Agent` | an agent a session runs, of a fixed list in the frontend, `claude` then `pi`, the only agents the frontend offers |
 | seat | the session a tab draws: the one `seats` holds while the tree shows it directly under the tab or it is `pending`, else the first session directly under the tab in label order, else none. A tab seats one session at a time, so the others are reached from the panel |
 | home tab | the tab a node is drawn in, when it is drawn: a project's, for the project and everything in it; `/`'s, for `/` and every other node |
-| `arranging` | for a tab, what this frontend last asked it to be arranged as; drawn in place of the view's until a watched view holds it, or its `arrange` calls are all answered and a view has arrived since the last was made, or the last fails. The watch can skip a view, so this is by the count of calls unanswered |
+| `arranging` | for a tab, what this frontend asked it to be arranged as, oldest first, of the asks whose view has not come; the newest is drawn in place of the view's until a watched view holds it, or its `arrange` calls are all answered and a view of another's has arrived since the last was made, or the last fails. A view holding an older ask is that ask's own, late, so it ends that ask and those before it and leaves the newer. The watch can skip a view, so another's view is judged by the count of calls unanswered |
 | `pending` | what the user made or started, at the path workspaces' answer drew, until the tree shows it; a process takes focus when the tree shows it, if the tab shown draws it |
 | `Tree` | the projects and processes the frontend knows, each with its label, and each process with its kind, from its watch of workspaces |
 | label | what the user sees a node as: the last label the tree watch sent for it, kept after the node goes, or, before the tree has reported it, its path's last segment, and `/` for `/`. Every name the frontend shows is a label: tabs, panel rows, a line's words, the end's confirmation and the foot's errors; a path is never shown. A label typed is checked at the foot by workspaces' own `Label::parse`, so one it refuses, such as one with a control or unseen character, makes nothing and says why |
@@ -190,8 +205,8 @@ TermSize { rows : ℕ, cols : ℕ }
 | mark | an `Activity`'s glyph, in its colour: waiting red and bold, failed red, done green, working yellow, idle `QUIET`; drawn in a session's panel row in place of the session sigil `◆`, at the start of its pane's mark, and, for a tab, the most urgent `standing` of the marked sessions whose home tab it is, before the tab's label; on the tab shown, and for idle, in the tab's own colour |
 | `opened` | the folder `godel` was opened from, a workspaces `Folder`, which fills in a new project's |
 | `Screens` | the frontend's copy of the screen of every process it draws, at that process's size |
-| `Mode` | what the next key means: work, a menu item after the prefix, moving in the panel, arranging the tab shown, a line typed at the foot for a new project, session or process or a new label, the agent of a new session, chosen at the foot, or a list to confirm |
-| action | what the user asks of the frontend, by a menu item chosen by its letter, by arrows and Enter, or by a click at the foot: `NewProject`, `NewSession`, `Start`, `Rename`, `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Arrange`, `Run`, `End`, `Jump` or `Quit`; `step` reads each from its letter |
+| `Mode` | what the next key means: work, a menu item after the prefix, moving in the panel, arranging the tab shown, sizing its pane in focus, a line typed at the foot for a new project, session or process or a new label, the agent of a new session, chosen at the foot, or a list to confirm |
+| action | what the user asks of the frontend, by a menu item chosen by its letter, by arrows and Enter, or by a click at the foot: `NewProject`, `NewSession`, `Start`, `Rename`, `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Zoom`, `Arrange`, `Run`, `End`, `Jump` or `Quit`; `step` reads each from its letter |
 | `Op` | a mux or workspaces call, made as the frontend's caller |
 | `Reply` | what an `Op` answered: its value, the refusal its part names, `Failed`, or, for the status watch alone, `Mismatched`: a hub of another build; any other daemon of another build is the input `Mismatched` |
 | `Watched`, `Viewed`, `Heard` | an event from the tree watch; a view from the view watch; an event of the hub's subscription |
@@ -204,9 +219,10 @@ TermSize { rows : ℕ, cols : ℕ }
 | `Output`, `Event`, `Size` | workspaces' contract types, named from its core's root, as [workspaces](../../workspaces/docs/design.md#1-contract) defines them; the size the frontend asks of a process is its area's, less the line beside any neighbour, clamped to `MAX_ROWS` by `MAX_COLS` |
 
 - **A key reaches the process in focus, and only it,** unless it is the prefix,
-  the key after it, Alt with an arrow, or typed in the panel, arrange mode, a line or a confirmation. The foot bar
+  the key after it, Alt with an arrow, or typed in the panel, arrange or resize
+  mode, a line or a confirmation. The foot bar
   shows the keys the mode accepts but the arrows and Enter on the menu, the
-  panel's left and right, and Alt with an arrow, on any terminal of 28 columns or
+  panel's left and right, and Alt with an arrow, on any terminal of 30 columns or
   more; after the prefix the frontend takes one
   as an action; the prefix twice sends the prefix itself.
 - **Every key the foot names can be clicked,** so no key needs remembering; the
@@ -268,10 +284,12 @@ one.
 | **The default is an arrangement** | For the tabs the levels allow, `adopt` draws what the default rule draws, to the cell. | `adopt_draws_what_the_default_draws`, `adopt_is_normal` |
 | **A change keeps every pane once** | `move_pane`, `hide`, `beside`, `float`, `tile`, `nudge` and `settle` leave each pane in the arrangement once, and every `Split` normal; `move_pane` moves only a tiled pane, and `nudge` only a floating one. | `move_keeps_every_pane_once`, `move_keeps_splits_normal`, `hide_and_beside_keep_every_pane_once`, `float_and_tile_keep_every_pane_once`, `settle_is_normal_and_idempotent`, `a_split_left_with_one_child_of_its_parents_kind_is_spliced`, `only_a_tiled_pane_moves`, `only_a_floating_pane_nudges` |
 | **A move goes by the table** | A tiled pane moves as Behaviour says: it swaps along its split, leaves it across, or joins a neighbour across the root, and at an edge nothing moves. | `a_move_along_its_split_swaps`, `a_move_at_the_edge_does_nothing`, `a_move_across_leaves_for_the_parent`, `a_move_across_the_root_joins_a_neighbour`, `a_join_goes_on_the_side_of_the_move`, `a_neighbour_along_the_move_takes_it_at_that_end`, `a_first_pane_joins_the_neighbour_after_it`, `a_lone_pane_does_not_move` |
-| **Weights follow the pane** | A child left alone takes the weight of the split it replaces; a swapped pane keeps its weight and one that leaves its split takes 1; a new split takes the neighbour's weight. | `a_child_left_alone_takes_the_weight_of_its_split`, `a_swapped_pane_keeps_its_weight`, `a_pane_that_leaves_takes_one_and_what_stays_keeps_its_weights`, `a_new_split_takes_the_neighbours_weight` |
+| **Weights follow the pane** | A child left alone takes the weight of the split it replaces; a swapped pane keeps its weight and one that leaves its split, or joins one by `beside`, `tile` or `settle`, takes the mean weight of the split it joins; a new split takes the neighbour's weight. | `a_child_left_alone_takes_the_weight_of_its_split`, `a_swapped_pane_keeps_its_weight`, `a_pane_that_leaves_takes_the_mean_weight_and_what_stays_keeps_its_weights`, `a_pane_that_joins_a_split_takes_its_mean_weight`, `new_processes_join_an_across_root_in_label_order`, `a_new_split_takes_the_neighbours_weight` |
+| **Weights divide in proportion** | A split gives each child `⌊weight × total / Σweights⌋` cells, the remainder to the last, on any screen; the default's two thirds is the same division of weights 2 and 1. | `weights_divide_in_proportion_on_any_screen`, `weights_split_as_the_default_does`, `adopt_draws_what_the_default_draws` |
 | **A session's activity is what it says** | `read` takes a session's activity from its own `status` by its `state`, and nothing else; an ended session, or a value of another shape, has none. The bridge's every `Status` reads as its activity. | `a_status_reads_by_its_state`, `an_ended_or_unknown_status_reads_as_none`, godel test `every_bridge_status_reads_as_its_activity` |
 | **Urgency is one order** | Waiting ranks above failed, failed above done, done above working, working above idle; a done or failed seen ranks as idle; each activity has a glyph of its own. | `the_most_urgent_ranks_first`, `a_seen_done_or_failed_ranks_as_idle`, `every_activity_has_its_own_glyph` |
 | **Only a move into a call is news** | A session is news only when it moves into waiting, done or failed, from another activity or from none. | `only_waiting_done_and_failed_call_the_user`, `only_a_move_into_a_call_is_news` |
+| **Sizes the user sets** | Every line the layout draws is an `Edge`; `drag` puts it on the column or row asked for, or as near as the minimum allows, and never makes a pane left out that was drawn, nor an arrangement not well formed; a size set is stored as weights in cells, so it draws to the cell on that screen and in proportion on another, and a child the split left out for room stays out on that screen and comes back on one with room; a line that does not move changes nothing. `resize` moves the pane's own line the way the arrow points, along the nearest split of that axis, or a float's right or bottom border. `stretch` follows the mouse with the sides held, keeping the inside 3 by 3 and the border in the tab. | `every_line_drawn_is_an_edge`, `a_drag_follows_the_mouse`, `a_drag_down_follows_the_mouse`, `a_drag_stops_at_the_minimum`, `a_drag_keeps_room_for_every_pane_inside_a_child`, `a_drag_that_moves_nothing_changes_nothing`, `sizes_set_are_weights_in_cells`, `a_child_left_out_takes_the_mean_size_and_comes_back_with_room`, `a_child_left_out_stays_out_on_the_screen_dragged`, `a_split_dragged_with_a_child_left_out_can_still_shrink`, `no_drag_leaves_a_pane_out_or_breaks_the_arrangement`, `a_key_moves_the_line_the_way_the_arrow_points`, `a_key_moves_the_nearest_line_of_its_axis`, `a_float_stretches_by_its_edge_or_corner`, `a_float_stays_three_by_three_and_inside_its_tab`, `a_key_moves_a_floats_right_or_bottom_border` |
 | **The core is pure** | The core's crate names no part's crate but `wire`, and only pure libraries beside it, and its source no I/O, clock, thread or process module. Serves invariant 6. | `mux_core_is_pure` |
 | **The mux is off the work path** | No mux call takes or answers terminal bytes, and the core names no terminal type. Serves the system rule *the mux is never on the work path*. | `no_mux_call_carries_bytes`, `mux_core_is_pure` |
 
@@ -279,7 +297,7 @@ one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, from the left edge, or against the right beside an error, a line or a confirmation; in `Work` the menu's key leads, then the menu's own keys, in the menu's order, while they fit, each of which can be clicked or pressed after the prefix; which fit on any terminal of 28 columns or more, the width of the prefix foot's keys, the widest mode's; the work foot with every key's words fits 157 columns; an error outranks the words; the keys outrank a typed line and its label: a line too long for its room shows its end, by columns, its label gives up its end to it, marked with an ellipsis, but keeps up to half the room, and the cursor never lies on the keys. A tab that draws nothing says what to press: in a project's tab to start a session, and elsewhere to make a project; or, when it hides processes, how to bring one back, by the panel if it shows or by the keys that show it. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_28_columns`, `the_whole_work_foot_fits_157_columns`, `the_spare_keys_of_a_narrow_foot_give_way_and_its_menu_stays`, `every_menu_key_shows_at_work_and_is_clicked_there`, `the_spare_keys_at_work_are_the_menu`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back`, `a_wide_typed_line_keeps_off_the_keys`, `a_long_typed_line_keeps_the_start_of_its_label`, `a_cut_label_ends_in_an_ellipsis` |
+| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, from the left edge, or against the right beside an error, a line or a confirmation; in `Work` the menu's key leads, then the menu's own keys, in the menu's order, while they fit, each of which can be clicked or pressed after the prefix; which fit on any terminal of 30 columns or more, the width of the prefix foot's keys, the widest mode's; the work foot with every key's words fits 166 columns; an error outranks the words; the keys outrank a typed line and its label: a line too long for its room shows its end, by columns, its label gives up its end to it, marked with an ellipsis, but keeps up to half the room, and the cursor never lies on the keys. A tab that draws nothing says what to press: in a project's tab to start a session, and elsewhere to make a project; or, when it hides processes, how to bring one back, by the panel if it shows or by the keys that show it. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_30_columns`, `the_whole_work_foot_fits_166_columns`, `resize_mode_names_its_keys_and_each_is_pressed`, `the_spare_keys_of_a_narrow_foot_give_way_and_its_menu_stays`, `every_menu_key_shows_at_work_and_is_clicked_there`, `the_spare_keys_at_work_are_the_menu`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back`, `a_wide_typed_line_keeps_off_the_keys`, `a_long_typed_line_keeps_the_start_of_its_label`, `a_cut_label_ends_in_an_ellipsis` |
 | **The panel shows the tree** | Unless hidden, every frame shows the tree, as many rows as the panel has room for and always the row marked, with sessions marked and folds kept: `/` and its plain processes, then each project with what is in it, then, under a heading that is no row, the sessions at workspaces' old level ([workspaces §4](../../workspaces/docs/design.md#4-open-assumptions)), each list in label order. | `the_panel_shows_the_tree`, `the_panel_lists_projects_with_their_sessions_by_label`, `a_click_on_a_panel_row_focuses_opens_or_folds`, `the_panel_selection_stays_on_its_row` |
 | **Tabs are projects** | Once the tree is live, the tab row draws `/`, when it is open, and the tabs of projects, in the order opened; no tab of a session or process is drawn. A tab the tree shows as a process gives way to its home tab: the frontend opens the home tab, unless the view holds it, then closes the process's, and shows the home tab with the session seated, if it showed the process's; a frontend that did not show it does not move. Two frontends giving way at once leave the home tab once, and the second's `NoTab` shows nothing; a close that fails is made again with the next view, not before. | `the_tab_row_draws_only_projects`, `a_session_tab_gives_way_to_its_projects`, `a_give_way_moves_no_frontend_that_was_not_showing_it`, `a_second_frontends_give_way_is_harmless`, `a_failed_give_way_is_made_again_with_the_next_view` |
 | **A tab draws its own** | A project's tab, or `/`'s, draws the plain processes directly under it, and its seat with every process below the seat, the seat leading; no other session, and nothing of one. | `a_tab_draws_its_own`, `a_project_tab_draws_its_board_and_its_seat`, `a_tab_seats_its_first_session_until_one_is_chosen`, `the_seat_falls_to_the_next_session_when_it_ends` |
@@ -291,21 +309,23 @@ one.
 | **A tab goes with its path** | The tree sending a path's end closes its tab; a second frontend's `NoTab` is dropped. A path merely missing from the tree hides its tab and leaves it in the view, since it may be saved and not read yet: it comes back with the path. With no tab left to show, `/` opens, at most once per view. | `a_gone_paths_tab_is_closed`, `a_view_left_with_nothing_to_show_opens_the_root`, `a_failed_root_open_is_made_again_with_the_next_view`, `a_missing_paths_tab_stays_in_the_view`, `a_view_ahead_of_the_tree_closes_nothing`, `unknown_closes_no_tab`, `a_failed_close_is_not_made_again_at_once`, `tabs_stay_until_the_tree_is_live`, `a_pending_project_keeps_its_tab`, `a_claimed_process_stays` |
 | **Colour stays godel's** | The panel, tabs, borders, the lines between panes, the bar and the marks use only the terminal's ANSI colours, and no process cell is changed but by a selection, which reverses the cells of the screen it holds, or by the mark of a live pane scrolled back or of a marked session, which lies over the right end of its first row; a marked session's glyph there, and in its panel row, is in its colour on the terminal's own background with no other attribute, so it reads on the process's colours and on a selected row. | `chrome_uses_ansi_colours`, `the_marks_use_only_ansi_colours`, `every_activity_has_its_mark_and_colour`, `a_marked_row_reads_when_the_panel_selects_it`, `the_lines_join_and_light_along_the_pane_in_focus`, `process_cells_are_never_themed`, `a_drag_selects_and_a_release_copies`, `a_selection_stays_on_a_screen_smaller_than_its_pane`, `the_wheel_reads_a_panes_history_and_a_key_comes_back` |
 | **A mark covers no cell of a pane not live** | A pane that is exited, saved or out of date draws its mark on a row above its screen, so a screen the size of its pane loses its last row while marked. | `an_exited_and_a_saved_pane`, `a_stale_pane_and_what_is_left_out` snapshots |
-| **Keys reach the focus only** | Every key but Alt with an arrow, outside a prefix sequence, the panel, arrange mode, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus`, `arrange_keys_reach_no_process`, `alt_and_an_arrow_move_focus_and_reach_no_process` |
+| **Keys reach the focus only** | Every key but Alt with an arrow, outside a prefix sequence, the panel, arrange or resize mode, a line or a confirmation reaches the process in focus and no other; the prefix twice reaches it as the prefix. | `keys_reach_only_the_focus`, `arrange_keys_reach_no_process`, `resize_mode_sizes_the_focus_by_its_arrows`, `alt_and_an_arrow_move_focus_and_reach_no_process` |
 | **What is drawn is what is clicked** | A click on a foot item, tab, panel row or its fold mark acts on the thing drawn there, at any width and however the panel has scrolled, and a press on a float's border focuses it and selects nothing. Only the left button presses anything but a pane; another does what the left does on a pane, but selects nothing, and while the mouse is held it goes only to the process holding it. While a line or a confirmation waits only the foot answers. | `every_foot_item_is_pressed_where_it_is_drawn`, `every_panel_fold_mark_is_pressed_where_it_is_drawn`, `a_foot_button_does_what_its_key_does`, `a_click_on_a_tab_shows_it`, `a_click_on_a_panel_row_focuses_opens_or_folds`, `a_click_lands_on_the_row_drawn_when_the_panel_has_scrolled`, `a_press_on_a_floats_border_focuses_it_and_selects_nothing`, `another_button_acts_only_on_a_pane`, `a_line_or_a_confirmation_takes_only_the_foot`, `a_waiting_confirmation_keeps_the_mouse_from_processes`, `a_click_with_an_error_showing_lands_on_what_is_drawn`, `the_foot_answers_on_a_terminal_of_two_rows`, `the_not_shown_note_is_no_tab`, `a_long_tab_line_does_not_overflow` |
-| **The mouse goes where a process asked** | A press of any button on a pane gives it focus; in `Arrange` that is all, and no process gets a report. Otherwise a process that asked for mouse reports gets those of each button in its own form and cells, and a drag and release follow their press wherever they land. One that did not gets no report. | `the_mouse_reaches_a_process_that_asked_at_its_own_cell`, `a_mouse_report_keeps_to_what_the_process_asked_for`, `a_click_on_a_pane_gives_it_focus_and_reaches_no_process_that_did_not_ask`, `a_press_of_any_button_on_a_pane_gives_it_focus`, `a_press_of_any_button_in_arrange_reaches_no_process`, `a_process_keeps_its_drag_through_another_buttons_release`, `the_wheel_reaches_a_process_that_asked`, `another_button_keeps_its_release`, `the_oldest_reports_carry_no_modifier_and_no_wheel` |
+| **The mouse goes where a process asked** | A press of any button on a pane gives it focus; in `Arrange` or `Resize` that is all, and no process gets a report. Otherwise a process that asked for mouse reports gets those of each button in its own form and cells, and a drag and release follow their press wherever they land. One that did not gets no report. | `the_mouse_reaches_a_process_that_asked_at_its_own_cell`, `a_mouse_report_keeps_to_what_the_process_asked_for`, `a_click_on_a_pane_gives_it_focus_and_reaches_no_process_that_did_not_ask`, `a_press_of_any_button_on_a_pane_gives_it_focus`, `a_press_of_any_button_in_arrange_or_resize_reaches_no_process`, `a_process_keeps_its_drag_through_another_buttons_release`, `the_wheel_reaches_a_process_that_asked`, `another_button_keeps_its_release`, `the_oldest_reports_carry_no_modifier_and_no_wheel` |
 | **A drag copies what it selects** | A drag over a pane whose process did not ask selects its text, and the release copies it to the user's terminal by `OSC 52`; a click or a drag over blanks copies nothing, a key clears the selection, another button pressed during the drag leaves it to finish, and a selection stays on the process's screen. | `a_drag_selects_and_a_release_copies`, `a_click_copies_nothing`, `a_drag_over_blanks_copies_nothing`, `a_selection_stays_on_a_screen_smaller_than_its_pane`, `a_copy_reaches_the_clipboard_by_osc_52`, `another_button_during_a_drag_keeps_the_selection` |
 | **The wheel reads, and a key comes back** | Over a pane whose process did not ask for the wheel, or asked in the oldest mode, which cannot carry it ([ctlseqs](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html): X10 reports buttons 1 to 3), the wheel sends arrows to a full-screen program and otherwise moves through the pane's own history, marked with how far back it is: over the first row of a live pane, and beside the mark of one that is not. A key or paste sent to the pane returns it to the live screen. | `the_wheel_reads_a_panes_history_and_a_key_comes_back`, `the_wheel_on_a_full_screen_program_sends_arrows`, `the_wheel_over_a_process_whose_reports_carry_none_is_as_if_it_did_not_ask`, `a_pane_not_live_scrolled_back_is_marked` |
+| **Sizes are the user's** | A press of the left button on a line between tiled panes, or on a float's border, grips it: it reaches no process and selects nothing, and each drag after it moves the line to the mouse's column or row, or the border's sides held, one or a corner's two, to the mouse's cell, as `drag` and `stretch` allow, and asks the mux to `arrange` the tab so at once, until the release. The grip lets go once the tab shown is laid out other than by its own drag: another's arrangement lands, a pane ends or comes, the terminal is resized, or a key changes the mode, the zoom or the arrangement; a drag after that moves nothing, so a line gripped is never another's. The views and answers of the drag's own steps, in any order, do not let go. In resize mode, entered by `r` in arrange mode, the arrows `resize` the pane in focus and are asked of the mux the same way, a change of nothing making no call; Enter and Esc leave to work, and the foot names `arrows`, `Enter` and `Esc`. Each process drawn is resized to its new area, and the sizes come back with the view, as any arrangement does. | `a_drag_of_a_line_follows_the_mouse_and_is_stored`, `a_dragged_line_keeps_each_pane_its_minimum`, `a_drag_of_a_floats_corner_stretches_it`, `a_grip_lets_go_when_a_pane_ends_mid_drag`, `a_grip_lets_go_when_another_arrangement_lands`, `a_grip_lets_go_when_another_arrangement_lands_mid_drag`, `a_grip_holds_through_its_own_views_in_any_order`, `a_grip_lets_go_when_the_zoom_the_mode_or_the_terminal_changes`, `resize_mode_sizes_the_focus_by_its_arrows`, `resize_mode_names_its_keys_and_each_is_pressed`, `resize_mode_moves_a_floats_right_and_bottom_border`, `sizes_set_come_back_with_the_view` |
 | **A line divides tiled panes** | One line of cells lies between neighbouring tiled panes, joined where lines meet and to the panel's edge, and bright along the pane in focus. A process's size excludes it. | `a_line_runs_between_panes_and_takes_no_cell_of_theirs`, `the_lines_join_and_light_along_the_pane_in_focus`, `a_line_meets_the_panels_edge_in_a_tee` |
 | **The menu needs no letter** | Arrows walk the menu, Enter does the item they are on, which is drawn bright whether or not its words show, and in the panel left folds, right unfolds or leaves. | `the_arrows_walk_the_menu_and_enter_does_its_item`, `the_menu_item_the_arrows_are_on_shows_when_its_words_gave_way`, `the_arrows_fold_a_panel_row_and_right_leaves` |
-| **The cursor shows only where keys go** | The process's cursor is drawn in `Work` and a typed line's at the foot; in the panel, the menu, arrange mode, a new session's agent and a confirmation none is. | `the_cursor_shows_only_where_keys_go`, `the_agent_is_chosen_at_the_foot` |
+| **The cursor shows only where keys go** | The process's cursor is drawn in `Work` and a typed line's at the foot; in the panel, the menu, arrange and resize mode, a new session's agent and a confirmation none is. | `the_cursor_shows_only_where_keys_go`, `the_agent_is_chosen_at_the_foot` |
 | **Only the user moves focus** | Focus moves only by the user's `NextPane`, `Start`, `NewProject`, `NewSession`, `NextTab`, a panel row chosen, a click or Alt with an arrow, or when its process, its tab or the layout leaves it. Serves the system rule of that name. | `only_the_user_moves_focus`, `focus_follows_the_layout`, `panes_and_focus_go_in_label_order` |
-| **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. What the frontend last asked of a tab's arrangement is drawn in place of the view's only until a watched view holds it, or its calls are all answered and a view has arrived since the last was made, or the last call fails. | `an_open_answer_keeps_a_newer_view`, `quick_moves_build_on_each_other`, `a_view_that_holds_the_arrange_before_its_answer_ends_it`, `a_view_that_skips_an_arrange_stands`, `an_answer_with_no_view_since_keeps_the_ask`, `a_view_of_an_older_arrange_keeps_the_newer_while_calls_remain`, `a_view_before_a_newer_arrange_does_not_end_it`, `a_failed_arrange_goes_back_to_the_view`, `a_failed_arrange_keeps_a_newer_one`, `an_older_answer_of_the_same_value_is_not_the_newest` |
+| **The view is the watched one** | The frontend's view is the last its view watch sent; an `open`'s answer, which may be older, never replaces it. What the frontend last asked of a tab's arrangement is drawn in place of the view's only until a watched view holds it, or its calls are all answered and a view of another's arrangement has arrived since the last was made, or the last call fails; a view of one of its older asks, before or after the answers, leaves the newest drawn. | `an_open_answer_keeps_a_newer_view`, `quick_moves_build_on_each_other`, `a_view_that_holds_the_arrange_before_its_answer_ends_it`, `a_view_that_skips_an_arrange_stands`, `an_answer_with_no_view_since_keeps_the_ask`, `a_view_of_an_older_arrange_keeps_the_newer_while_calls_remain`, `a_view_of_an_older_arrange_after_the_answers_keeps_the_newer`, `a_view_before_a_newer_arrange_does_not_end_it`, `a_failed_arrange_goes_back_to_the_view`, `a_failed_arrange_keeps_a_newer_one`, `an_older_answer_of_the_same_value_is_not_the_newest` |
 | **A tab is drawn by its arrangement** | The frontend lays out the tab shown by the arrangement it holds for it. | `a_tab_is_laid_out_by_its_arrangement` |
 | **Arranging stores only a change** | The first change on a default tab starts from `adopt`, so it stores what the screen already shows; a change that changes nothing, such as a move at an edge, and a process started in a default tab, store nothing and make no call; `d` stores the default. Arrange mode opens with or without a process in focus, and Esc leaves it. | `the_first_arrow_on_a_default_tab_stores_what_the_screen_shows`, `a_change_of_nothing_is_not_sent`, `arrange_opens_with_nothing_in_focus`, `an_arrow_at_the_edge_of_a_default_tab_stores_nothing`, `an_arrow_at_the_edge_of_a_float_stores_nothing`, `a_process_started_in_a_default_tab_stores_nothing`, `d_puts_the_tab_back_to_its_default`, `esc_leaves_arrange`, `an_arrange_reaches_the_mux` |
 | **A new process is placed** | A process the user starts in an arranged tab is tiled beside the focus and stored, but for a new session that takes a seat's place, which stores nothing, if that tab is still shown when it arrives; one that arrives otherwise is drawn at the end and stored at the next `arrange`; a path gone from the tree is not stored again. | `a_process_started_in_an_arranged_tab_goes_beside_the_focus`, `no_tiled_focus_goes_to_the_end_of_the_root`, `a_process_that_arrives_after_a_tab_switch_is_not_stored_in_the_new_tab`, `another_screens_process_is_stored_at_the_next_arrange`, `a_path_gone_from_the_tree_is_not_stored_again` |
 | **A hidden pane is not drawn and comes back from the panel** | A hidden process has no pane and no attach, and its row in the panel is quiet. Its row chosen tiles it again in its home tab, beside the focus, or at the end when nothing tiled is in focus. | `a_hidden_pane_is_not_attached`, `a_hidden_row_is_quiet`, `a_hidden_pane_comes_back_from_the_panel`, `a_hidden_pane_comes_back_at_the_end_with_nothing_in_focus`, `a_hidden_pane_comes_back_at_the_end_when_no_tile_is_in_focus`, `a_hidden_session_comes_back_from_its_row`, `a_pane_hidden_elsewhere_moves_focus` |
 | **A float lies over the tiles** | `f` floats the tiled pane in focus and tiles the floating one, and an arrow nudges a floating pane and moves a tiled one. Tiled panes draw first, then floats in order with the focus last, so a tiled pane never covers a float, not even by half a wide character, and a float's border goes under the floats above it. A float and its border replace the cells under them, taking none of their colours or attributes. A border is `QUIET`, or `ACCENT` on the focus. A tiled focus's cursor is not drawn on a cell of any float or its border. A float is focused, keyed and attached as any pane is, and its process is the size of its inside. | `f_floats_then_tiles_the_focus`, `arrows_nudge_a_float_and_move_a_tile`, `the_focused_float_draws_on_top`, `a_tiled_focus_stays_under_the_floats`, `a_tiled_focus_loses_its_cursor_under_a_float`, `a_focused_float_keeps_its_cursor`, `a_float_takes_no_attribute_from_the_tile_under_it`, `a_float_takes_no_attribute_from_the_float_under_it`, `chrome_uses_ansi_colours`, `a_float_cuts_the_wide_characters_under_its_edges`, `a_float_on_any_small_terminal_draws`, `a_float_gets_its_inside_as_its_size`, `a_float_takes_keys_and_focus_like_any_pane` |
+| **A zoom fills the tab, and gives the layout back** | `Zoom` makes the tab shown zoom its focus: that pane alone is drawn, over the tab's whole area, and its process resized to it; the other panes are not drawn, so not attached, and nothing is stored. `Zoom` again, the focus moving to another pane by any of the user's ways, the layout no longer drawing the pane, or `Arrange`, gives the layout back, the others attached again and every process resized to its area; the focus coming back does not zoom again. A tab zooming a pane has ` [z]` after its label, shown or not, and keeps its zoom while another tab is shown. While zoomed, no line is gripped. With no process in focus, `Zoom` does nothing. `Zoom` is a menu key, at the foot, clicked or reached by the menu's arrows. | `z_zooms_the_focus_over_the_whole_tab`, `z_again_restores_the_layout`, `focusing_another_pane_restores_the_layout`, `a_layout_change_that_removes_the_pane_restores_the_layout`, `a_zoomed_tab_is_marked_and_keeps_its_zoom`, `zoom_is_a_menu_key_and_its_foot_item_is_clicked`, `zoom_with_no_process_in_focus_does_nothing` |
 | **Focus stays on screen** | The process in focus is always one drawn in the tab shown, or none when the tab draws nothing; when it leaves, the next drawn after its label takes focus. | `focus_moves_when_its_process_leaves`, `a_gone_node_keeps_its_label` |
 | **End asks first** | `End` makes no call until the user confirms the list of projects and processes it ends. | `end_waits_for_confirmation` |
 | **Only End ends** | No action but `End`, from the focus or the panel, makes a call that ends a process. Serves invariant 5. | `only_end_ends_a_process`, `the_panel_opens_ends_and_leaves`, `the_panel_opens_and_ends_a_project` |
@@ -388,8 +408,9 @@ does not place is tiled at the end of the root split in label order (the root
 wrapped in `Across` when it is a `Down` or a pane), and nothing stored changes
 until the next `arrange`. Then `tiled` is divided: a `Pane` takes the area it is
 given; `Across` divides the columns, and `Down` the rows, among its children by
-weight, with `unit = total / sum(weights)`, each child `weight × unit` and the
-remainder to the last. While a child's nominal `weight × unit` is under the
+weight, each child its nominal `⌊weight × total / sum(weights)⌋` and the
+remainder to the last, so a split keeps its proportions on any screen. While a
+child's nominal share is under the
 minimum (20 columns, 5 rows) and more than one child remains, the last child is
 dropped and the division runs again; every pane in it counts in `left`, and a
 hidden pane never does.
@@ -406,13 +427,16 @@ stores only the offset it moved.
 
 `adopt` equals the default for the tabs the levels allow: `/` or a project with
 plain processes, with or without a lead and the processes below it. A tab of another shape cannot arise from workspaces, and
-`adopt` flattens it to stay normal, so its rounding may differ. Weights exist so
-`adopt` matches the default exactly, whose top process takes two thirds; the user
-sets none, and a change moves them only as follows: a child left alone takes the
-weight of the split it replaces and spliced children keep theirs; a moved pane
-keeps its weight when swapped and takes 1 when it leaves its split; a new split
-takes the neighbour's weight and its two children 1; a pane tiled by `beside`
-takes 1.
+`adopt` flattens it to stay normal, so its rounding may differ. `adopt`'s
+weights match the default exactly, whose top process takes `⌊2w/3⌋` of a
+group `w` wide, as weights 2 and 1 divide it. A change moves weights only as
+follows: a child left alone takes the weight of the split it replaces and
+spliced children keep theirs; a moved pane keeps its weight when swapped and,
+when it leaves its split, takes the mean weight of the split it joins; a new
+split takes the neighbour's weight and its two children 1; a pane tiled by
+`beside`, `tile` or `settle` takes the mean weight of the split it joins,
+rounded down, at least 1. A split the user sized holds weights in cells, and
+the mean gives a pane joining it a share like its siblings' rather than none.
 
 `move_pane` of a tiled pane in its parent split `S`, by direction `d`:
 
@@ -452,11 +476,12 @@ longer drawn is detached.
 | the user looks at a session | it leaves `unseen`; so does one whose activity changes |
 | `Jump` | as **`Jump` goes to who needs the user** says; with none, the foot says `no session needs you` |
 | the prefix is pressed, or the foot's `Ctrl+Space` clicked | the foot bar shows the menu, on its first item: a letter does its item, arrows walk it and Enter does the item they are on, a click does the one clicked, and any other key cancels |
-| Alt with an arrow | focuses the nearest pane that way sharing part of an edge; left of the leftmost pane moves into the panel, when it is shown |
+| Alt with an arrow | focuses the nearest pane that way sharing part of an edge, as the tab draws its panes zooming none; left of the leftmost pane moves into the panel, when it is shown |
 | a press on a tab | shows it |
 | a press on a panel row | as Enter on it; on its fold mark it folds or unfolds |
-| a press on a float's border | gives it focus, and selects nothing |
-| a press on a pane | gives it focus. In `Arrange` that is all. Otherwise a process that asked gets the report, and every drag and release that follow until that button's release; or else a drag of the left button selects |
+| a press on a float's border | gives it focus, and selects nothing; a drag after it moves the sides pressed, one or a corner's two, by `stretch`, asking `arrange` with each change, until the release, or until the tab is laid out other than by the drag |
+| a press on a line between tiled panes | grips it; a drag after it moves the line to the mouse's column or row by `drag`, asking `arrange` with each change, until the release, or until the tab is laid out other than by the drag |
+| a press on a pane | gives it focus. In `Arrange` or `Resize` that is all. Otherwise a process that asked gets the report, and every drag and release that follow until that button's release; or else a drag of the left button selects |
 | a press of the right or middle button | on a pane, as a press of the left there, but it selects nothing; while the mouse is held, goes only to the process holding it, if any; elsewhere, does nothing |
 | a release of a selection | copies its text by `OSC 52`, unless it never left its first cell |
 | the wheel over a pane | as **The wheel reads, and a key comes back** says |
@@ -470,8 +495,10 @@ longer drawn is detached.
 | the tree, once live, shows a tab's path as a process's | opens its home tab, unless the view holds it, then calls `close` on the process's tab, dropping a `NoTab` answer; when this frontend showed the process's tab, seats the session the process is or is in, if any, in the home tab, focuses the process, and shows that tab; once per tab while the view holds it, and again with the next view after a close that fails. No `open`'s answer moves a frontend: one shows the tab it waits for once a watched view holds it, so a frontend not showing the process's tab stays where it was |
 | the tree watch sends a path's end, and the view holds its tab | calls `close`; a `NoTab` answer is dropped |
 | `Close` | calls `close` on the shown tab |
-| `Arrange` | with a tab shown, enters mode `Arrange`, with or without a process in focus. Arrows move the process in focus, by `nudge` when it floats and by `move_pane` when it is tiled, `h` hides it and stays in the mode, `f` floats it, or tiles it if it floats, `d` puts the tab back to its default, Esc leaves; any other key is dropped. A change starts from the tab's arrangement settled to the processes now, or from `adopt` on a default tab, and is asked of the mux by `arrange` at once, so the next key builds on it before the view comes back; a change that changes nothing makes no call |
-| `NextTab`, `NextPane` | shows the next tab, in the view's order, or focuses the next drawn process, in label order, the first after the last |
+| `Arrange` | with a tab shown, ends its zoom and enters mode `Arrange`, with or without a process in focus. Arrows move the process in focus, by `nudge` when it floats and by `move_pane` when it is tiled, `h` hides it and stays in the mode, `f` floats it, or tiles it if it floats, `r` enters `Resize`, `d` puts the tab back to its default, Esc leaves; any other key is dropped. A change starts from the tab's arrangement settled to the processes now, or from `adopt` on a default tab, and is asked of the mux by `arrange` at once, so the next key builds on it before the view comes back; a change that changes nothing makes no call |
+| `Resize` | arrows `resize` the process in focus, from what a change in `Arrange` starts from, and ask the mux at once; a change of nothing makes no call; Enter and Esc leave to `Work`; any other key is dropped |
+| `NextTab`, `NextPane` | shows the next tab, in the view's order, or focuses the next process the tab draws zooming none, in label order, the first after the last |
+| `Zoom` | with a process in focus, makes the tab shown zoom it, or, when it zooms it, zoom nothing; lays out again as any layout change does |
 | `Start` | reads one line at the foot, for a process in the shown tab, split into words as a shell would, without running one: the first word is the new process's label, the rest its command, with no variables added. A label that is not one, a line that cannot be split, or one with no command, is shown as such and starts nothing. Starts the process below the seat when the focus is the seat or a process below it, and otherwise below the tab shown's path, at the size of its area, laid out by its label, if the tab shown would draw it, and otherwise at workspaces' default size; once `start` answers, holds the path it drew as `pending`, and gives it focus once the tree shows it, if the tab shown draws it |
 | `Run` | calls `run` on the process in focus when it is saved or has exited, at the size of its area |
 | `End` | says the label of the process in focus, or of the project or process selected in the panel, and how many are below it, and calls `end` only once the user confirms |
@@ -514,10 +541,10 @@ longer drawn is detached.
   panel shown, a tab with a seat has no room for its right third, so the board,
   the other plain processes and the seat's own are left out and counted; `Fold`
   gives the columns back.
-- **The foot bar has one row:** the keys alone fit on a terminal of 28 columns or
+- **The foot bar has one row:** the keys alone fit on a terminal of 30 columns or
   more, and the words beside them take the room left, for as many leading keys as
-  fit; on a terminal under 157 columns the work foot's last words give way.
-- **A terminal under 28 columns cuts the foot:** the last keys of the widest
+  fit; on a terminal under 166 columns the work foot's last words give way.
+- **A terminal under 30 columns cuts the foot:** the last keys of the widest
   mode's foot are lost; narrower modes lose theirs at their own widths.
 - **A folder `godel` cannot read stops it at the start,** since a new project's
   folder is filled in from it.
@@ -627,19 +654,31 @@ longer drawn is detached.
 - **The frontend gives alternate scroll back on, whatever it was before.**
 - **A frontend's shown tab and focus are not kept;** a frontend started again
   shows the first tab, with focus on the first process in label order.
-- **Zooming a pane, and layout rules processes ask for, are deferred.**
+- **Layout rules processes ask for are deferred.**
+- **A zoom is not kept:** a frontend started again zooms nothing, and another
+  frontend of the view draws the tab as it is arranged.
+- **The panes a zoom does not draw are detached,** as any pane not drawn is,
+  so their history starts again when the zoom ends.
 - **A tab with many processes leaves some out;** `h` sets a pane aside.
-- **Sizes are not user-set:** weights change only as a move changes them, and a
-  float keeps the size it started at, whatever screen floated it. Deferred.
+- **A size the user sets is in cells of the screen it was set on:** another
+  screen draws it in proportion, so a pane that had just its minimum there may
+  be left out on a smaller one.
+- **Where two lines cross, a press grips the outer split's.**
+- **Each step of a drag is an `arrange` call,** stored and sent to every
+  frontend of the view as it comes; quick steps build on each other as arrange
+  mode's keys do.
 - **A process is a pane of one tab only,** its home tab; the mux does not check
   it, since the core knows no tree.
 - **Two callers arranging one tab,** two screens or a process racing a screen:
   the last save wins.
-- **A view older than the newest `arrange` draws one old frame:** a view that
-  does not hold the ask ends it once the calls are all answered, whether it came
-  since the last call was made or after the answers, since it may be the last
-  there is. The view that holds the newest follows, and a move in that gap builds
-  on the older one.
+- **A view of another's arrangement draws one old frame when it is older than
+  the newest `arrange`:** it ends the ask once the calls are all answered,
+  whether it came since the last call was made or after the answers, since it
+  may be the last there is. The view that holds the newest follows, and a move
+  in that gap builds on the older one.
+- **Another's arrangement equal to one of this frontend's older asks is taken
+  for that ask's own view,** late, so the newest stays drawn until a view holds
+  it or another's comes.
 - **Copying needs a terminal that takes `OSC 52`.** On one that does not, a drag
   selects and nothing reaches the clipboard. Shift with a drag is the terminal's
   own selection, which every terminal keeps.
@@ -651,8 +690,9 @@ longer drawn is detached.
 - **A pane keeps a bounded history;** the oldest rows past it are dropped.
 - **A process that asks for every motion gets only drags,** since the frontend
   asks its own terminal for no bare motion.
-- **Dragging a line or a float's border does nothing.** Resizing by mouse is
-  deferred, as is the process's cursor shape, and searching the history.
+- **A float is moved by arrange mode's arrows, not by a drag;** a drag of its
+  border sizes it. The process's cursor shape, and searching the history, are
+  deferred.
 - **Keypad keys arrive as their main keys,** and modified keys in their older
   form: Shift-Enter reaches a process as Enter, since
   [workspaces](../../workspaces/docs/design.md) does not answer the newer

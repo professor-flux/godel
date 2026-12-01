@@ -215,11 +215,37 @@ fn weights_split_as_the_default_does() {
     assert_eq!(
         got.drawn,
         vec![
-            (p("/s"), area(0, 0, 30, 82)),
-            (p("/s/a"), area(0, 82, 30, 43)),
+            (p("/s"), area(0, 0, 30, 83)),
+            (p("/s/a"), area(0, 83, 30, 42)),
         ]
     );
     assert_eq!(got.left, 0);
+}
+
+#[test]
+fn weights_divide_in_proportion_on_any_screen() {
+    // Weights in cells, as a resize stores them, set on a screen of 100.
+    let arrangement = tiled(across(vec![(30, pane("/a")), (70, pane("/b"))]));
+    let processes = o(&[p("/a"), p("/b")]);
+    let on = |cols| {
+        layout(
+            &p("/"),
+            None,
+            Some(&arrangement),
+            &processes,
+            area(0, 0, 10, cols),
+        )
+    };
+    for (cols, first) in [(100, 30), (150, 45), (80, 24)] {
+        assert_eq!(
+            on(cols).drawn,
+            vec![
+                (p("/a"), area(0, 0, 10, first)),
+                (p("/b"), area(0, first, 10, cols - first)),
+            ],
+            "{cols} columns"
+        );
+    }
 }
 
 #[test]
@@ -355,8 +381,8 @@ fn new_processes_join_an_across_root_in_label_order() {
         tiled(across(vec![
             (3, pane("/b")),
             (2, pane("/d")),
-            (1, pane("/a")),
-            (1, pane("/c")),
+            (2, pane("/a")),
+            (2, pane("/c")),
         ]))
     );
 }
@@ -437,7 +463,7 @@ fn adopting_several_plain_tops() {
 #[test]
 fn adopting_tops_of_which_one_has_children_flattens() {
     // Each top keeps its three shares; flat, the rounding differs from the
-    // default's 40/22/63. No tab the levels allow has this shape.
+    // default's 41/21/63. No tab the levels allow has this shape.
     let processes = [p("/a"), p("/a/x"), p("/b")];
     let adopted = adopt(&p("/"), None, &o(&processes));
     assert_eq!(
@@ -456,7 +482,7 @@ fn adopting_tops_of_which_one_has_children_flattens() {
         area(0, 0, 10, 125),
     );
     let widths: Vec<u16> = got.drawn.iter().map(|(_, b)| b.cols.get()).collect();
-    assert_eq!(widths, vec![40, 20, 65]);
+    assert_eq!(widths, vec![41, 20, 64]);
 }
 
 fn path() -> impl Strategy<Value = Path> {

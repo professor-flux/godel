@@ -656,6 +656,19 @@ fn the_cursor_shows_only_where_keys_go() {
     assert_eq!(cursor(&work), (true, Position::new(LEFT + 1, TOP)));
     let panel = feed(work, [Input::Key(PREFIX), code(KeyCode::Char('p'))]);
     assert!(!cursor(&panel).0);
+    let arrange = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Key(PREFIX),
+            code(KeyCode::Char('m')),
+        ],
+    );
+    assert_eq!(*arrange.mode(), Mode::Arrange);
+    assert!(!cursor(&arrange).0);
+    let resize = feed(arrange, [code(KeyCode::Char('r'))]);
+    assert_eq!(*resize.mode(), Mode::Resize);
+    assert!(!cursor(&resize).0);
 }
 
 /// The agent step's foot names the agent and its keys, a press on its Tab
@@ -893,14 +906,13 @@ fn every_menu_key_shows_at_work_and_is_clicked_there() {
         "s  process",
         "l  rename",
         "p  panel",
-        "f  fold",
     ] {
         assert!(foot_row.contains(word), "{foot_row}");
     }
     assert_eq!(
         foot(&two_panes(), COLS).len(),
-        15,
-        "the menu and its fourteen"
+        16,
+        "the menu and its fifteen"
     );
     assert!(foot_row.starts_with(" Ctrl+Space  menu "), "{foot_row}");
     let at = column_of(&two_panes(), "q");
@@ -941,28 +953,31 @@ fn a_press_of_any_button_on_a_pane_gives_it_focus() {
 }
 
 #[test]
-fn a_press_of_any_button_in_arrange_reaches_no_process() {
-    let arranging = || {
-        feed(
-            two_panes(),
-            [
-                screen("/b", "\x1b[?1002h\x1b[?1006h"),
-                Input::Key(PREFIX),
-                letter('m'),
-            ],
-        )
-    };
-    assert_eq!(*arranging().mode(), Mode::Arrange);
-    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-        let down = mouse(MouseEventKind::Down(button), 90, 5);
-        let (after, effects) = step(arranging(), down);
-        assert!(
-            sent(&effects).is_empty(),
-            "{button:?}: {:?}",
-            sent(&effects)
-        );
-        assert_eq!(after.focus(), Some(&p("/b")), "{button:?}");
-        assert_eq!(*after.mode(), Mode::Arrange, "{button:?}");
+fn a_press_of_any_button_in_arrange_or_resize_reaches_no_process() {
+    for (keys, mode) in [
+        (vec![letter('m')], Mode::Arrange),
+        (vec![letter('m'), letter('r')], Mode::Resize),
+    ] {
+        let sizing = || {
+            feed(
+                two_panes(),
+                [screen("/b", "\x1b[?1002h\x1b[?1006h"), Input::Key(PREFIX)]
+                    .into_iter()
+                    .chain(keys.clone()),
+            )
+        };
+        assert_eq!(*sizing().mode(), mode);
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            let down = mouse(MouseEventKind::Down(button), 90, 5);
+            let (after, effects) = step(sizing(), down);
+            assert!(
+                sent(&effects).is_empty(),
+                "{mode:?} {button:?}: {:?}",
+                sent(&effects)
+            );
+            assert_eq!(after.focus(), Some(&p("/b")), "{mode:?} {button:?}");
+            assert_eq!(*after.mode(), mode, "{button:?}");
+        }
     }
 }
 
