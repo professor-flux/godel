@@ -8,6 +8,7 @@ mod command;
 mod daemon;
 mod install;
 mod random;
+mod screen;
 
 use std::process::ExitCode;
 
@@ -92,6 +93,9 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, page] if word == "guide" && page == "board" => {
             return Ok(runtime.block_on(bridge::guide(build, bridge::Page::Board)));
         }
+        [word, path] if word == "screen" => {
+            return Ok(runtime.block_on(screen::run(path, build)));
+        }
         [word, ..] if command::asks(word) => {
             return Ok(runtime.block_on(command::run(words, build)));
         }
@@ -109,7 +113,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, name] if word == "view" => view(&runtime, name, build)?,
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel screen <path> | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }

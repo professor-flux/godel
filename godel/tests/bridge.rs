@@ -1574,6 +1574,7 @@ fn godel_help_names_the_guide() {
     let home = Home::new();
     let help = text(&home.godel(&["--help"]));
     assert!(help.contains("godel guide"), "{help}");
+    assert!(help.contains("godel screen <path>"), "{help}");
     // The bridge's verbs are its harness's.
     assert!(!help.contains("godel bridge"), "{help}");
 }

@@ -561,3 +561,68 @@ fn a_long_runtime_dir_is_refused() {
     };
     assert!(said.contains("too long") && said.contains(limit), "{said}");
 }
+
+#[test]
+fn screen_prints_a_process_s_size_and_text() {
+    let mut home = Home::new();
+    home.start();
+    // Colour, a cursor move and trailing spaces, on a 6 by 30 terminal.
+    let script = "printf '\\033[31mred\\033[0m   \\r\\nwide \\344\\270\\255 \\033[3;5Hthird'; exec sleep 300";
+    let command = serde_json::json!({"argv": ["sh", "-c", script], "env": []}).to_string();
+    let words = [
+        "workspaces",
+        "start",
+        "/",
+        KEPT,
+        &command,
+        r#""Plain""#,
+        "--size",
+        r#"{"rows":6,"cols":30}"#,
+        "--json",
+    ];
+    let started = home.godel(&words);
+    assert_eq!(code(&started), Some(0), "{started:?}");
+    let process: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let kept = process["path"].as_str().unwrap().to_owned();
+    home.kept = Some(kept.clone());
+
+    let want = "6x30\nred\nwide \u{4e2d}\n    third\n\n\n\n";
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let shown = home.godel(&["screen", &kept]);
+        assert_eq!(code(&shown), Some(0), "{shown:?}");
+        let text = String::from_utf8(shown.stdout).unwrap();
+        if text == want {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the screen never showed: {text:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn screen_answers_as_attach_does() {
+    let mut home = Home::new();
+    assert_eq!(code(&home.godel(&["screen", "/none"])), Some(3));
+    home.start();
+    let kept = home.start_kept(r#"{"argv":["sleep","300"],"env":[]}"#);
+    // Reach is attach's: a caller in another project reads neither.
+    let as_outsider = |words: &[&str]| {
+        home.command()
+            .env("GODEL_PATH", "/other/inner")
+            .args(words)
+            .output()
+            .unwrap()
+    };
+    let attach = as_outsider(&["workspaces", "attach", &kept]);
+    assert_eq!(code(&attach), Some(1), "{attach:?}");
+    let screen = as_outsider(&["screen", &kept]);
+    assert_eq!(code(&screen), Some(1), "{screen:?}");
+    assert_eq!(code(&home.godel(&["screen", &kept])), Some(0));
+    assert_eq!(code(&home.godel(&["screen", "/none"])), Some(1));
+    assert_eq!(code(&home.godel(&["screen", "not a path"])), Some(64));
+    assert_eq!(code(&home.godel(&["screen"])), Some(64));
+}

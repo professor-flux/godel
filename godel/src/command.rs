@@ -27,6 +27,7 @@ commands:
   godel guide         inside a session: where you are, who is nearby, and how to publish
   godel guide board   inside a session: how to build the user a live board of the hub
   godel --version, -V this binary's release, and the commit it was built from
+  godel screen <path> a process's screen as text: ROWSxCOLS, then each row, as attach sees it
   godel install       install this binary's daemon as your service, or upgrade it
   godel install claude [--remove]
                       install godel's hooks into Claude Code's settings, or remove them
@@ -167,7 +168,8 @@ fn godel_path() -> Option<Result<Path, Unmade>> {
     )
 }
 
-fn code(error: &Error) -> u8 {
+/// The exit code wire's design gives a call that failed with `error`.
+pub fn code(error: &Error) -> u8 {
     match error {
         Error::NoDaemon(_) | Error::Mismatch(_) => NO_DAEMON,
         Error::Fault(Fault::Refused { .. }) => REFUSED,

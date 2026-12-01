@@ -35,6 +35,19 @@ impl Screen for Vt100 {
     }
 }
 
+impl Vt100 {
+    /// Each row of the screen shown, as plain text with no escape codes and
+    /// its trailing spaces trimmed; a wide character is written once.
+    pub fn text(&self) -> Vec<String> {
+        let screen = self.parser.screen();
+        let (_, cols) = screen.size();
+        screen
+            .rows(0, cols.get())
+            .map(|row| row.trim_end().to_owned())
+            .collect()
+    }
+}
+
 /// Collects each sequence the parser does not handle.
 #[derive(Default)]
 struct Seen {
@@ -149,6 +162,16 @@ mod tests {
         viewer.process(&screen.redraw());
         assert_eq!(viewer.screen().contents().trim(), "last");
         assert_eq!(viewer.screen().cursor_position(), (9, 4));
+    }
+
+    #[test]
+    fn text_is_each_row_plain_and_trimmed() {
+        let size = Size::new(3, 10).unwrap();
+        let mut screen = Vt100::new(size);
+        screen.process(b"\x1b[31mred\x1b[0m   \r\n\x1b[2m\xe4\xb8\xad x\x1b[0m\r\n");
+        assert_eq!(screen.text(), vec!["red", "\u{4e2d} x", ""]);
+        screen.process(b"\x1b[?1049h\x1b[Halt");
+        assert_eq!(screen.text(), vec!["alt", "", ""]);
     }
 
     #[test]
