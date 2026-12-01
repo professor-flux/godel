@@ -43,18 +43,34 @@ target() {
 	esac
 }
 
-# Refuses a Linux the glibc builds cannot run on: musl, or a 32-bit userland
-# on a 64-bit kernel.
+# Refuses a Linux the glibc builds cannot run on: a glibc older than theirs,
+# musl, or a 32-bit userland on a 64-bit kernel.
 linux_runs_gnu() {
-	musl=
-	for loader in /lib/ld-musl-*; do
-		[ -e "$loader" ] && musl=1
-	done
-	if (ldd --version 2>&1 || true) | grep -qi musl; then
-		musl=1
+	if glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null)"; then
+		version="${glibc#glibc }"
+		major="${version%%.*}"
+		minor="${version#"$major".}"
+		minor="${minor%%[!0-9]*}"
+		case "$major$minor" in
+		'' | *[!0-9]*) ;;
+		*)
+			if [ "$major" -lt 2 ] || { [ "$major" -eq 2 ] && [ "$minor" -lt 35 ]; }; then
+				fail "this Linux has glibc $version, and godel's Linux releases need glibc 2.35 or newer. Build it from source instead: $from_source"
+			fi
+			;;
+		esac
+	else
+		# Not glibc. musl's ldd names it; without ldd, its loader does.
+		musl=
+		if (ldd --version 2>&1 || true) | grep -qi musl; then
+			musl=1
+		fi
+		for loader in "${GODEL_LIB_DIR:-/lib}"/ld-musl-*; do
+			[ -e "$loader" ] && musl=1
+		done
+		[ -z "$musl" ] ||
+			fail "this Linux uses musl, and godel's Linux releases need glibc. Build it from source instead: $from_source"
 	fi
-	[ -z "$musl" ] ||
-		fail "this Linux uses musl, and godel's Linux releases need glibc. Build it from source instead: $from_source"
 	[ "$(getconf LONG_BIT 2>/dev/null || echo 64)" != 32 ] ||
 		fail "this Linux has a 32-bit userland, and godel's releases are 64-bit. Build it from source instead: $from_source"
 }
@@ -98,7 +114,6 @@ main() {
 	/*) ;;
 	*) dir="$(pwd)/$dir" ;;
 	esac
-	[ "$dir" = / ] || dir="${dir%/}"
 
 	command -v curl >/dev/null 2>&1 || fail "curl is needed to download godel"
 
@@ -121,7 +136,7 @@ main() {
 	fi
 
 	work="$(mktemp -d)"
-	new="$dir/.godel.new.$$"
+	new=
 	trap 'rm -rf "$work" "$new"' EXIT
 	trap 'exit 1' HUP INT TERM
 
@@ -151,8 +166,14 @@ main() {
 	tar -xzf "$work/$archive" -C "$work/unpacked" godel ||
 		fail "$archive holds no godel"
 
+	# The folder as PATH would name it, without ./, ../ or a trailing /;
+	# symlinks are kept, as PATH's entries keep them.
+	at="$(mkdir -p "$dir" && cd "$dir" && pwd)" ||
+		fail "could not install godel into $dir; set GODEL_INSTALL_DIR to a folder of yours"
+	dir="$at"
+	new="$dir/.godel.new.$$"
 	# Moved in whole, so a godel that is running keeps its own file.
-	{ mkdir -p "$dir" && cp "$work/unpacked/godel" "$new" && chmod 755 "$new" && mv -f "$new" "$dir/godel"; } ||
+	{ cp "$work/unpacked/godel" "$new" && chmod 755 "$new" && mv -f "$new" "$dir/godel"; } ||
 		fail "could not install godel into $dir; set GODEL_INSTALL_DIR to a folder of yours"
 	echo "installed $dir/godel"
 

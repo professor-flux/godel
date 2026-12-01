@@ -19,7 +19,8 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../install.sh")
 }
 
-/// A throwaway place: a release site, a home, and the stubs' folder.
+/// A throwaway place: a release site, a home, the stubs' folder, and the
+/// folder the installer looks in for a musl loader in place of `/lib`.
 struct Site {
     dir: tempfile::TempDir,
 }
@@ -29,7 +30,7 @@ impl Site {
         let site = Site {
             dir: tempfile::tempdir().unwrap(),
         };
-        for folder in ["site", "home", "stubs"] {
+        for folder in ["site", "home", "stubs", "lib"] {
             std::fs::create_dir(site.dir.path().join(folder)).unwrap();
         }
         site
@@ -78,12 +79,12 @@ impl Site {
     }
 
     /// Makes this the platform `uname` reports, and `sysctl` say whether
-    /// the shell runs translated by Rosetta; the C library is glibc's and
-    /// the userland 64-bit.
+    /// the shell runs translated by Rosetta; the C library is glibc 2.35
+    /// and the userland 64-bit.
     fn platform(&self, os: &str, arch: &str, translated: bool) {
         let stubs = self.path("stubs");
         self.stub("ldd", "echo 'ldd (GNU libc) 2.35'");
-        self.stub("getconf", "echo 64");
+        self.libc(Some("2.35"), "64");
         executable(
             &stubs.join("uname"),
             &format!("#!/bin/sh\ncase \"$1\" in -m) echo {arch} ;; *) echo {os} ;; esac\n"),
@@ -91,6 +92,19 @@ impl Site {
         executable(
             &stubs.join("sysctl"),
             &format!("#!/bin/sh\necho {}\n", u8::from(translated)),
+        );
+    }
+
+    /// `getconf`'s answers: glibc's version, none when not glibc, and the
+    /// userland's width.
+    fn libc(&self, glibc: Option<&str>, bits: &str) {
+        let glibc = match glibc {
+            Some(version) => format!("echo 'glibc {version}'"),
+            None => "exit 1".to_owned(),
+        };
+        self.stub(
+            "getconf",
+            &format!("case \"$1\" in GNU_LIBC_VERSION) {glibc} ;; LONG_BIT) echo {bits} ;; *) exit 1 ;; esac"),
         );
     }
 
@@ -117,6 +131,7 @@ impl Site {
             .env_clear()
             .env("HOME", self.path("home"))
             .env("PATH", self.search_path(&[]))
+            .env("GODEL_LIB_DIR", self.path("lib"))
             .env(
                 "GODEL_DOWNLOAD_URL",
                 format!("file://{}", self.path("site").display()),
@@ -530,35 +545,103 @@ fn a_path_entry_is_matched_literally() {
         said.contains(&format!("export PATH=\"{}:$PATH\"", absolute.display())),
         "{said}"
     );
-    let out = site.run(
-        &script(),
-        &home,
-        &[
-            ("GODEL_INSTALL_DIR", "rel/bin"),
-            ("PATH", &site.search_path(&[&absolute])),
-        ],
-    );
-    assert!(
-        !text(&out.stdout).contains("not on your PATH"),
-        "{}",
-        text(&out.stdout)
-    );
+    for written in ["rel/bin", "./rel/bin", "rel/./bin/", "../home/rel/x/../bin"] {
+        let out = site.run(
+            &script(),
+            &home,
+            &[
+                ("GODEL_INSTALL_DIR", written),
+                ("PATH", &site.search_path(&[&absolute])),
+            ],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{written}: {}",
+            text(&out.stderr)
+        );
+        let said = text(&out.stdout);
+        assert!(
+            !said.contains("not on your PATH") && !said.contains("warning"),
+            "{written}: {said}"
+        );
+        assert!(
+            said.contains(&format!("installed {}/godel", absolute.display())),
+            "{written}: {said}"
+        );
+    }
 }
 
 #[test]
 fn a_musl_or_32_bit_linux_is_refused() {
-    for (stub, body, said) in [
-        ("ldd", "echo 'musl libc (x86_64)' >&2; exit 1", "musl"),
-        ("getconf", "echo 32", "32-bit"),
+    // musl's ldd says so on stderr and fails; without ldd, its loader is
+    // the sign. Neither has glibc's version.
+    let loader = |site: &Site| {
+        std::fs::write(site.path("lib/ld-musl-x86_64.so.1"), "").unwrap();
+        site.stub("ldd", "exit 127");
+    };
+    let ldd = |site: &Site| site.stub("ldd", "echo 'musl libc (x86_64)' >&2; exit 1");
+    for (glibc, bits, sign, said) in [
+        (None, "64", Some(&ldd as &dyn Fn(&Site)), "musl"),
+        (None, "64", Some(&loader as &dyn Fn(&Site)), "musl"),
+        (Some("2.35"), "32", None, "32-bit"),
     ] {
         let site = Site::new();
         site.release("latest/download", "0.1.0");
         site.platform("Linux", "x86_64", false);
-        site.stub(stub, body);
+        site.libc(glibc, bits);
+        if let Some(sign) = sign {
+            sign(&site);
+        }
         let out = site.install(&[]);
         assert_eq!(out.status.code(), Some(1), "{said}");
         let err = text(&out.stderr);
         assert!(err.contains(said) && err.contains("cargo install"), "{err}");
         assert!(!site.default_dir().join("godel").exists());
+    }
+}
+
+#[test]
+fn a_glibc_older_than_the_builds_is_refused() {
+    for version in ["2.34", "2.31", "1.99"] {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform("Linux", "x86_64", false);
+        site.libc(Some(version), "64");
+        let out = site.install(&[]);
+        assert_eq!(out.status.code(), Some(1), "{version}");
+        let err = text(&out.stderr);
+        assert!(
+            err.contains(&format!("glibc {version}"))
+                && err.contains("2.35")
+                && err.contains(
+                    "cargo install --locked --git https://github.com/professor-flux/godel godel"
+                ),
+            "{err}"
+        );
+        assert!(!site.default_dir().join("godel").exists());
+    }
+}
+
+#[test]
+fn a_glibc_as_new_as_the_builds_installs_even_beside_musl() {
+    for version in ["2.35", "2.39", "3.0"] {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform("Linux", "x86_64", false);
+        site.libc(Some(version), "64");
+        // musl-tools puts musl's loader beside glibc's.
+        std::fs::write(site.path("lib/ld-musl-x86_64.so.1"), "").unwrap();
+        let out = site.install(&[]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{version}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(
+            ran(&site.default_dir().join("godel")),
+            "godel 0.1.0 x86_64-unknown-linux-gnu"
+        );
     }
 }

@@ -142,8 +142,10 @@ godel view <name>   the view `main`, or the one named; no view takes a
                     view's name (guard: `a_bare_word_is_no_view`)
 godel --version     the release, and the short commit when built from a
                     git checkout of godel, as `godel 0.1.0 (a954913)`,
-                    with no daemon; `-V` is the same (guard:
-                    `version_names_the_release_and_its_commit`)
+                    with no daemon; `-V` is the same (guards:
+                    `version_names_the_release_and_its_commit`, and
+                    `a_git_build_carries_its_commit` where CI sets
+                    `GODEL_EXPECT_COMMIT=1`)
 godel install       installs this binary's daemon as the user's service
                     and starts it again; run again to upgrade
 godel install claude [--remove]
@@ -203,13 +205,19 @@ pointing at `cargo install` (guards: `each_platform_gets_its_own_archive`,
 `an_unsupported_platform_is_refused`, `a_musl_or_32_bit_linux_is_refused`,
 `a_release_without_this_platforms_archive_is_refused`,
 `a_version_is_fetched_from_its_own_folder`). The Linux builds need glibc 2.35
-or newer (Ubuntu 22.04, Debian 12), since they are built on Ubuntu 22.04. An
+or newer (Ubuntu 22.04, Debian 12), since they are built on Ubuntu 22.04; a
+Linux whose `getconf GNU_LIBC_VERSION` names an older glibc is refused, the
+message naming the version found (`a_glibc_older_than_the_builds_is_refused`).
+A Linux is musl only when it is not glibc and its `ldd` says musl or a musl
+loader is in `/lib`, so a glibc Linux with musl's loader installed beside its
+own installs (`a_glibc_as_new_as_the_builds_installs_even_beside_musl`). An
 archive whose checksum differs installs nothing
 (`a_checksum_mismatch_is_refused_and_installs_nothing`); the binary is moved
 in whole over the old one, so a running daemon keeps its own file
 (`a_running_godel_keeps_its_own_file`, `an_install_replaces_the_binary_there`,
 `the_install_dir_is_honoured`). It names a folder not on `PATH`, comparing
-each folder as written, a relative install folder made absolute first
+each folder as written, the install folder first made absolute and rid of
+`./`, `../` and a trailing `/`, its symlinks kept
 (`the_next_steps_are_printed_and_a_folder_off_path_is_named`,
 `a_path_entry_is_matched_literally`), and another `godel` that comes first
 on `PATH`, as one `cargo install` left (`another_godel_first_on_path_is_named`).
@@ -595,7 +603,14 @@ The rules that span parts, each guarded in the part that keeps it:
   Unverified. Default: work in folders outside them, as `~/Repos`.
 - **The latest release is read in two requests,** its `SHA256SUMS` and then
   its archive, so a release published between them makes the archive's
-  download fail. Default: run `install.sh` again.
+  download fail. So does re-running the release workflow over a published
+  release: it replaces the files one at a time, so for those seconds an
+  install can read the new `SHA256SUMS` with the old archive, or find a file
+  missing. Default: run `install.sh` again.
+- **The Linux builds run on GitHub's `ubuntu-22.04` runners,** which set
+  their glibc 2.35 floor. Ubuntu 22.04's standard support ends in April 2027,
+  and GitHub retires the runner image around then; the floor is decided again
+  when it does. Default: accepted until then.
 - **Between replacing `godel` and restarting the daemon, a start runs the new file
   as a holder of the old daemon,** which works while their holder versions match.
 - **A runtime directory's path has a limit** the operating system sets on socket

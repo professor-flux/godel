@@ -30,9 +30,9 @@ jobs:
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' godel/Cargo.toml | head -n 1)"
           [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG is not v$version, godel's version"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # fetch-depth 0 fetched every branch, main among them.
       - name: The tag's commit is on main
         run: |
-          git fetch --no-tags origin main
           git merge-base --is-ancestor "$TAG" origin/main ||
             { echo "::error::tag $TAG is not a commit on main"; exit 1; }
 
@@ -118,16 +118,18 @@ jobs:
             } > notes.md
           fi
           cat notes.md
-      # Run again, it uploads the files over a release the last run made.
+      # Run again, it uploads the files over a release the last run made,
+      # and publishes it if that run left it a draft.
       - name: Release
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" --clobber dist/*
-            exit 0
-          fi
           prerelease=()
           case "$TAG" in
             *-*) prerelease=(--prerelease) ;;
           esac
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+            gh release edit "$TAG" --draft=false "${prerelease[@]}"
+            exit 0
+          fi
           gh release create "$TAG" --verify-tag "${prerelease[@]}" \
             --title "godel ${TAG#v}" --notes-file notes.md dist/*

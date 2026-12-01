@@ -54,7 +54,8 @@ them as a GitHub release with a `SHA256SUMS` file and notes listing the commits
 since the last tag (the first release's notes say only that, with the install
 line). A tag with a `-`, as `v0.2.0-rc.1`, is published as a pre-release, so
 `install.sh` does not take it as the latest. If the workflow fails, re-run it:
-over a release that already exists it uploads the files again.
+over a release that already exists it uploads the files again and publishes
+it, should the failed run have left it a draft.
 
 ## Licence
 

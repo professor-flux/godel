@@ -22,6 +22,18 @@ fn version_names_the_release_and_its_commit() {
 }
 
 #[test]
+fn a_git_build_carries_its_commit() {
+    // CI builds from a git checkout of godel and says so, so a build that
+    // lost its commit there fails rather than printing the release alone.
+    if std::env::var("GODEL_EXPECT_COMMIT").as_deref() == Ok("1") {
+        assert!(
+            option_env!("GODEL_COMMIT").is_some(),
+            "built from a git checkout of godel, yet no GODEL_COMMIT"
+        );
+    }
+}
+
+#[test]
 fn a_commit_is_a_short_hash() {
     // Built from a git checkout of godel, the build carries its commit;
     // built from a source archive, it carries none.
