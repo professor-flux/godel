@@ -386,7 +386,8 @@ are its own and never change the workspaces tree.
 
 ```
 user ── keys ──▶ frontend ──▶ mux ─────────────▶ hub
-                    └── keys, screens, starts ─▶ workspaces
+                    ├── keys, screens, starts ─▶ workspaces
+                    └── sessions' status, as / ▶ hub
 user ── godel <part> <call> ──── as / ─────────▶ any part
 agent ── godel <part> <call> ── as its session ▶ any part, within its reach
 bridge ── moments ────── as the agent's session ▶ hub
@@ -472,7 +473,10 @@ user ◀─screen─ frontend ◀─output── workspaces ◀── process
 
 user ──action──▶ frontend ──▶ workspaces           make projects; start, end
                          │                          processes; rename
-                         └──▶ mux ──▶ hub           open, close, arrange, save the view
+                         ├──▶ mux ──▶ hub           open, close, arrange, save the view
+                         └──▶ hub                   subscribe to each session's status
+user ◀─marks, nudge─ frontend                       each session's state; a bell and a
+                                                    notification when one needs the user
 workspaces ──▶ hub                                  keep the tree
 
 agent ──▶ bridge ──▶ hub                            publish its state and usage
@@ -490,7 +494,8 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 2. **Orchestration.** The user and agents ask workspaces for processes; workspaces
    alone decides whether a process exists, runs or ends.
 3. **State.** An agent's state is what its bridge last published for it, in
-   the session's topic `status`; godel never infers it from the screen. A process that shows
+   the session's topic `status`; godel never infers it from the screen. The
+   frontend marks each session with it and nudges the user when one needs them. A process that shows
    more reads more topics, so godel never changes for new data.
 4. **Knowledge.** Processes publish data they own, or their project's, as a
    project's sessions share its memories; any process or pane with access
