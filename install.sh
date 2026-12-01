@@ -6,15 +6,16 @@
 # GODEL_VERSION       a release, as 0.1.0 or v0.1.0; the latest when unset
 # GODEL_INSTALL_DIR   where godel goes; ~/.local/bin when unset
 # GODEL_DOWNLOAD_URL  the releases' base URL, holding latest/download/ and
-#                     download/v<version>/; GitHub's when unset
+#                     download/v<version>/; GitHub's, over HTTPS only, when
+#                     unset; one you set is fetched with any scheme curl takes
 #
 # It installs as you, into a folder of yours, and checks the download against
-# the release's SHA256SUMS before anything is installed.
+# the release's SHA256SUMS before anything is installed. Nothing runs until the
+# last line, so a download cut short does nothing.
 
 set -eu
 
-base="${GODEL_DOWNLOAD_URL:-https://github.com/professor-flux/godel/releases}"
-dir="${GODEL_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}"
+from_source="cargo install --locked --git https://github.com/professor-flux/godel godel"
 
 fail() {
 	echo "error: $*" >&2
@@ -42,6 +43,22 @@ target() {
 	esac
 }
 
+# Refuses a Linux the glibc builds cannot run on: musl, or a 32-bit userland
+# on a 64-bit kernel.
+linux_runs_gnu() {
+	musl=
+	for loader in /lib/ld-musl-*; do
+		[ -e "$loader" ] && musl=1
+	done
+	if (ldd --version 2>&1 || true) | grep -qi musl; then
+		musl=1
+	fi
+	[ -z "$musl" ] ||
+		fail "this Linux uses musl, and godel's Linux releases need glibc. Build it from source instead: $from_source"
+	[ "$(getconf LONG_BIT 2>/dev/null || echo 64)" != 32 ] ||
+		fail "this Linux has a 32-bit userland, and godel's releases are 64-bit. Build it from source instead: $from_source"
+}
+
 # The SHA-256 of a file, in hex.
 sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -53,66 +70,115 @@ sha256() {
 	fi
 }
 
-command -v curl >/dev/null 2>&1 || fail "curl is needed to download godel"
+# Downloads $1 to $2; GitHub's own releases over HTTPS only.
+fetch() {
+	if [ -n "${GODEL_DOWNLOAD_URL:-}" ]; then
+		curl -fsSL "$1" -o "$2"
+	else
+		curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+	fi
+}
 
-platform="$(target)"
-if [ -z "$platform" ]; then
-	fail "no godel release for $(uname -s) $(uname -m); godel runs on macOS and Linux, on arm64 and x86_64. Build it from source instead: cargo install --locked --git https://github.com/professor-flux/godel godel"
-fi
+# Whether the folder $1 is, literally, one of PATH's.
+on_path() {
+	rest="${PATH:-}:"
+	while [ -n "$rest" ]; do
+		entry="${rest%%:*}"
+		rest="${rest#*:}"
+		[ "$entry" = / ] || entry="${entry%/}"
+		[ "$entry" = "$1" ] && return 0
+	done
+	return 1
+}
 
-if [ -n "${GODEL_VERSION:-}" ]; then
-	from="$base/download/v${GODEL_VERSION#v}"
-	which="release v${GODEL_VERSION#v}"
-else
-	from="$base/latest/download"
-	which="latest release"
-fi
+main() {
+	base="${GODEL_DOWNLOAD_URL:-https://github.com/professor-flux/godel/releases}"
+	dir="${GODEL_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}"
+	case "$dir" in
+	/*) ;;
+	*) dir="$(pwd)/$dir" ;;
+	esac
+	[ "$dir" = / ] || dir="${dir%/}"
 
-work="$(mktemp -d)"
-new="$dir/.godel.new.$$"
-trap 'rm -rf "$work" "$new"' EXIT
-trap 'exit 1' HUP INT TERM
+	command -v curl >/dev/null 2>&1 || fail "curl is needed to download godel"
 
-curl -fsSL "$from/SHA256SUMS" -o "$work/SHA256SUMS" ||
-	fail "could not download the $which's SHA256SUMS from $from"
+	platform="$(target)"
+	if [ -z "$platform" ]; then
+		fail "no godel release for $(uname -s) $(uname -m); godel runs on macOS and Linux, on arm64 and x86_64. Build it from source instead: $from_source"
+	fi
+	case "$platform" in
+	*-linux-gnu) linux_runs_gnu ;;
+	esac
 
-# The line naming this platform's archive gives both its name and its sum.
-line="$(grep -E "^[0-9a-f]{64} [ *]godel-[^ ]+-$platform\.tar\.gz\$" "$work/SHA256SUMS" | head -n 1 || true)"
-[ -n "$line" ] || fail "the $which has no archive for $platform in its SHA256SUMS"
-want="${line%% *}"
-archive="${line##*[ *]}"
-version="${archive#godel-}"
-version="${version%-"$platform".tar.gz}"
+	if [ -n "${GODEL_VERSION:-}" ]; then
+		from="$base/download/v${GODEL_VERSION#v}"
+		which="release v${GODEL_VERSION#v}"
+		missing=""
+	else
+		from="$base/latest/download"
+		which="latest release"
+		missing="; if no release is published yet, build it from source: $from_source"
+	fi
 
-echo "installing godel $version for $platform"
-curl -fsSL "$from/$archive" -o "$work/$archive" ||
-	fail "could not download $from/$archive"
-got="$(sha256 "$work/$archive")"
-[ "$got" = "$want" ] ||
-	fail "checksum mismatch for $archive: expected $want, got $got; nothing was installed"
+	work="$(mktemp -d)"
+	new="$dir/.godel.new.$$"
+	trap 'rm -rf "$work" "$new"' EXIT
+	trap 'exit 1' HUP INT TERM
 
-mkdir "$work/unpacked"
-tar -xzf "$work/$archive" -C "$work/unpacked" godel ||
-	fail "$archive holds no godel"
+	fetch "$from/SHA256SUMS" "$work/SHA256SUMS" ||
+		fail "could not download the $which's SHA256SUMS from $from$missing"
 
-# Moved in whole, so a godel that is running keeps its own file.
-{ mkdir -p "$dir" && cp "$work/unpacked/godel" "$new" && chmod 755 "$new" && mv -f "$new" "$dir/godel"; } ||
-	fail "could not install godel into $dir; set GODEL_INSTALL_DIR to a folder of yours"
-echo "installed $dir/godel"
+	# The line naming this platform's archive gives both its name and its sum.
+	line="$(grep -E "^[0-9a-f]{64} [ *].*-$platform\.tar\.gz\$" "$work/SHA256SUMS" | head -n 1 || true)"
+	[ -n "$line" ] || fail "the $which has no archive for $platform in its SHA256SUMS"
+	want="${line%%[ ]*}"
+	archive="${line#"$want" }"
+	archive="${archive#[ *]}"
+	# The name is a file in this folder, never a path.
+	printf '%s\n' "$archive" | grep -Eq "^godel-[0-9A-Za-z.+-]+-$platform\.tar\.gz\$" ||
+		fail "refusing the archive name $archive in the $which's SHA256SUMS"
+	version="${archive#godel-}"
+	version="${version%-"$platform".tar.gz}"
 
-case ":${PATH:-}:" in
-*":$dir:"*) ;;
-*)
-	echo
-	echo "$dir is not on your PATH; add it in your shell's profile:"
-	echo "  export PATH=\"$dir:\$PATH\""
-	;;
-esac
+	echo "installing godel $version for $platform"
+	fetch "$from/$archive" "$work/$archive" ||
+		fail "could not download $from/$archive"
+	got="$(sha256 "$work/$archive")"
+	[ "$got" = "$want" ] ||
+		fail "checksum mismatch for $archive: expected $want, got $got; nothing was installed"
 
-cat <<'EOF'
+	mkdir "$work/unpacked"
+	tar -xzf "$work/$archive" -C "$work/unpacked" godel ||
+		fail "$archive holds no godel"
+
+	# Moved in whole, so a godel that is running keeps its own file.
+	{ mkdir -p "$dir" && cp "$work/unpacked/godel" "$new" && chmod 755 "$new" && mv -f "$new" "$dir/godel"; } ||
+		fail "could not install godel into $dir; set GODEL_INSTALL_DIR to a folder of yours"
+	echo "installed $dir/godel"
+
+	if ! on_path "$dir"; then
+		echo
+		echo "$dir is not on your PATH; add it in your shell's profile:"
+		echo "  export PATH=\"$dir:\$PATH\""
+	fi
+
+	# An older godel earlier on PATH, as cargo install's, would run instead.
+	found="$(command -v godel 2>/dev/null || true)"
+	found_dir="${found%/*}"
+	found_dir="${found_dir%/}"
+	if [ -n "$found" ] && [ "$found_dir" != "$dir" ]; then
+		echo
+		echo "warning: godel on your PATH is $found, not $dir/godel, which was just installed."
+		echo "Put $dir before $found_dir on your PATH, or remove the old one (cargo uninstall godel)."
+	fi
+
+	cat <<'EOF'
 
 next:
   godel install          # the daemon, as your user service
   godel install claude   # and/or: codex, opencode, pi
   godel
 EOF
+}
+
+main "$@"

@@ -47,9 +47,13 @@ impl Site {
         for target in TARGETS {
             let pack = self.path(&format!("pack-{version}-{target}"));
             std::fs::create_dir(&pack).unwrap();
+            // It notes every run, so a test can tell the installer ran none.
             executable(
                 &pack.join("godel"),
-                &format!("#!/bin/sh\necho \"godel {version} {target}\"\n"),
+                &format!(
+                    "#!/bin/sh\necho \"$*\" >> '{}'\necho \"godel {version} {target}\"\n",
+                    self.path("runs").display()
+                ),
             );
             std::fs::write(pack.join("LICENSE"), "the licence\n").unwrap();
             let archive = at.join(format!("godel-{version}-{target}.tar.gz"));
@@ -74,9 +78,12 @@ impl Site {
     }
 
     /// Makes this the platform `uname` reports, and `sysctl` say whether
-    /// the shell runs translated by Rosetta.
+    /// the shell runs translated by Rosetta; the C library is glibc's and
+    /// the userland 64-bit.
     fn platform(&self, os: &str, arch: &str, translated: bool) {
         let stubs = self.path("stubs");
+        self.stub("ldd", "echo 'ldd (GNU libc) 2.35'");
+        self.stub("getconf", "echo 64");
         executable(
             &stubs.join("uname"),
             &format!("#!/bin/sh\ncase \"$1\" in -m) echo {arch} ;; *) echo {os} ;; esac\n"),
@@ -87,12 +94,26 @@ impl Site {
         );
     }
 
+    /// A command of that name, first on `PATH`, running `body`.
+    fn stub(&self, name: &str, body: &str) {
+        executable(
+            &self.path("stubs").join(name),
+            &format!("#!/bin/sh\n{body}\n"),
+        );
+    }
+
     /// Runs the installer with `vars`, with the stubs and the system's own
     /// folders as `PATH` unless `vars` gives one.
     fn install(&self, vars: &[(&str, &str)]) -> Output {
+        self.run(&script(), &self.path("home"), vars)
+    }
+
+    /// Runs `script` as the installer, in `cwd`.
+    fn run(&self, script: &Path, cwd: &Path, vars: &[(&str, &str)]) -> Output {
         let mut command = Command::new("/bin/sh");
         command
-            .arg(script())
+            .arg(script)
+            .current_dir(cwd)
             .env_clear()
             .env("HOME", self.path("home"))
             .env("PATH", self.search_path(&[]))
@@ -317,4 +338,227 @@ fn the_installer_never_asks_for_root() {
     let script = std::fs::read_to_string(script()).unwrap();
     assert!(!script.contains("sudo"));
     assert!(script.starts_with("#!/bin/sh\n"));
+}
+
+#[test]
+fn the_installer_does_not_run_godel_install() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let dir = site.default_dir();
+    let out = site.install(&[("PATH", &site.search_path(&[&dir]))]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    // The fake godel notes every run; the installer ran it never.
+    assert!(!site.path("runs").exists());
+}
+
+#[test]
+fn a_running_godel_keeps_its_own_file() {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let dir = site.default_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    executable(&dir.join("godel"), "#!/bin/sh\necho old\n");
+    // A running daemon holds its binary open, as this does.
+    let mut open = std::fs::File::open(dir.join("godel")).unwrap();
+    let old = std::fs::metadata(dir.join("godel")).unwrap().ino();
+    let out = site.install(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let mut held = String::new();
+    open.read_to_string(&mut held).unwrap();
+    assert_eq!(held, "#!/bin/sh\necho old\n");
+    assert_eq!(open.metadata().unwrap().ino(), old);
+    assert_ne!(std::fs::metadata(dir.join("godel")).unwrap().ino(), old);
+    assert_eq!(
+        ran(&dir.join("godel")),
+        "godel 0.1.0 x86_64-unknown-linux-gnu"
+    );
+}
+
+#[test]
+fn another_godel_first_on_path_is_named() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let dir = site.default_dir();
+    let cargo = site.path("home/.cargo/bin");
+    std::fs::create_dir_all(&cargo).unwrap();
+    executable(&cargo.join("godel"), "#!/bin/sh\necho cargo\n");
+    let out = site.install(&[("PATH", &site.search_path(&[&cargo, &dir]))]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(
+        said.contains(&cargo.join("godel").display().to_string())
+            && said.contains(&dir.join("godel").display().to_string())
+            && said.contains("cargo uninstall godel"),
+        "{said}"
+    );
+    // The one just installed comes first: nothing to say.
+    let out = site.install(&[("PATH", &site.search_path(&[&dir, &cargo]))]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        !text(&out.stdout).contains("cargo uninstall"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn no_latest_release_points_at_building_from_source() {
+    let site = Site::new();
+    site.platform("Linux", "x86_64", false);
+    let out = site.install(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("SHA256SUMS")
+            && err.contains(
+                "cargo install --locked --git https://github.com/professor-flux/godel godel"
+            ),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_archive_name_that_leaves_its_folder_is_refused() {
+    for name in [
+        "godel-x/../../../escaped-x86_64-unknown-linux-gnu.tar.gz",
+        "godel-0.1.0;rm-x86_64-unknown-linux-gnu.tar.gz",
+    ] {
+        let site = Site::new();
+        let at = site.release("latest/download", "0.1.0");
+        site.platform("Linux", "x86_64", false);
+        std::fs::write(
+            at.join("SHA256SUMS"),
+            format!("{}  {name}\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let out = site.install(&[]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        let err = text(&out.stderr);
+        assert!(err.contains("refusing") && err.contains(name), "{err}");
+        assert!(!site.default_dir().join("godel").exists());
+    }
+}
+
+#[test]
+fn the_default_download_is_https_only() {
+    let site = Site::new();
+    site.platform("Linux", "x86_64", false);
+    // curl notes how it was asked, and fails.
+    site.stub(
+        "curl",
+        &format!("echo \"$*\" >> '{}'\nexit 22", site.path("curl").display()),
+    );
+    let mut command = Command::new("/bin/sh");
+    let out = command
+        .arg(script())
+        .env_clear()
+        .env("HOME", site.path("home"))
+        .env("PATH", site.search_path(&[]))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let asked = std::fs::read_to_string(site.path("curl")).unwrap();
+    assert!(
+        asked.contains("--proto =https --tlsv1.2")
+            && asked.contains(
+                "https://github.com/professor-flux/godel/releases/latest/download/SHA256SUMS"
+            ),
+        "{asked}"
+    );
+    // A base the user names is fetched as they name it.
+    std::fs::remove_file(site.path("curl")).unwrap();
+    site.install(&[("GODEL_DOWNLOAD_URL", "http://127.0.0.1:9/r")]);
+    let asked = std::fs::read_to_string(site.path("curl")).unwrap();
+    assert!(
+        !asked.contains("--proto") && asked.contains("http://127.0.0.1:9/r/"),
+        "{asked}"
+    );
+}
+
+#[test]
+fn a_script_cut_short_does_nothing() {
+    // Piped into sh, a download that stops early runs what came.
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let whole = std::fs::read_to_string(script()).unwrap();
+    let lines: Vec<&str> = whole.lines().collect();
+    let cut = site.path("cut.sh");
+    for end in 0..lines.len() {
+        std::fs::write(&cut, lines[..end].join("\n") + "\n").unwrap();
+        let out = site.run(&cut, &site.path("home"), &[]);
+        assert!(
+            text(&out.stdout).is_empty(),
+            "cut at {end}: {}",
+            text(&out.stdout)
+        );
+        assert!(!site.default_dir().exists(), "cut at {end}");
+    }
+}
+
+#[test]
+fn a_path_entry_is_matched_literally() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let dir = site.default_dir();
+    // A trailing slash names the same folder.
+    let slashed = PathBuf::from(format!("{}/", dir.display()));
+    let out = site.install(&[("PATH", &site.search_path(&[&slashed]))]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        !text(&out.stdout).contains("not on your PATH"),
+        "{}",
+        text(&out.stdout)
+    );
+    // A relative folder is the one under where the installer runs.
+    let home = site.path("home").canonicalize().unwrap();
+    let out = site.run(&script(), &home, &[("GODEL_INSTALL_DIR", "rel/bin")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let absolute = home.join("rel/bin");
+    assert_eq!(
+        ran(&absolute.join("godel")),
+        "godel 0.1.0 x86_64-unknown-linux-gnu"
+    );
+    let said = text(&out.stdout);
+    assert!(
+        said.contains(&format!("export PATH=\"{}:$PATH\"", absolute.display())),
+        "{said}"
+    );
+    let out = site.run(
+        &script(),
+        &home,
+        &[
+            ("GODEL_INSTALL_DIR", "rel/bin"),
+            ("PATH", &site.search_path(&[&absolute])),
+        ],
+    );
+    assert!(
+        !text(&out.stdout).contains("not on your PATH"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn a_musl_or_32_bit_linux_is_refused() {
+    for (stub, body, said) in [
+        ("ldd", "echo 'musl libc (x86_64)' >&2; exit 1", "musl"),
+        ("getconf", "echo 32", "32-bit"),
+    ] {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform("Linux", "x86_64", false);
+        site.stub(stub, body);
+        let out = site.install(&[]);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        let err = text(&out.stderr);
+        assert!(err.contains(said) && err.contains("cargo install"), "{err}");
+        assert!(!site.default_dir().join("godel").exists());
+    }
 }

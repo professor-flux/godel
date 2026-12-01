@@ -53,7 +53,8 @@ godel is one daemon that holds the first three, and a bridge for each agent:
 ## Quick start
 
 godel runs on macOS (launchd) and Linux (systemd), on Apple silicon, Intel
-and arm64.
+and arm64. The Linux builds need glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
+or later).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/professor-flux/godel/main/install.sh | sh
@@ -66,7 +67,9 @@ The script downloads the latest release for your machine, checks it against
 the release's `SHA256SUMS`, and puts `godel` in `~/.local/bin`. Set
 `GODEL_VERSION=0.1.0` for another release, or `GODEL_INSTALL_DIR` for another
 folder. It never asks for root. To upgrade, run it again, then
-`godel install`.
+`godel install`. If it says another `godel` comes first on your `PATH`, as an
+older `cargo install` left, remove that one (`cargo uninstall godel`) or put
+`~/.local/bin` first.
 
 From source, with Rust 1.95 or newer:
 
