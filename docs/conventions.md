@@ -12,7 +12,7 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | errors | `thiserror` in libraries, `anyhow` in `godel` only | a library's errors are part of its seam; only the binary may erase them |
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
 | daemon | one user service, restarted when it stops: on Linux the systemd unit `godel/godel.service`, on macOS the launchd agent `godel/godel.plist`, each a template the binary carries | the user's service manager already supervises and restarts; godel adds no supervisor |
-| install | `godel install`, after building or downloading the binary, for a first install and every upgrade; `godel install <agent> [--remove]` for an agent's own config, as pure edits in `agents.rs` and one atomic writer (the whole file beside it, synced, renamed over it); a file that is not godel's is left alone, and what is godel's is known by a marker or by its command's form | one command wherever the binary lives, the service files stay the one source of how the daemon runs, and an install or a remove leaves the user's own entries as they were and no agent loading half a file |
+| install | the binary from `install.sh` (a release, checked against its `SHA256SUMS`, into a folder of the user's, plain POSIX `sh` so it runs before anything else is installed) or `cargo install`; then `godel install`, for a first install and every upgrade; `godel install <agent> [--remove]` for an agent's own config, as pure edits in `agents.rs` and one atomic writer (the whole file beside it, synced, renamed over it); a file that is not godel's is left alone, and what is godel's is known by a marker or by its command's form | one command wherever the binary lives, the service files stay the one source of how the daemon runs, and an install or a remove leaves the user's own entries as they were and no agent loading half a file |
 | codex's shared server | a hand-written WebSocket client over its Unix socket, in `godel`: one upgrade, masked text frames, the accept key unchecked because the socket is the user's own; it adds `base64` and tokio's `io-util` to `godel` | one thread started and named is the only call, so no WebSocket crate is needed, and only the user can reach the socket |
 | command line | wire's `Parts::read`, in `godel`, built from the calls' one description; no argument parser crate | the command line and any agent tools read words through one reader, never written twice |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
@@ -92,11 +92,26 @@ godel/                        binary: wires cores to adapters; every OS process 
 
 ## Checks
 
-- **`scripts/check.sh` is the one gate:** formatting, lints, tests and `cargo
-  deny`, and it needs a running user service manager. Humans, hooks and agents all
-  run it, and CI runs it on every pull request and every push to `main`
-  (`.github/workflows/check.yml`). Why: one command means everyone passes the same
-  bar.
+- **`scripts/check.sh` is the one gate:** formatting, lints, tests, `cargo
+  deny` and `shellcheck` over the shell scripts, and on Linux it needs a
+  running user service manager. Humans, hooks and agents all run it, and CI
+  runs it on every pull request and every push to `main`
+  (`.github/workflows/check.yml`), on Linux as the job `check` and on macOS as
+  `check-macos`. Why: one command means everyone passes the same bar, on both
+  systems godel runs on.
+- **A release is a pushed tag `v<godel's version>` on a commit of `main`;**
+  `.github/workflows/release.yml` builds `godel` for aarch64 and x86_64 macOS
+  (both on an Apple-silicon runner, x86_64 cross-compiled) and x86_64 and
+  aarch64 Linux (on Ubuntu 22.04 runners, so glibc 2.35 is the floor), packs
+  each as `godel-<version>-<target>.tar.gz` with `godel` and `LICENSE` at its
+  top, and publishes them with `SHA256SUMS` and the commit subjects since the
+  last tag as notes; a tag with a `-` is a pre-release, and a run over a
+  release that exists uploads its files again and publishes it if it is a
+  draft. Only its publishing job may write to the repository; every action is
+  pinned by commit, as in every workflow. These are held by the workflow's own
+  steps and permissions, not by a test. Why: a user installs without Rust, a checksum proves the
+  download, and a tag that disagrees with the version or is not on `main` is
+  refused before anything is built.
 - **Formatting is `rustfmt` with no config file.** Why: the default is what every
   Rust reader expects; nothing to argue about.
 - **`cargo deny` checks advisories and licences.** Why: a known-vulnerable or

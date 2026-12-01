@@ -16,6 +16,9 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # Built from a git checkout, so the version carries the commit.
+      GODEL_EXPECT_COMMIT: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -39,4 +42,28 @@ jobs:
           [ -S "/run/user/$uid/bus" ] || { echo "::error::no user bus"; exit 1; }
           echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
           echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
+      - run: scripts/check.sh
+
+  check-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      # Built from a git checkout, so the version carries the commit.
+      GODEL_EXPECT_COMMIT: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2
+        with:
+          tool: cargo-deny@0.20.2
+      - name: shellcheck
+        run: brew install shellcheck
+      # No test reaches launchd: install's launchd steps run against a fake
+      # host, and a test's daemon is a child of the test.
       - run: scripts/check.sh

@@ -140,6 +140,12 @@ godel view <name>   the view `main`, or the one named; no view takes a
                     other first word is a usage error, so every word
                     after `godel` is a command and a new one takes no
                     view's name (guard: `a_bare_word_is_no_view`)
+godel --version     the release, and the short commit when built from a
+                    git checkout of godel, as `godel 0.1.0 (a954913)`,
+                    with no daemon; `-V` is the same (guards:
+                    `version_names_the_release_and_its_commit`, and
+                    `a_git_build_carries_its_commit` where CI sets
+                    `GODEL_EXPECT_COMMIT=1`)
 godel install       installs this binary's daemon as the user's service
                     and starts it again; run again to upgrade
 godel install claude [--remove]
@@ -177,6 +183,46 @@ socket that answers and takes over one that does not (guards:
 `a_process_and_its_view_outlive_the_daemon`). The bridge runs once for each moment
 its agent's harness reports, and once for each `godel guide`, and is not in the
 daemon.
+
+**Getting the binary.** `install.sh`, at the repository's root and run as
+`curl -fsSL …/install.sh | sh`, puts a release's `godel` in
+`$GODEL_INSTALL_DIR` or `~/.local/bin`, as the user, never as root (guard:
+`the_installer_never_asks_for_root`). Its body is one function called on its
+last line, so a download cut short runs nothing
+(`a_script_cut_short_does_nothing`). A release folder is
+`<base>/latest/download/` or, for `GODEL_VERSION`,
+`<base>/download/v<version>/`, where `<base>` is GitHub's releases, fetched
+over HTTPS only, or `GODEL_DOWNLOAD_URL`, fetched with any scheme curl takes
+(`the_default_download_is_https_only`). Its `SHA256SUMS` line for this
+machine's target names the archive and its checksum; a name that is not
+`godel-<version>-<target>.tar.gz`, a plain file name, is refused
+(`an_archive_name_that_leaves_its_folder_is_refused`). With no latest release
+to read, the error points at building from source
+(`no_latest_release_points_at_building_from_source`). It picks the target from
+`uname`, the arm64 build for an Intel shell under Rosetta, and refuses any
+platform without a release, a Linux on musl and a 32-bit userland, each
+pointing at `cargo install` (guards: `each_platform_gets_its_own_archive`,
+`an_unsupported_platform_is_refused`, `a_musl_or_32_bit_linux_is_refused`,
+`a_release_without_this_platforms_archive_is_refused`,
+`a_version_is_fetched_from_its_own_folder`). The Linux builds need glibc 2.35
+or newer (Ubuntu 22.04, Debian 12), since they are built on Ubuntu 22.04; a
+Linux whose `getconf GNU_LIBC_VERSION` names an older glibc is refused, the
+message naming the version found (`a_glibc_older_than_the_builds_is_refused`).
+A Linux is musl only when it is not glibc and its `ldd` says musl or a musl
+loader is in `/lib`, so a glibc Linux with musl's loader installed beside its
+own installs (`a_glibc_as_new_as_the_builds_installs_even_beside_musl`). An
+archive whose checksum differs installs nothing
+(`a_checksum_mismatch_is_refused_and_installs_nothing`); the binary is moved
+in whole over the old one, so a running daemon keeps its own file
+(`a_running_godel_keeps_its_own_file`, `an_install_replaces_the_binary_there`,
+`the_install_dir_is_honoured`). It names a folder not on `PATH`, comparing
+each folder as written, the install folder first made absolute and rid of
+`./`, `../` and a trailing `/`, its symlinks kept
+(`the_next_steps_are_printed_and_a_folder_off_path_is_named`,
+`a_path_entry_is_matched_literally`), and another `godel` that comes first
+on `PATH`, as one `cargo install` left (`another_godel_first_on_path_is_named`).
+It prints the next steps and does not run `godel install` itself, which is the
+user's to run (`the_installer_does_not_run_godel_install`).
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to
@@ -223,12 +269,11 @@ takes them out; what each writes, and how, is the
 did not write is never replaced or removed, and each write is whole or none; any
 other agent exits 64 (`an_agent_godel_does_not_know_is_a_usage_error`).
 
-**Upgrading.** The user builds or downloads the new `godel` and runs
-`godel install`, which restarts the daemon; the build is the binary file's size
-and time, and holders keep
-every process running across it (invariant 1). Every connection starts by
-comparing builds, and a caller and a daemon of different builds make no call
-rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
+**Upgrading.** The user builds the new `godel` or runs `install.sh` again,
+and runs `godel install`, which restarts the daemon; the build is the binary
+file's size and time, and holders keep every process running across it
+(invariant 1). Every connection starts by comparing builds, and a caller and
+a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an
 upgrade stays reachable while those calls, and what a daemon finds it by, are
 unchanged (workspaces tests `holder_calls_match_their_version`,
@@ -556,6 +601,16 @@ The rules that span parts, each guarded in the part that keeps it:
   the `godel` binary, for folders such as `~/Documents` and `~/Desktop`, and
   again after each new local build, since it is signed afresh.
   Unverified. Default: work in folders outside them, as `~/Repos`.
+- **The latest release is read in two requests,** its `SHA256SUMS` and then
+  its archive, so a release published between them makes the archive's
+  download fail. So does re-running the release workflow over a published
+  release: it replaces the files one at a time, so for those seconds an
+  install can read the new `SHA256SUMS` with the old archive, or find a file
+  missing. Default: run `install.sh` again.
+- **The Linux builds run on GitHub's `ubuntu-22.04` runners,** which set
+  their glibc 2.35 floor. Ubuntu 22.04's standard support ends in April 2027,
+  and GitHub retires the runner image around then; the floor is decided again
+  when it does. Default: accepted until then.
 - **Between replacing `godel` and restarting the daemon, a start runs the new file
   as a holder of the old daemon,** which works while their holder versions match.
 - **A runtime directory's path has a limit** the operating system sets on socket

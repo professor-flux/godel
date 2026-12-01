@@ -24,9 +24,25 @@ const MAIN: &str = "main";
 const REFUSED: u8 = 1;
 const FAILED: u8 = 2;
 const USAGE: u8 = 64;
+/// The short commit this binary was built from, when built from git.
+const COMMIT: Option<&str> = option_env!("GODEL_COMMIT");
+
+/// What `godel --version` prints: the release, and the commit when known.
+fn version(release: &str, commit: Option<&str>) -> String {
+    match commit {
+        Some(commit) => format!("godel {release} ({commit})"),
+        None => format!("godel {release}"),
+    }
+}
 
 fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
+    if let [word] = words.as_slice()
+        && (word == "--version" || word == "-V")
+    {
+        println!("{}", version(env!("CARGO_PKG_VERSION"), COMMIT));
+        return ExitCode::SUCCESS;
+    }
     match run(&words) {
         Ok(code) => code,
         Err(error) => {
@@ -93,7 +109,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, name] if word == "view" => view(&runtime, name, build)?,
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }
@@ -301,6 +317,12 @@ mod tests {
         assert_eq!(failure_code(&words(&["bridge", "line"])), 0);
         assert_eq!(failure_code(&words(&["bridge", "claude"])), FAILED);
         assert_eq!(failure_code(&words(&["daemon"])), FAILED);
+    }
+
+    #[test]
+    fn version_shows_the_commit_only_when_known() {
+        assert_eq!(version("0.1.0", Some("a954913")), "godel 0.1.0 (a954913)");
+        assert_eq!(version("0.1.0", None), "godel 0.1.0");
     }
 
     #[test]

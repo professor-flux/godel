@@ -11,13 +11,14 @@ for you. Then:
 
 ```sh
 git config core.hooksPath .githooks   # format and lint on commit, the full gate on push
-scripts/check.sh                      # formatting, lints, tests and cargo deny
+scripts/check.sh                      # formatting, lints, tests, cargo deny, shellcheck
 ```
 
 `scripts/check.sh` is the one gate: CI runs the same script on every pull
-request, and a pull request is merged once it passes. It needs a running user
-service manager (launchd on macOS, `systemd --user` on Linux), and
-`cargo install --locked cargo-deny`.
+request, on Linux and on macOS, and the Linux job, `check`, must pass before a
+pull request is merged. It needs `cargo install --locked cargo-deny`,
+`shellcheck` (`brew install shellcheck`, or your package manager's) for the
+shell scripts, and on Linux a running user service manager (`systemd --user`).
 
 ## How the code is laid out
 
@@ -36,6 +37,25 @@ request.
   or several parts. For example `hub: keep a series' last entry on restart`.
 - Pull requests are squash-merged once the check passes and the maintainer
   approves.
+
+## Releasing
+
+The maintainer releases from `main`:
+
+1. Bump `version` in `godel/Cargo.toml`, run `cargo build` so `Cargo.lock`
+   follows, and merge that as a pull request.
+2. Tag the merged commit and push the tag:
+   `git tag v0.2.0 && git push origin v0.2.0`.
+
+The tag starts `.github/workflows/release.yml`, which refuses a tag that is
+not `v` and godel's version or whose commit is not on `main`, builds the
+binaries for macOS and Linux, on Apple silicon, Intel and arm64, and publishes
+them as a GitHub release with a `SHA256SUMS` file and notes listing the commits
+since the last tag (the first release's notes say only that, with the install
+line). A tag with a `-`, as `v0.2.0-rc.1`, is published as a pre-release, so
+`install.sh` does not take it as the latest. If the workflow fails, re-run it:
+over a release that already exists it uploads the files again and publishes
+it, should the failed run have left it a draft.
 
 ## Licence
 
