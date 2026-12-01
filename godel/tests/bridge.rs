@@ -3578,6 +3578,18 @@ fn godel_guide_board_gives_calls_that_start_end_and_restart_a_board() {
     let _ = reader.kill();
     let read = reader.wait_with_output().unwrap();
     assert!(live, "{}", String::from_utf8_lossy(&read.stderr));
+    // The session looks at the board it started: its size, then its screen,
+    // 24 by 80 until a view draws its tab.
+    let look = page
+        .lines()
+        .find(|line| line.starts_with("    godel screen "))
+        .unwrap_or_else(|| panic!("no look call in:\n{page}"));
+    let look = look.replace("BOARD_PATH", &board);
+    let shown = as_scribe(&look.split_whitespace().skip(1).collect::<Vec<_>>());
+    assert!(shown.status.success(), "{shown:?}");
+    let shown = text(&shown);
+    assert_eq!(shown.lines().next(), Some("24x80"), "{shown}");
+    assert_eq!(shown.lines().count(), 25, "{shown}");
     // To change it: end it at that path, and start it again the same way.
     assert!(
         page.contains("    godel workspaces end BOARD_PATH\n"),
