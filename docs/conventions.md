@@ -97,6 +97,16 @@ godel/                        binary: wires cores to adapters; every OS process 
   run it, and CI runs it on every pull request and every push to `main`
   (`.github/workflows/check.yml`). Why: one command means everyone passes the same
   bar.
+- **A release is a pushed tag `v<godel's version>`;**
+  `.github/workflows/release.yml` builds `godel` for aarch64 and x86_64 macOS
+  (both on an Apple-silicon runner, x86_64 cross-compiled) and x86_64 and
+  aarch64 Linux (each on its own runner), packs each as
+  `godel-<version>-<target>.tar.gz` with `godel` and `LICENSE` at its top,
+  and publishes them with `SHA256SUMS` and the commit subjects since the last
+  tag as notes. Only its publishing job may write to the repository; every
+  action is pinned by commit, as in every workflow. Why: a user installs
+  without Rust, a checksum proves the download, and a tag that disagrees with
+  the version is refused before anything is built.
 - **Formatting is `rustfmt` with no config file.** Why: the default is what every
   Rust reader expects; nothing to argue about.
 - **`cargo deny` checks advisories and licences.** Why: a known-vulnerable or

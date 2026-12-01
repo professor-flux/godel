@@ -37,6 +37,20 @@ request.
 - Pull requests are squash-merged once the check passes and the maintainer
   approves.
 
+## Releasing
+
+The maintainer releases from `main`:
+
+1. Bump `version` in `godel/Cargo.toml`, run `cargo build` so `Cargo.lock`
+   follows, and merge that as a pull request.
+2. Tag the merged commit and push the tag:
+   `git tag v0.2.0 && git push origin v0.2.0`.
+
+The tag starts `.github/workflows/release.yml`, which refuses a tag that is
+not `v` and godel's version, builds the binaries for macOS and Linux, on
+Apple silicon, Intel and arm64, and publishes them as a GitHub release with a
+`SHA256SUMS` file and notes listing the commits since the last tag.
+
 ## Licence
 
 godel is licensed under [Apache-2.0](LICENSE). By submitting a contribution you
