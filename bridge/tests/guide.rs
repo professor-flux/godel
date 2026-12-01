@@ -12,6 +12,13 @@ use wire::{Name, Path, Topic};
 /// The most lines the guide may print: one page.
 const PAGE: usize = 40;
 
+/// The most lines the board page may print: its drawing rules are what make a
+/// board look right the first time, and it is read only when one is asked for.
+const BOARD: usize = 60;
+
+/// The widest a prose line of the board page may be, as it teaches a board.
+const COLUMNS: usize = 80;
+
 fn path(text: &str) -> Path {
     Path::parse(text).expect("a path")
 }
@@ -389,7 +396,7 @@ fn the_board_page_gives_each_call_at_the_projects_path() {
             );
         }
     }
-    assert!(board.lines().count() <= PAGE, "{board}");
+    assert!(board.lines().count() <= BOARD, "{board}");
 }
 
 #[test]
@@ -422,5 +429,110 @@ fn the_board_is_a_plain_process_that_only_reads() {
     }
     for word in ["Claude", "claude", "hook", "status line", "/resume", "Bash"] {
         assert!(!board.contains(word), "{word}:\n{board}");
+    }
+}
+
+/// Each phrase is in the board page.
+fn board_says(said: &[&str]) {
+    let board = board(&session());
+    for said in said {
+        assert!(board.contains(said), "{said}:\n{board}");
+    }
+}
+
+#[test]
+fn the_board_page_teaches_a_board_that_fits_its_pane() {
+    board_says(&[
+        "before every frame",
+        "SIGWINCH",
+        "COLUMNS and LINES",
+        "wider than the columns",
+        "more lines than the rows",
+        "never wrap",
+        "ellipsis",
+        "least important",
+    ]);
+}
+
+#[test]
+fn the_board_page_teaches_padding_and_alignment() {
+    board_says(&[
+        "margin of 1-2 columns",
+        "blank row under the title",
+        "computed from the data",
+        "numbers right-aligned",
+        "display width, not characters",
+        "count each as 2",
+    ]);
+}
+
+#[test]
+fn the_board_page_teaches_drawing_a_whole_frame() {
+    board_says(&[
+        "alternate screen",
+        "hide the cursor",
+        "ESC[?1049h",
+        "ESC[?25l",
+        "ESC[H",
+        "ESC[2J",
+        "one write",
+        "flush",
+        "never scroll",
+        "SIGTERM",
+        "leave the alternate screen",
+    ]);
+}
+
+#[test]
+fn the_board_page_teaches_hierarchy_and_meaningful_colour() {
+    board_says(&[
+        "title line",
+        "last change",
+        "header for each section",
+        "dim",
+        "red",
+        "yellow",
+        "green",
+        "readable without colour",
+        "say what is missing",
+    ]);
+}
+
+#[test]
+fn the_board_page_has_the_board_checked_before_it_starts() {
+    let board = board(&session());
+    let check = board
+        .find("    COLUMNS=60 LINES=15 python3 BOARD_FILE SAMPLE\n")
+        .unwrap_or_else(|| panic!("no small check:\n{board}"));
+    assert!(
+        board.contains("    COLUMNS=140 LINES=40 python3 BOARD_FILE SAMPLE\n"),
+        "{board}"
+    );
+    let start = board.find("godel workspaces start").expect("a start");
+    assert!(check < start, "the check comes before the start:\n{board}");
+    for said in ["draws one frame and exits", "fix", "SAMPLE"] {
+        assert!(board.contains(said), "{said}:\n{board}");
+    }
+    // Pasted unfilled, the check writes no stray file.
+    for line in board.lines().filter(|l| l.starts_with("    COLUMNS=")) {
+        assert!(!line.contains(['<', '>', '|']), "{line}");
+    }
+}
+
+#[test]
+fn the_board_page_keeps_its_own_width_rule() {
+    // A call is four spaces then the call, and may be longer; every other
+    // line fits the columns the page teaches a board to keep.
+    let real = session_at("/notes/a-longer-session-label");
+    for board in [board(&session()), board(&session_at("/s1")), board(&real)] {
+        assert!(board.lines().count() <= BOARD, "{board}");
+        for line in board.lines() {
+            let call = line.starts_with("    ") && !line.starts_with("     ");
+            assert!(
+                call || line.chars().count() <= COLUMNS,
+                "{} columns: {line}",
+                line.chars().count()
+            );
+        }
     }
 }
