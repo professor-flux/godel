@@ -1069,7 +1069,10 @@ report as they stand.
 - **The status line's shell is not named by the harness**
   ([status line](https://code.claude.com/docs/en/statusline.md)); its command is
   quoted for a POSIX shell, as a hook's is for `sh -c`.
-- **The view draws only a session's `status`** ([mux](../../mux/docs/design.md)); its other topics read through `godel hub latest`.
+- **Of a session's topics, only `status` has a reader that relies on its
+  shape** ([mux](../../mux/docs/design.md)): its `state` tags are a contract,
+  checked by godel test `every_bridge_status_reads_as_its_activity`. The other
+  topics are read by hand, through `godel hub latest`.
 - **A folder the harness does not trust, or `disableAllHooks`, silences the bridge.**
 - **The user's status line shows only outside godel;** inside a session godel's
   line takes its place. A status line a project's or a managed settings file
