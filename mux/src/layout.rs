@@ -131,7 +131,7 @@ pub fn layout(
 }
 
 /// Where `float` is drawn in `area`: what is stored, moved and shrunk to fit.
-fn placed(float: &Float, area: Area) -> Area {
+pub(crate) fn placed(float: &Float, area: Area) -> Area {
     let (row, rows) = fit(float.row, float.rows, area.rows);
     let (col, cols) = fit(float.col, float.cols, area.cols);
     Area {

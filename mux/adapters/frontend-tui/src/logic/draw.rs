@@ -459,7 +459,9 @@ fn pane_cursor(pane: &Pane, area: &Area) -> Option<(u16, u16)> {
 fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)> {
     let y = screen.height.checked_sub(1)?;
     let (left, typed) = match model.mode() {
-        Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange => (String::new(), None),
+        Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
+            (String::new(), None)
+        }
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),

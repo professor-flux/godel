@@ -5,7 +5,8 @@ use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 use mux::{
-    Activity, Area, Arrangement, Layout, Name, Ordered, Tab, View, beside, settle, standing,
+    Activity, Area, Arrangement, Edge, Layout, Name, Ordered, Sides, Tab, View, beside, settle,
+    standing,
 };
 use wire::Path;
 use workspaces::{
@@ -234,6 +235,8 @@ pub enum Mode {
     InPanel,
     /// It arranges the tab shown, on the process in focus.
     Arrange,
+    /// Its arrows size the process in focus in the tab shown.
+    Resize,
     /// It edits the line typed at the foot.
     Line(Field, String),
     /// `y` ends these projects and processes, the first and what is below
@@ -284,6 +287,10 @@ pub(crate) enum Grip {
     Process(Path, MouseButton),
     /// To the selection.
     Selecting,
+    /// To this line between tiled panes, which follows the mouse.
+    Line(Edge),
+    /// To these sides of this float's border, which follow the mouse.
+    Float(Path, Sides),
 }
 
 /// What a pane shows of its process.
@@ -882,6 +889,25 @@ impl Model {
             .into_iter()
             .filter_map(|tab| self.seated(tab))
             .any(|a| a.hidden.contains(path))
+    }
+
+    /// What a change to `tab` starts from: its arrangement for the processes
+    /// now, or on a default tab what the default draws.
+    pub(crate) fn current(&self, tab: &Path) -> Arrangement {
+        let processes = self.draws(tab);
+        match self.seated(tab) {
+            Some(arrangement) => settle(&arrangement, tab, &processes),
+            None => mux::adopt(tab, self.seat_of(tab).as_ref(), &processes),
+        }
+    }
+
+    /// The lines the tab shown draws between its tiled panes, where a drag
+    /// grips them.
+    pub fn edges(&self) -> Vec<Edge> {
+        self.shown
+            .as_ref()
+            .map(|tab| mux::edges(&self.current(tab), self.area()))
+            .unwrap_or_default()
     }
 
     /// The arrangement of the tab shown with `new` beside the focus; none for

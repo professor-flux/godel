@@ -16,11 +16,11 @@ use crate::view::Refused;
 pub type Weight = NonZeroU16;
 
 /// The fewest rows or columns a pane starts floating with.
-const LEAST_FLOAT: u16 = 3;
+pub(crate) const LEAST_FLOAT: u16 = 3;
 /// How far a floating pane moves at a time: a cell is about twice as tall as
 /// it is wide.
-const NUDGE_ROWS: u16 = 1;
-const NUDGE_COLS: u16 = 2;
+pub(crate) const NUDGE_ROWS: u16 = 1;
+pub(crate) const NUDGE_COLS: u16 = 2;
 
 /// The share of a top process with children.
 const TOP: Weight = Weight::MIN.saturating_add(1);
@@ -411,7 +411,7 @@ fn without(arrangement: &Arrangement, pane: &Path) -> Arrangement {
 }
 
 /// The child indices from `split` down to the tile of `pane`.
-fn trail(split: &Split, pane: &Path) -> Option<Vec<usize>> {
+pub(crate) fn trail(split: &Split, pane: &Path) -> Option<Vec<usize>> {
     match split {
         Split::Pane(path) => (path == pane).then(Vec::new),
         Split::Across(children) | Split::Down(children) => {

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d06b867d3e1c29882573cc14ed996caf39323b33530bb911b52cd2bcd6eb6f36 # shrinks to shape = Node([(65, Leaf), (28, Leaf)]), sideways = false, rows = 17, cols = 20, pick = Index(0), to = 13
+cc e2f5c3b07a4d8711ad3059d7cd2c04c85569b763e2b8802aea620db7db45b11b # shrinks to shape = Node([(17, Leaf), (9, Node([(1, Node([(38, Leaf), (15, Leaf)])), (1, Leaf)]))]), sideways = false, rows = 50, cols = 20, pick = Index(0), to = 33

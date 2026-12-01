@@ -634,7 +634,12 @@ fn the_widest_foot_fits_28_columns() {
     for (inputs, keys, cols) in [
         (prefix(), " w a s l p f c t n m r e j q", 28),
         (then('p'), " \u{2191}\u{2193} Enter Space l e Esc", 23),
-        (then('m'), " arrows h f d Esc", 17),
+        (then('m'), " arrows h f r d Esc", 19),
+        (
+            vec![Input::Key(PREFIX), key('m'), key('r')],
+            " arrows Enter Esc",
+            17,
+        ),
     ] {
         assert!(cols <= 28);
         // Every key placed within the columns, not cut by the edge.
@@ -742,7 +747,7 @@ fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),
-        "arrows  move it  h  hide it  f  float it, or tile it again  d Esc"
+        "arrows  move it  h  hide it  f  float it, or tile it again  r  resize it  d Esc"
     );
 }
 
@@ -763,12 +768,12 @@ fn an_error_outranks_the_foots_words() {
     let wide = foot(80);
     assert!(wide.starts_with(error), "{wide}");
     assert!(
-        wide.ends_with(" arrows  move it  h  hide it  f d Esc"),
+        wide.ends_with(" arrows  move it  h  hide it  f r d Esc"),
         "{wide}"
     );
     let narrow = foot(40);
-    assert!(narrow.starts_with(&error[..23]), "{narrow}");
-    assert!(narrow.ends_with(" arrows h f d Esc"), "{narrow}");
+    assert!(narrow.starts_with(&error[..21]), "{narrow}");
+    assert!(narrow.ends_with(" arrows h f r d Esc"), "{narrow}");
 }
 
 #[test]
@@ -776,7 +781,7 @@ fn a_narrow_arrange_foot_keeps_every_key() {
     let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let model = feed(model, [Input::Key(PREFIX), key('m')]);
     let foot = row(&buffer(&model, 24, 40), 23);
-    for key in ["arrows", "h", "f", "d", "Esc"] {
+    for key in ["arrows", "h", "f", "r", "d", "Esc"] {
         assert!(foot.split_whitespace().any(|w| w == key), "{foot}");
     }
 }
