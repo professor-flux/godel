@@ -93,10 +93,12 @@ godel/                        binary: wires cores to adapters; every OS process 
 ## Checks
 
 - **`scripts/check.sh` is the one gate:** formatting, lints, tests, `cargo
-  deny` and `shellcheck` over the shell scripts, and it needs a running user service manager. Humans, hooks and agents all
-  run it, and CI runs it on every pull request and every push to `main`
-  (`.github/workflows/check.yml`). Why: one command means everyone passes the same
-  bar.
+  deny` and `shellcheck` over the shell scripts, and on Linux it needs a
+  running user service manager. Humans, hooks and agents all run it, and CI
+  runs it on every pull request and every push to `main`
+  (`.github/workflows/check.yml`), on Linux as the job `check` and on macOS as
+  `check-macos`. Why: one command means everyone passes the same bar, on both
+  systems godel runs on.
 - **A release is a pushed tag `v<godel's version>`;**
   `.github/workflows/release.yml` builds `godel` for aarch64 and x86_64 macOS
   (both on an Apple-silicon runner, x86_64 cross-compiled) and x86_64 and

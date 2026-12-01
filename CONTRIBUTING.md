@@ -11,14 +11,14 @@ for you. Then:
 
 ```sh
 git config core.hooksPath .githooks   # format and lint on commit, the full gate on push
-scripts/check.sh                      # formatting, lints, tests and cargo deny
+scripts/check.sh                      # formatting, lints, tests, cargo deny, shellcheck
 ```
 
 `scripts/check.sh` is the one gate: CI runs the same script on every pull
-request, and a pull request is merged once it passes. It needs a running user
-service manager (launchd on macOS, `systemd --user` on Linux),
-`cargo install --locked cargo-deny`, and `shellcheck` (`brew install
-shellcheck`, or your package manager's) for `install.sh`.
+request, on Linux and on macOS, and a pull request is merged once it passes.
+It needs `cargo install --locked cargo-deny`, `shellcheck` (`brew install
+shellcheck`, or your package manager's) for `install.sh`, and on Linux a
+running user service manager (`systemd --user`).
 
 ## How the code is laid out
 
