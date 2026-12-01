@@ -410,6 +410,33 @@ async fn the_status_watch_reaches_the_hub() {
     let record = hub.lock().expect("not poisoned");
     let (_, params) = &record.calls[0];
     assert!(params.get("owner").is_none(), "{params:?}");
+    // Only `status` topics: the hub sends nothing of any other.
+    assert_eq!(params.get("name"), Some(&json!("status")), "{params:?}");
+}
+
+/// A hub of another build leaves the status watch off; the view goes on.
+#[tokio::test]
+async fn a_hub_of_another_build_does_not_end_the_view() {
+    let mut stand = stand_in(BUILD);
+    let other = stand.daemons.hub.with_file_name("other.sock");
+    tokio::spawn(serve(
+        UnixListener::bind(&other).expect("binds"),
+        Build("another build".into()),
+        Arc::new(Hub {
+            describe: hub::describe(),
+            record: Shared::default(),
+        }),
+    ));
+    stand.daemons.hub = other;
+    let (running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    keys.send(Event::Key(x))
+        .await
+        .expect("the frontend reads keys");
+    assert!(until(Duration::from_secs(5), || sent(ws, b"x")).await);
+    assert!(!running.is_finished(), "the view ended");
 }
 
 /// With no hub to reach, the view still works: keys still reach `send`.

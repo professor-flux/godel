@@ -402,12 +402,7 @@ fn the_foot_bar_is_always_drawn() {
         assert!(keys.contains(word), "{keys}");
     }
     for word in [
-        "t  tab",
-        "n  pane",
-        "r  run",
-        "e  end",
-        "j  needs you",
-        "q  quit",
+        "t  tab", "n  pane", "r  run", "e  end", "j  next", "q  quit",
     ] {
         assert!(keys.contains(word), "{keys}");
     }
@@ -613,6 +608,20 @@ fn whole_foot(cols: usize, left: &str, keys: &str) -> String {
 
 /// A key past the edge is cut, not moved, so a foot of 22 columns and one too
 /// wide for them draw alike at 22: the column more tells them apart.
+#[test]
+fn the_whole_work_foot_fits_157_columns() {
+    let foot = |cols: u16| {
+        let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        row(&buffer(&model, 24, cols), 23)
+    };
+    let whole = foot(157);
+    for word in ["Ctrl+Space  menu", "e  end", "j  next", "q  quit"] {
+        assert!(whole.contains(word), "{whole}");
+    }
+    let cut = foot(156);
+    assert!(!cut.contains("q  quit"), "{cut}");
+}
+
 #[test]
 fn the_widest_foot_fits_28_columns() {
     let foot = |cols: u16, inputs: Vec<Input>| {

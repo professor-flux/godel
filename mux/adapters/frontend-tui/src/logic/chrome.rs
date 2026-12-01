@@ -76,7 +76,7 @@ const WORK_ITEMS: &[Item] = &[
     spare("m", "arrange"),
     spare("r", "run"),
     spare("e", "end"),
-    spare("j", "needs you"),
+    spare("j", "next"),
     spare("q", "quit"),
 ];
 /// The menu, as `step` binds its letters and walks it with arrows.
@@ -93,7 +93,7 @@ pub const MENU_ITEMS: &[Item] = &[
     action("m", "arrange"),
     action("r", "run"),
     action("e", "end"),
-    action("j", "needs you"),
+    action("j", "next"),
     action("q", "quit"),
 ];
 const PANEL_ITEMS: &[Item] = &[

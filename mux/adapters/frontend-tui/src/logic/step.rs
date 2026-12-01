@@ -71,6 +71,10 @@ pub fn start(
     Ok((Model::new(name, size, opened), effects))
 }
 
+/// Why the frontend exits when a daemon of another build answers.
+const MISMATCHED: &str =
+    "a godel daemon of another build answered: restart the daemon, then run godel again";
+
 /// The model after `input`, and what the edges are to do.
 pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     let mut fx = Vec::new();
@@ -99,6 +103,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             // rename's included, may move.
             let selected = model.rows().get(model.panel.selected).cloned();
             on_watched(&mut model, event, &mut fx);
+            settle_statuses(&mut model);
             if let Some(at) = selected.and_then(|row| model.rows().iter().position(|r| *r == row)) {
                 model.panel.selected = at;
             }
@@ -120,7 +125,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         }
         Input::Heard(event) => {
             lays_out = false;
-            on_heard(&mut model, event, &mut fx);
+            on_heard(&mut model, event);
         }
         Input::Answer(op, reply) => on_answer(&mut model, op, reply, &mut fx),
         Input::Lost(held) => {
@@ -128,11 +133,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             lose(&mut model, held, None, &mut fx);
         }
         Input::Mismatched => {
-            fx.push(Effect::Exit(Some(
-                "a godel daemon of another build answered: restart the daemon, \
-                 then run godel again"
-                    .into(),
-            )));
+            fx.push(Effect::Exit(Some(MISMATCHED.into())));
             return (model, fx);
         }
         Input::Tick(now) => {
@@ -142,6 +143,10 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     }
     if lays_out {
         sync(&mut model, in_use, &mut fx);
+    }
+    if !model.news.is_empty() {
+        let news = std::mem::take(&mut model.news);
+        fx.push(Effect::Notify(nudge_text(&model, &news)));
     }
     look(&mut model);
     fx.push(Effect::Draw);
@@ -1177,8 +1182,14 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             }
             // Another frontend closed the gone path's tab first.
             (_, Op::Close(_)) if name == mux::Refused::NoTab.name() => {}
+            // The view works without the hub: made again, saying nothing.
+            (_, Op::WatchStatus) => lose(model, Held::Status, None, fx),
             _ => model.error = Some(format!("{} was refused: {name}", said(model, &op))),
         },
+        // A hub of another build: the status watch stays off, and the view
+        // goes on without marks; any other daemon's ends the frontend.
+        Reply::Mismatched if op == Op::WatchStatus => {}
+        Reply::Mismatched => fx.push(Effect::Exit(Some(MISMATCHED.into()))),
         Reply::Failed(why) => match op {
             Op::Attach(path) => lose(model, Held::Attach(path), Some(&why), fx),
             Op::WatchTree => lose(model, Held::Tree, Some(&why), fx),
@@ -1520,74 +1531,159 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
 
 /// What the hub's subscription sent: of each `status`, the activity it holds,
 /// gathered until `Live` and then taken whole, and each change after it as
-/// it comes. A `Live` compares what was gathered with what was held.
-fn on_heard(model: &mut Model, event: hub::Event, fx: &mut Vec<Effect>) {
+/// it comes. A `Live` compares what was gathered with what was held; the
+/// first is no news.
+fn on_heard(model: &mut Model, event: hub::Event) {
     let is_status = |topic: &wire::Topic| Name::parse("status").is_ok_and(|n| topic.name == n);
-    let (owner, activity) = match event {
-        hub::Event::Published { topic, entry } if is_status(&topic) => {
-            (topic.owner, Activity::read(&entry.value))
-        }
+    let (owner, heard) = match event {
+        hub::Event::Published { topic, entry } if is_status(&topic) => (
+            topic.owner,
+            Activity::read(&entry.value).map(|a| (a, entry.time)),
+        ),
         hub::Event::Removed { topic, .. } if is_status(&topic) => (topic.owner, None),
         hub::Event::Live(_) => {
             let Some(heard) = model.hearing.take() else {
                 return;
             };
+            // Live again: the next loss waits from the start.
+            model.retries.remove(&Held::Status);
+            let news = std::mem::replace(&mut model.listened, true);
             let held = std::mem::take(&mut model.activities);
             let owners: BTreeSet<&Path> = held.keys().chain(heard.keys()).collect();
             for owner in owners {
-                let (old, new) = (held.get(owner).copied(), heard.get(owner).copied());
-                moved(model, owner, old, new, false, fx);
+                let old = held.get(owner).copied();
+                moved(model, owner, old, heard.get(owner).copied(), news);
             }
-            model.activities = heard;
+            model.activities = heard.into_iter().map(|(p, (a, _))| (p, a)).collect();
+            settle_statuses(model);
             return;
         }
         _ => return,
     };
-    if let Some(heard) = &mut model.hearing {
-        match activity {
-            Some(activity) => heard.insert(owner, activity),
-            None => heard.remove(&owner),
+    if let Some(hearing) = &mut model.hearing {
+        match heard {
+            Some(heard) => hearing.insert(owner, heard),
+            None => hearing.remove(&owner),
         };
         return;
     }
     let old = model.activities.get(&owner).copied();
-    moved(model, &owner, old, activity, true, fx);
-    match activity {
-        Some(activity) => model.activities.insert(owner, activity),
+    moved(model, &owner, old, heard, true);
+    match heard {
+        Some((activity, _)) => model.activities.insert(owner, activity),
         None => model.activities.remove(&owner),
     };
+    settle_statuses(model);
 }
 
-/// The session at `path` went from `old` to `new`, heard `live` or in a
-/// snapshot: a done or failed the user is not looking at is unseen, and
-/// news nudges them; one that moves on is no longer unseen.
+/// The session at `path` went from `old` to `new`, heard at the hub's time
+/// with it: one that moves on is no longer unseen nor owed; when it is `news`
+/// and `is_news` says so, it is told now if the tree shows it running, or
+/// owed while the tree does not show it at all.
 fn moved(
     model: &mut Model,
     path: &Path,
     old: Option<Activity>,
-    new: Option<Activity>,
-    live: bool,
-    fx: &mut Vec<Effect>,
+    new: Option<(Activity, hub::Time)>,
+    news: bool,
 ) {
-    if old != new {
+    let activity = new.map(|(a, _)| a);
+    if old != activity {
         model.unseen.remove(path);
+        model.owed.remove(path);
     }
-    if !is_news(old, new, live) || !model.is_running_session(path) || looked_at(model, path) {
-        return;
-    }
-    let Some(new) = new else {
+    let Some((activity, time)) = new.filter(|_| news && is_news(old, activity)) else {
         return;
     };
-    if matches!(new, Activity::Done | Activity::Failed) {
+    if model.is_running_session(path) {
+        tell(model, path, activity, time);
+    } else if model.status(path).is_none() {
+        model.owed.insert(path.clone(), time);
+    }
+}
+
+/// The least time, in the hub's nanoseconds, between two nudges of one
+/// session for one activity.
+const NUDGE_GAP: i64 = 30_000_000_000;
+
+/// News of the running session at `path` moving into `activity` at the hub's
+/// `time`: unless the user is looking at it, a done or failed is unseen, and
+/// the user is nudged at the step's end, but not again for the same session
+/// and activity within `NUDGE_GAP`.
+fn tell(model: &mut Model, path: &Path, activity: Activity, time: hub::Time) {
+    if looked_at(model, path) {
+        return;
+    }
+    if matches!(activity, Activity::Done | Activity::Failed) {
         model.unseen.insert(path.clone());
     }
-    let session = model.label_of(path);
-    let text = match model.project_of(path) {
-        Some(project) => format!("{}/{session}: {}", model.label_of(&project), new.words()),
-        None => format!("{session}: {}", new.words()),
-    };
-    fx.push(Effect::Notify(text));
+    let key = (path.clone(), activity);
+    let recent = model
+        .nudged
+        .get(&key)
+        .is_some_and(|last| (0..NUDGE_GAP).contains(&time.0.saturating_sub(last.0)));
+    if !recent {
+        model.nudged.insert(key, time);
+        model.news.push((path.clone(), activity));
+    }
 }
+
+/// What the statuses hold, after a change of them or of the tree: a session
+/// the tree shows not running holds no activity, nothing unseen and nothing
+/// owed, so it starts unmarked when it runs again; news owed to a session the
+/// tree now shows running is told, if it still calls the user.
+fn settle_statuses(model: &mut Model) {
+    let stopped = |p: &&Path| model.status(p).is_some_and(|s| s != Status::Running);
+    let gone: Vec<Path> = (model.activities.keys())
+        .chain(&model.unseen)
+        .chain(model.owed.keys())
+        .filter(stopped)
+        .cloned()
+        .collect();
+    for path in &gone {
+        model.activities.remove(path);
+        model.unseen.remove(path);
+        model.owed.remove(path);
+    }
+    let due: Vec<(Path, hub::Time)> = (model.owed.iter())
+        .filter(|(path, _)| model.is_running_session(path))
+        .map(|(path, time)| (path.clone(), *time))
+        .collect();
+    for (path, time) in due {
+        model.owed.remove(&path);
+        if let Some(activity) = model.activities.get(&path).copied().filter(|a| a.calls()) {
+            tell(model, &path, activity, time);
+        }
+    }
+}
+
+/// The text of one nudge for the news of a step: one session as
+/// `<project>/<session>: <words>`, several as `<n> sessions need you: ` and
+/// their names; at most `NUDGE_CHARS` characters, a cut one ending in `…`.
+fn nudge_text(model: &Model, news: &[(Path, Activity)]) -> String {
+    let named = |path: &Path| {
+        let session = model.label_of(path);
+        match model.project_of(path) {
+            Some(project) => format!("{}/{session}", model.label_of(&project)),
+            None => session.to_string(),
+        }
+    };
+    let text = match news {
+        [(path, activity)] => format!("{}: {}", named(path), activity.words()),
+        _ => {
+            let names: Vec<String> = news.iter().map(|(path, _)| named(path)).collect();
+            format!("{} sessions need you: {}", news.len(), names.join(", "))
+        }
+    };
+    if text.chars().count() <= NUDGE_CHARS {
+        return text;
+    }
+    let cut: String = text.chars().take(NUDGE_CHARS - 1).collect();
+    format!("{cut}\u{2026}")
+}
+
+/// The most characters a nudge's text has.
+const NUDGE_CHARS: usize = 100;
 
 /// Whether the user is looking at `path`: the focus of the tab shown.
 fn looked_at(model: &Model, path: &Path) -> bool {

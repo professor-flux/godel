@@ -98,6 +98,8 @@ pub async fn edges<W: Write>(
     mut events: mpsc::Receiver<Event>,
     out: W,
 ) -> Result<(), String> {
+    // Which notification the user's terminal takes; see `notify`.
+    let term = std::env::var("TERM").unwrap_or_default();
     let began = Instant::now();
     let now = move || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (inputs_tx, mut inputs) = mpsc::channel::<Arrived>(WAITING);
@@ -122,7 +124,9 @@ pub async fn edges<W: Write>(
                 Effect::Wake(0) => ticks.push_back(Input::Tick(now())),
                 Effect::Wake(ms) => calls.wake(ms, now),
                 Effect::Copy(text) => copy(terminal.backend_mut(), &text).map_err(drew)?,
-                Effect::Notify(text) => notify(terminal.backend_mut(), &text).map_err(drew)?,
+                Effect::Notify(text) => {
+                    notify(terminal.backend_mut(), &term, &text).map_err(drew)?;
+                }
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
             }
         }
@@ -242,7 +246,12 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             (Daemon::Workspaces, "watch", value, Some(Held::Tree))
         }
         // No owner is the caller, `/`, whose subscription covers every topic.
-        Op::WatchStatus => (Daemon::Hub, "subscribe", json!({}), Some(Held::Status)),
+        Op::WatchStatus => (
+            Daemon::Hub,
+            "subscribe",
+            json!({"name": "status"}),
+            Some(Held::Status),
+        ),
         Op::Make { label, folder } => {
             let value = json!({"label": label, "folder": folder});
             (Daemon::Workspaces, "make", value, None)
@@ -311,6 +320,8 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
 /// What `step` is told when `op` has no value.
 fn failure(op: Op, error: Error) -> Input {
     match error {
+        // The view goes on without the hub's statuses; see `step`.
+        Error::Mismatch(_) if op == Op::WatchStatus => Input::Answer(op, Reply::Mismatched),
         Error::Mismatch(_) => Input::Mismatched,
         Error::Fault(Fault::Refused { name, .. }) => Input::Answer(op, Reply::Refused(name)),
         other => Input::Answer(op, Reply::Failed(other.to_string())),

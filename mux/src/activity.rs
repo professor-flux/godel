@@ -71,9 +71,7 @@ pub fn standing(activity: Activity, seen: bool) -> Activity {
 }
 
 /// Whether a session going from `old` to `new` is news to the user: a move
-/// into an activity that calls them. Heard `live`, any such change is; in a
-/// snapshot, only one from an activity known before, since the first heard of
-/// a session says nothing of when it moved.
-pub fn is_news(old: Option<Activity>, new: Option<Activity>, live: bool) -> bool {
-    new.is_some_and(Activity::calls) && old != new && (live || old.is_some())
+/// into an activity that calls them, from any other or from none.
+pub fn is_news(old: Option<Activity>, new: Option<Activity>) -> bool {
+    new.is_some_and(Activity::calls) && old != new
 }

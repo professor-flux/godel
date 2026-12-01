@@ -51,11 +51,18 @@ fn tone(activity: Activity) -> Style {
 }
 
 /// Colours the glyph at (`x`, `y`) by `activity`, on the cell's own
-/// background.
+/// background: a tab's ribbon.
 fn tint(buf: &mut Buffer, x: u16, y: u16, activity: Activity) {
     if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
         cell.set_style(tone(activity));
     }
+}
+
+/// An activity's glyph standing apart from what it lies in, a reversed panel
+/// row or a process's own colours: in its colour on the terminal's own
+/// background, and no other attribute, so it reads on any of them.
+fn apart(activity: Activity) -> Style {
+    Style::reset().patch(tone(activity))
 }
 
 /// Draws the model: the panel, the tab line, each drawn process's screen in
@@ -311,8 +318,9 @@ fn panel(model: &Model, buf: &mut Buffer) {
         let at = fold_mark(depth).end;
         if let Some(activity) = activity
             && at < bounds.width
+            && let Some(cell) = buf.cell_mut(Position::new(at, bounds.y + y))
         {
-            tint(buf, at, bounds.y + y, activity);
+            cell.set_style(apart(activity));
         }
     }
 }
@@ -415,7 +423,7 @@ fn mark(model: &Model, path: &Path, pane: &Pane, area: &Area, buf: &mut Buffer) 
     }
     let x = bounds.width.saturating_sub(total);
     if let (Some(glyph), Some(activity)) = (&glyph, activity) {
-        put(buf, bounds, x, 0, glyph, tone(activity));
+        put(buf, bounds, x, 0, glyph, apart(activity));
     }
     if let Some(text) = &text {
         let x = x + glyph.as_deref().map_or(0, width);

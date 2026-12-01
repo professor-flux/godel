@@ -1,7 +1,7 @@
 //! Each session's activity, from the hub: marked in the panel, on its tab and
 //! on its pane; a nudge when one calls the user unseen; `j` to go to it.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hub::{Entry, Event as Heard, Seq, Time, Version};
 use mux::{Activity, View};
 use mux_frontend_tui::{
@@ -10,11 +10,13 @@ use mux_frontend_tui::{
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
-use ratatui::style::Color;
+use ratatui::style::{Color, Modifier};
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use wire::{Name, Path, Topic};
-use workspaces::{Command, Event, Folder, Kind, Label, Process, Project, Status};
+use workspaces::{
+    Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
+};
 
 const TERM: TermSize = TermSize {
     rows: 24,
@@ -88,6 +90,15 @@ fn status(owner: &str, state: &str) -> Input {
         other => json!({ "state": other }),
     };
     published(owner, "status", value)
+}
+
+/// `owner`'s status, as [`status`], published at `secs` on the hub's clock.
+fn status_at(owner: &str, state: &str, secs: i64) -> Input {
+    let Input::Heard(Heard::Published { topic, mut entry }) = status(owner, state) else {
+        unreachable!("a status is published");
+    };
+    entry.time = Time(secs * 1_000_000_000);
+    Input::Heard(Heard::Published { topic, entry })
 }
 
 fn live() -> Input {
@@ -201,37 +212,145 @@ fn a_session_shows_its_activity_in_the_panel_on_its_tab_and_on_its_pane() {
         .expect("s1's row");
     let x = find(&buf, y, 0, "\u{25cf}").expect("s1's mark");
     assert_eq!(buf[(x, y)].fg, Color::Yellow);
-    // The seated session's pane, at the right of its first row.
-    let first = row(&buf, 1);
-    let pane = model.area().col;
-    let x = find(&buf, 1, pane, "\u{25cf}").expect("the pane's mark");
-    assert!(x > pane, "{first:?}");
+    // The seated session's pane, in the right three cells of its first row.
+    let y = model.area().row;
+    let right: String = (TERM.cols - 3..TERM.cols)
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect();
+    assert_eq!(right, " \u{25cf} ", "{:?}", row(&buf, y));
+}
+
+/// `/g/s1`'s screen, every cell an `x` on an RGB background.
+fn themed_screen() -> Input {
+    let size = Size::new(TERM.rows, TERM.cols).expect("a size in bounds");
+    let cells = usize::from(TERM.rows) * usize::from(TERM.cols);
+    let text = format!("\x1b[48;2;1;2;3m{}", "x".repeat(cells));
+    Input::Output(p("/g/s1"), Output::Screen(size, text.into_bytes()))
 }
 
 #[test]
 fn every_activity_has_its_mark_and_colour() {
     for (state, glyph, colour) in [
-        // Idle is quiet: on a tab not shown, the tab's own colour.
-        ("idle", "\u{25cb}", Color::White),
+        ("idle", "\u{25cb}", Color::DarkGray),
         ("working", "\u{25cf}", Color::Yellow),
         ("done", "\u{2713}", Color::Green),
         ("failed", "\u{2717}", Color::Red),
         ("waiting", "!", Color::Red),
     ] {
-        let (model, _) = feed(working(), [status("/h/t1", state)]);
+        let (model, _) = feed(
+            working(),
+            [
+                themed_screen(),
+                status("/h/t1", state),
+                status("/g/s1", state),
+            ],
+        );
         let buf = buffer(&model);
+        // On `home`'s tab, not shown, the last: its mark is its last glyph.
+        // Idle is quiet there: the tab's own colour.
         let tabs = row(&buf, 0);
         assert!(
             tabs.contains(&format!(" {glyph} home ")),
             "{state}: {tabs:?}"
         );
-        // `home`'s tab, not shown, is the last: its mark is its last glyph.
         let x = (0..TERM.cols)
             .rev()
             .find(|x| buf[(*x, 0)].symbol() == glyph)
             .expect("a mark");
-        assert_eq!(buf[(x, 0)].fg, colour, "{state}");
+        let tab = if state == "idle" {
+            Color::White
+        } else {
+            colour
+        };
+        assert_eq!(buf[(x, 0)].fg, tab, "{state}: the tab");
+        // In `t1`'s panel row.
+        let y = (1..TERM.rows)
+            .find(|y| row(&buf, *y).contains(&format!("{glyph} t1")))
+            .expect("t1's row");
+        let x = find(&buf, y, 0, glyph).expect("t1's mark");
+        assert_eq!(buf[(x, y)].fg, colour, "{state}: the panel");
+        // On `s1`'s pane: the right three cells of its first row, in its
+        // colour on the terminal's own background, over the process's.
+        let pane = model.area();
+        let y = pane.row;
+        let right = TERM.cols;
+        assert_eq!(buf[(right - 2, y)].symbol(), glyph, "{state}: the pane");
+        for x in right - 3..right {
+            assert_eq!(buf[(x, y)].bg, Color::Reset, "{state}: ({x}, {y})");
+        }
+        assert_eq!(buf[(right - 2, y)].fg, colour, "{state}: the pane");
+        assert_eq!(buf[(right - 4, y)].symbol(), "x", "{state}");
+        assert_eq!(buf[(right - 4, y)].bg, Color::Rgb(1, 2, 3), "{state}");
     }
+}
+
+#[test]
+fn the_marks_use_only_ansi_colours() {
+    for state in ["idle", "working", "done", "failed", "waiting"] {
+        for inputs in [vec![], vec![Input::Key(PREFIX), key('p')]] {
+            let marked = [
+                themed_screen(),
+                status("/h/t1", state),
+                status("/g/s1", state),
+            ];
+            let (model, _) = feed(working(), marked.into_iter().chain(inputs));
+            let buf = buffer(&model);
+            let pane = model.area();
+            let mut marks = 0;
+            for y in 0..TERM.rows {
+                for x in 0..TERM.cols {
+                    let cell = &buf[(x, y)];
+                    let mark = y == pane.row && x >= TERM.cols - 3;
+                    let process = x >= pane.col && y >= pane.row && !mark;
+                    if process {
+                        continue;
+                    }
+                    if Activity::read(&json!({ "state": state }))
+                        .is_some_and(|a| a.glyph() == cell.symbol())
+                    {
+                        marks += 1;
+                    }
+                    for colour in [cell.fg, cell.bg] {
+                        assert!(
+                            !matches!(colour, Color::Rgb(..) | Color::Indexed(16..)),
+                            "{state}: ({x}, {y}): {colour:?}"
+                        );
+                    }
+                }
+            }
+            // Two panel rows, a tab and a pane; only the tab not shown
+            // marks a tab.
+            assert!(marks >= 4, "{state}: {marks} marks");
+        }
+    }
+}
+
+#[test]
+fn a_marked_row_reads_when_the_panel_selects_it() {
+    let (model, _) = feed(working(), [status("/g/s1", "waiting")]);
+    // Into the panel, and down to `s1`'s row: selected, so reversed.
+    let (model, _) = feed(model, [Input::Key(PREFIX), key('p')]);
+    let at = model
+        .rows()
+        .iter()
+        .position(|r| *r == p("/g/s1"))
+        .expect("s1's row");
+    let n = model.rows().len();
+    let down = Input::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    let steps = (at + n - model.panel().selected) % n;
+    let (model, _) = feed(model, std::iter::repeat_n(down, steps));
+    let buf = buffer(&model);
+    let y = (1..TERM.rows)
+        .find(|y| row(&buf, *y).contains("! s1"))
+        .expect("s1's row");
+    let x = find(&buf, y, 0, "!").expect("s1's mark");
+    assert!(
+        buf[(x + 2, y)].modifier.contains(Modifier::REVERSED),
+        "the row is selected"
+    );
+    let mark = &buf[(x, y)];
+    assert_eq!((mark.fg, mark.bg), (Color::Red, Color::Reset));
+    assert!(!mark.modifier.contains(Modifier::REVERSED));
 }
 
 #[test]
@@ -450,4 +569,267 @@ fn j_cycles_through_those_waiting() {
     let (model, _) = feed(model, [Input::Key(PREFIX), key('j')]);
     assert_eq!(model.shown(), Some(&p("/g")));
     assert_eq!(model.focus(), Some(&p("/g/s2")));
+}
+
+#[test]
+fn the_status_watch_waits_from_the_start_once_live_again() {
+    let lose = |model: Model, now: u64| feed(model, [Input::Lost(Held::Status), Input::Tick(now)]);
+    let (model, effects) = lose(working(), 0);
+    assert!(effects.contains(&Effect::Wake(100)), "{effects:?}");
+    let (model, _) = feed(
+        model,
+        [Input::Tick(100), status("/g/s1", "working"), live()],
+    );
+    assert_eq!(model.activity(&p("/g/s1")), Some(Activity::Working));
+    // A second loss, once live again, waits the first wait again.
+    let (model, effects) = lose(model, 1000);
+    assert!(effects.contains(&Effect::Wake(100)), "{effects:?}");
+    // Lost again before it is live, it waits twice as long.
+    let (model, _) = feed(model, [Input::Tick(1100)]);
+    let (_, effects) = lose(model, 1200);
+    assert!(effects.contains(&Effect::Wake(200)), "{effects:?}");
+}
+
+#[test]
+fn a_refused_status_watch_is_made_again_saying_nothing() {
+    let (model, effects) = feed(
+        two_projects(),
+        [
+            Input::Answer(Op::WatchStatus, Reply::Refused("OutOfReach".into())),
+            Input::Tick(0),
+        ],
+    );
+    assert_eq!(model.error(), None);
+    assert!(effects.contains(&Effect::Wake(100)), "{effects:?}");
+    let (_, effects) = feed(model, [Input::Tick(100)]);
+    assert!(
+        effects.contains(&Effect::Call(Op::WatchStatus)),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_hub_of_another_build_leaves_the_status_watch_off() {
+    let (model, effects) = feed(
+        two_projects(),
+        [
+            Input::Answer(Op::WatchStatus, Reply::Mismatched),
+            Input::Tick(0),
+            Input::Tick(10_000),
+        ],
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e, Effect::Exit(_) | Effect::Call(Op::WatchStatus))),
+        "{effects:?}"
+    );
+    assert_eq!(model.error(), None);
+    assert_eq!(model.activity(&p("/g/s1")), None);
+    // Another daemon of another build still ends the frontend.
+    let (_, effects) = feed(model, [Input::Answer(Op::WatchTree, Reply::Mismatched)]);
+    assert!(
+        effects.iter().any(|e| matches!(e, Effect::Exit(Some(_)))),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn the_news_of_one_step_is_one_nudge() {
+    let (model, _) = feed(working(), [Input::Lost(Held::Status), Input::Tick(0)]);
+    let (model, _) = feed(model, [Input::Tick(100)]);
+    let (_, effects) = feed(
+        model,
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "done"),
+            status("/h/t1", "waiting"),
+            live(),
+        ],
+    );
+    assert_eq!(
+        nudges(&effects),
+        vec!["2 sessions need you: godel/s2, home/t1".to_string()]
+    );
+}
+
+#[test]
+fn a_nudge_is_at_most_100_characters() {
+    let long = "x".repeat(60);
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let mut inputs = vec![viewed(&["/g"]), project("/g", &long)];
+    for i in 0..4 {
+        inputs.push(session(&format!("/g/s{i}")));
+    }
+    inputs.push(Input::Watched(Event::Live));
+    inputs.push(live());
+    let (model, effects) = feed(model, inputs.into_iter().chain([status("/g/s1", "failed")]));
+    let [one] = &nudges(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(*one, format!("{long}/s1: failed"));
+    let (model, _) = feed(model, [Input::Lost(Held::Status), Input::Tick(0)]);
+    let (model, _) = feed(model, [Input::Tick(100)]);
+    let statuses = (1..4).map(|i| {
+        status(
+            &format!("/g/s{i}"),
+            if i == 1 { "failed" } else { "waiting" },
+        )
+    });
+    let (_, effects) = feed(model, statuses.chain([live()]));
+    let [many] = &nudges(&effects)[..] else {
+        panic!("{effects:?}");
+    };
+    assert_eq!(many.chars().count(), 100, "{many}");
+    assert!(many.starts_with("2 sessions need you: "), "{many}");
+    assert!(many.ends_with('\u{2026}'), "{many}");
+}
+
+#[test]
+fn a_session_nudges_for_one_activity_once_in_30_seconds() {
+    let (_, effects) = feed(
+        working(),
+        [
+            status_at("/h/t1", "waiting", 0),
+            status_at("/h/t1", "working", 5),
+            status_at("/h/t1", "waiting", 10),
+            // Another activity is news of its own.
+            status_at("/h/t1", "done", 12),
+            status_at("/h/t1", "working", 20),
+            status_at("/h/t1", "waiting", 30),
+        ],
+    );
+    assert_eq!(
+        nudges(&effects),
+        vec![
+            "home/t1: needs you".to_string(),
+            "home/t1: done".to_string(),
+            "home/t1: needs you".to_string(),
+        ]
+    );
+    // Another session is its own.
+    let (_, effects) = feed(
+        working(),
+        [
+            status_at("/h/t1", "waiting", 0),
+            status_at("/g/s2", "waiting", 1),
+        ],
+    );
+    assert_eq!(nudges(&effects).len(), 2, "{effects:?}");
+}
+
+#[test]
+fn a_session_not_running_drops_its_activity_and_starts_unmarked() {
+    let (model, _) = feed(working(), [status("/h/t1", "done")]);
+    assert!(model.is_unseen(&p("/h/t1")));
+    let (model, _) = feed(model, [session_with("/h/t1", Status::Saved)]);
+    assert!(!model.is_unseen(&p("/h/t1")));
+    // Run again, it is unmarked until it publishes.
+    let (model, _) = feed(model, [session("/h/t1")]);
+    assert_eq!(model.activity(&p("/h/t1")), None);
+    assert!(!model.is_unseen(&p("/h/t1")));
+    assert_eq!(model.tab_activity(&p("/h")), None);
+    let (model, _) = feed(model, [status("/h/t1", "idle")]);
+    assert_eq!(model.activity(&p("/h/t1")), Some(Activity::Idle));
+    // A status a stopped session left behind, heard again, marks nothing.
+    let (model, _) = feed(
+        model,
+        [session_with("/h/t1", Status::Exited(Code::Exit(1)))],
+    );
+    let (model, _) = feed(model, [Input::Lost(Held::Status), Input::Tick(0)]);
+    let (model, _) = feed(model, [Input::Tick(100)]);
+    let (model, effects) = feed(
+        model,
+        [status("/h/t1", "waiting"), live(), session("/h/t1")],
+    );
+    assert!(nudges(&effects).is_empty(), "{effects:?}");
+    assert_eq!(model.activity(&p("/h/t1")), None);
+}
+
+#[test]
+fn news_of_a_session_the_tree_does_not_show_yet_waits_for_it() {
+    let (model, effects) = feed(working(), [status("/g/s3", "done")]);
+    assert!(nudges(&effects).is_empty(), "{effects:?}");
+    assert_eq!(model.activity(&p("/g/s3")), None);
+    let (model, effects) = feed(model, [session("/g/s3")]);
+    assert_eq!(nudges(&effects), vec!["godel/s3: done".to_string()]);
+    assert!(model.is_unseen(&p("/g/s3")));
+    assert_eq!(model.activity(&p("/g/s3")), Some(Activity::Done));
+    // Moved on before the tree showed it: nothing is owed.
+    let (model, _) = feed(
+        model,
+        [status("/g/s4", "waiting"), status("/g/s4", "working")],
+    );
+    let (_, effects) = feed(model, [session("/g/s4")]);
+    assert!(nudges(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_session_first_heard_calling_in_a_later_snapshot_nudges() {
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "working"),
+            live(),
+        ],
+    );
+    let (model, _) = feed(model, [Input::Lost(Held::Status), Input::Tick(0)]);
+    let (model, _) = feed(model, [Input::Tick(100)]);
+    let (model, effects) = feed(
+        model,
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "working"),
+            status("/h/t1", "waiting"),
+            live(),
+        ],
+    );
+    assert_eq!(nudges(&effects), vec!["home/t1: needs you".to_string()]);
+    assert_eq!(model.activity(&p("/h/t1")), Some(Activity::Waiting));
+}
+
+#[test]
+fn an_unseen_done_that_moves_on_is_no_longer_unseen() {
+    for next in ["working", "idle", "waiting", "failed"] {
+        let (model, _) = feed(working(), [status("/h/t1", "done")]);
+        assert!(model.is_unseen(&p("/h/t1")));
+        let (model, _) = feed(model, [status("/h/t1", next)]);
+        assert_eq!(model.is_unseen(&p("/h/t1")), next == "failed", "{next}");
+    }
+}
+
+fn click(column: u16, row: u16) -> Input {
+    Input::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+#[test]
+fn a_done_is_seen_when_its_tab_is_clicked_its_row_chosen_or_jumped_to() {
+    let unseen = || feed(working(), [status("/h/t1", "done")]).0;
+    // A click on its tab.
+    let model = unseen();
+    let buf = buffer(&model);
+    let x = find(&buf, 0, 0, "\u{2713}").expect("home's tab");
+    let (model, _) = feed(model, [click(x, 0)]);
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    assert!(!model.is_unseen(&p("/h/t1")));
+    // Its panel row chosen, by a click on it.
+    let model = unseen();
+    let buf = buffer(&model);
+    let y = (1..TERM.rows)
+        .find(|y| row(&buf, *y).contains("\u{2713} t1"))
+        .expect("t1's row");
+    let x = find(&buf, y, 0, "\u{2713}").expect("t1's mark");
+    let (model, _) = feed(model, [click(x + 2, y)]);
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    assert!(!model.is_unseen(&p("/h/t1")));
+    // Jumped to.
+    let (model, _) = feed(unseen(), [Input::Key(PREFIX), key('j')]);
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    assert!(!model.is_unseen(&p("/h/t1")));
 }

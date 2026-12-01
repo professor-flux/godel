@@ -91,16 +91,37 @@ fn a_copy_reaches_the_clipboard_by_osc_52() {
     assert_eq!(out, b"\x1b]52;c;aGk=\x07");
 }
 
+/// One notification per nudge: `OSC 777 ; notify` on urxvt and foot, whose
+/// `TERM` starts `rxvt` or `foot`, and `OSC 9` on any other.
 #[test]
 fn a_nudge_rings_and_notifies_through_the_terminal() {
-    let mut out = Vec::new();
-    notify(&mut out, "home/t1: needs you").expect("writes");
+    let nudge = |term: &str, text: &str| {
+        let mut out = Vec::new();
+        notify(&mut out, term, text).expect("writes");
+        String::from_utf8(out).expect("text")
+    };
+    for term in ["xterm-256color", "xterm-ghostty", "wezterm", "screen", ""] {
+        assert_eq!(
+            nudge(term, "home/t1: needs you"),
+            "\x07\x1b]9;home/t1: needs you\x07",
+            "{term}"
+        );
+    }
+    for term in ["rxvt-unicode-256color", "foot", "foot-extra"] {
+        assert_eq!(
+            nudge(term, "home/t1: done"),
+            "\x07\x1b]777;notify;godel;home/t1: done\x07",
+            "{term}"
+        );
+    }
+    // No control character reaches the terminal, and no `;` splits a field.
     assert_eq!(
-        out,
-        b"\x07\x1b]9;home/t1: needs you\x07\x1b]777;notify;godel;home/t1: needs you\x07"
+        nudge("xterm", "a\x07b\x1b]c;1;d"),
+        "\x07\x1b]9;ab]c,1,d\x07"
     );
-    // No control character of the text reaches the terminal.
-    let mut out = Vec::new();
-    notify(&mut out, "a\x07b\x1b]c").expect("writes");
-    assert_eq!(out, b"\x07\x1b]9;ab]c\x07\x1b]777;notify;godel;ab]c\x07");
+    assert_eq!(nudge("foot", "x;y"), "\x07\x1b]777;notify;godel;x,y\x07");
+    // At most 100 characters of it.
+    let long = "\u{2713}".repeat(150);
+    let sent = nudge("xterm", &long);
+    assert_eq!(sent, format!("\x07\x1b]9;{}\x07", "\u{2713}".repeat(100)));
 }

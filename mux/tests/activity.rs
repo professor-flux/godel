@@ -106,22 +106,16 @@ fn only_a_move_into_a_call_is_news() {
     let all = || ALL.into_iter().map(Some).chain([None]);
     for old in all() {
         for new in all() {
-            let changed_into_a_call = new.is_some_and(Activity::calls) && old != new;
-            // Heard as it happens: any change into a call.
             assert_eq!(
-                is_news(old, new, true),
-                changed_into_a_call,
+                is_news(old, new),
+                new.is_some_and(Activity::calls) && old != new,
                 "{old:?} -> {new:?}"
-            );
-            // In a snapshot: only a change from what was known.
-            assert_eq!(
-                is_news(old, new, false),
-                changed_into_a_call && old.is_some(),
-                "{old:?} -> {new:?} in a snapshot"
             );
         }
     }
-    assert!(is_news(Some(Working), Some(Waiting), true));
-    assert!(!is_news(Some(Waiting), Some(Waiting), true));
-    assert!(!is_news(None, Some(Done), false));
+    assert!(is_news(Some(Working), Some(Waiting)));
+    // A session first heard calling the user is news too.
+    assert!(is_news(None, Some(Done)));
+    assert!(!is_news(Some(Waiting), Some(Waiting)));
+    assert!(!is_news(Some(Done), None));
 }

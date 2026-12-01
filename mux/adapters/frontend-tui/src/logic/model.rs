@@ -112,6 +112,8 @@ pub enum Reply {
     Refused(String),
     /// The part could not complete it.
     Failed(String),
+    /// A daemon of another build answered.
+    Mismatched,
 }
 
 /// A stream the frontend holds.
@@ -453,14 +455,24 @@ pub struct Model {
     /// The last label the tree watch sent for each node, kept after the
     /// node goes, so a name is shown as its label, never its path.
     pub(crate) labels: BTreeMap<Path, String>,
-    /// The activity the hub last held for each owner of a `status`.
+    /// The activity the hub last held for each owner of a `status`, but none
+    /// of a session the tree shows not running.
     pub(crate) activities: BTreeMap<Path, Activity>,
-    /// The activities a subscription is sending, until it is `Live`; none
-    /// while it is live.
-    pub(crate) hearing: Option<BTreeMap<Path, Activity>>,
+    /// The activities a subscription is sending, each with the hub's time of
+    /// it, until it is `Live`; none while it is live.
+    pub(crate) hearing: Option<BTreeMap<Path, (Activity, hub::Time)>>,
+    /// Whether a subscription has been live: its first snapshot is no news.
+    pub(crate) listened: bool,
     /// The sessions whose done or failed came while the user was not looking
     /// at them, until they are.
     pub(crate) unseen: BTreeSet<Path>,
+    /// News of a session the tree does not show yet, with the hub's time of
+    /// it, told once the tree shows the session running.
+    pub(crate) owed: BTreeMap<Path, hub::Time>,
+    /// The hub's time of each session's last nudge for each activity.
+    pub(crate) nudged: BTreeMap<(Path, Activity), hub::Time>,
+    /// The news this step heard, nudged once at its end.
+    pub(crate) news: Vec<(Path, Activity)>,
 }
 
 impl Model {
@@ -502,7 +514,11 @@ impl Model {
             labels: BTreeMap::new(),
             activities: BTreeMap::new(),
             hearing: Some(BTreeMap::new()),
+            listened: false,
             unseen: BTreeSet::new(),
+            owed: BTreeMap::new(),
+            nudged: BTreeMap::new(),
+            news: Vec::new(),
         }
     }
 
