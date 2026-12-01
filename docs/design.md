@@ -171,17 +171,21 @@ godel screen <path> a process's screen as text, for a reader that cannot see
                     call would, so its reach is attach's and a saved process
                     is refused (1); renders the first screen with `vt100`,
                     the emulator the view uses, through
-                    `workspaces-screen-vt100`; reads the `Exited` an exited
-                    process's attach sends with it; and drops the attach,
-                    which detaches, without waiting for it to end. An attach
-                    that gives no screen fails (2). `--help` prints its
-                    usage (guards: `screen_prints_a_process_s_size_and_text`,
+                    `workspaces-screen-vt100`; reads on for 200 ms, taking
+                    the output and resizes that follow the screen, until the
+                    `Exited` an exited process's attach sends; and drops the
+                    attach, which detaches, without waiting for it to end.
+                    An attach that gives no screen fails (2). `--help` or
+                    `-h` prints its usage (guards:
+                    `screen_prints_a_process_s_size_and_text`,
                     `screen_says_whether_the_process_runs`,
                     `screen_answers_as_attach_does`,
                     `a_process_whose_holder_died_comes_back_saved`,
                     `screen_help_prints_its_usage`, and the unit tests
                     `a_running_process_is_read_and_let_go`,
-                    `an_exited_process_says_how`, `no_screen_fails_with_2`).
+                    `an_exited_process_says_how`,
+                    `an_exit_after_the_last_output_is_still_seen`,
+                    `no_screen_fails_with_2`).
                     Not a workspaces call: `godel <part> <call>` is read
                     from the calls' one description, and this renders on
                     the caller's side

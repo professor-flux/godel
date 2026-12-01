@@ -640,8 +640,11 @@ fn screen_answers_as_attach_does() {
 #[test]
 fn screen_help_prints_its_usage() {
     let home = Home::new();
+    let short = home.godel(&["screen", "-h"]);
     let help = home.godel(&["screen", "--help"]);
     assert_eq!(code(&help), Some(0), "{help:?}");
+    assert_eq!(code(&short), Some(0), "{short:?}");
+    assert_eq!(short.stdout, help.stdout);
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.starts_with("usage: godel screen <path>\n"), "{help}");
     for said in [

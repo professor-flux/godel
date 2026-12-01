@@ -13,8 +13,10 @@ use wire_rpc_socket::{Client, Error, socket_path};
 const DONE: u8 = 0;
 /// The exit code of a call refused before it changed anything.
 pub const REFUSED: u8 = 1;
+/// The exit code of a call that failed, or of a look that got no screen.
 pub const FAILED: u8 = 2;
 const NO_DAEMON: u8 = 3;
+/// The exit code of a command line that does not parse.
 pub const USAGE: u8 = 64;
 
 /// The parts a call can reach.

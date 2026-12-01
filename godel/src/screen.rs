@@ -14,7 +14,7 @@ use workspaces_screen_vt100::Vt100;
 
 use crate::command::{self, FAILED, USAGE};
 
-/// What `godel screen --help` prints.
+/// What `godel screen --help` (or `-h`) prints.
 const HELP: &str = "usage: godel screen <path>
 
 The screen of the process at <path> as plain text, as attach sees it: a first
@@ -24,16 +24,17 @@ escape codes and its trailing spaces trimmed. Its reach is attach's. Exits 0,
 1 refused, 2 failed or no screen given, 3 no daemon, 64 usage.
 ";
 
-/// How long, after the screen, a look waits for the `Exited` that an exited
-/// process's attach sends next. Workspaces queues the two together, so it
-/// comes at once; a running process sends nothing it has not written.
+/// How long, after the screen, a look reads on for the `Exited` that an
+/// exited process's attach sends. Workspaces queues it with the screen, or
+/// just after the last output and resize, so it comes at once; a running
+/// process sends nothing it has not written.
 const SETTLE: Duration = Duration::from_millis(200);
 
 /// Attaches to the process at `path` as the caller a call would go as, takes
 /// the first screen and whether the process has exited, prints them, and
 /// detaches.
 pub async fn run(path: &str, build: Build) -> ExitCode {
-    if path == "--help" {
+    if path == "--help" || path == "-h" {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
@@ -90,25 +91,36 @@ async fn taken(path: &Path, caller: Path, build: &Build) -> Result<Option<String
     read(client.stream("attach", params).await?).await
 }
 
-/// Reads the screen, then the `Exited` that may follow it, and drops the
-/// attach, which detaches.
+/// Reads the screen, then for up to `SETTLE` the output, resizes and
+/// `Exited` that follow it, and drops the attach, which detaches.
 async fn read(mut items: impl Items) -> Result<Option<String>, Error> {
     let Some(first) = items.next().await else {
         return Ok(None);
     };
-    let Ok(Output::Screen(size, bytes)) = serde_json::from_value(first?) else {
+    let Ok(Output::Screen(mut size, bytes)) = serde_json::from_value(first?) else {
         return Ok(None);
     };
-    let exited = match tokio::time::timeout(SETTLE, items.next()).await {
-        Ok(Some(Ok(next))) => match serde_json::from_value(next) {
-            Ok(Output::Exited(code)) => Some(code),
-            _ => None,
-        },
-        _ => None,
-    };
-    drop(items);
     let mut screen = Vt100::new(size);
     screen.process(&bytes);
+    let deadline = tokio::time::Instant::now() + SETTLE;
+    let mut exited = None;
+    while let Ok(Some(Ok(next))) = tokio::time::timeout_at(deadline, items.next()).await {
+        match serde_json::from_value(next) {
+            Ok(Output::Bytes(bytes)) => {
+                screen.process(&bytes);
+            }
+            Ok(Output::Resized(new)) => {
+                size = new;
+                screen.resize(size);
+            }
+            Ok(Output::Exited(code)) => {
+                exited = Some(code);
+                break;
+            }
+            _ => break,
+        }
+    }
+    drop(items);
     let head = format!("{}x{}", size.rows().get(), size.cols().get());
     Ok(Some(shown(&head, exited, &screen.text())))
 }
@@ -164,6 +176,10 @@ mod tests {
         serde_json::to_value(Output::Screen(size, text.as_bytes().to_vec())).expect("a screen")
     }
 
+    fn bytes(text: &str) -> Value {
+        serde_json::to_value(Output::Bytes(text.as_bytes().to_vec())).expect("bytes")
+    }
+
     fn attached(items: Vec<Value>) -> (Attach, Arc<AtomicBool>) {
         let dropped = Arc::new(AtomicBool::new(false));
         let attach = Attach {
@@ -190,6 +206,22 @@ mod tests {
         let (attach, _) = attached(vec![screen(""), exited(Code::Signal(9))]);
         let text = read(attach).await.expect("read");
         assert_eq!(text.as_deref(), Some("2x10 exited signal 9\n\n\n"));
+    }
+
+    #[tokio::test]
+    async fn an_exit_after_the_last_output_is_still_seen() {
+        let exited = serde_json::to_value(Output::Exited(Code::Exit(1))).expect("an exit");
+        let wider = serde_json::to_value(Output::Resized(Size::new(2, 12).expect("a size")))
+            .expect("a resize");
+        let (attach, _) = attached(vec![
+            screen("a"),
+            bytes("b"),
+            wider,
+            bytes("\r\nlast"),
+            exited,
+        ]);
+        let text = read(attach).await.expect("read");
+        assert_eq!(text.as_deref(), Some("2x12 exited 1\nab\nlast\n"));
     }
 
     #[tokio::test]
