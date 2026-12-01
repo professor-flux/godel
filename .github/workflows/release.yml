@@ -12,7 +12,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.ref_name }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is v and godel's version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' godel/Cargo.toml | head -n 1)"
+          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG is not v$version, godel's version"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tag's commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$TAG" origin/main ||
+            { echo "::error::tag $TAG is not a commit on main"; exit 1; }
+
   build:
+    needs: tag
     strategy:
       fail-fast: true
       matrix:
@@ -22,24 +47,20 @@ jobs:
           # Cross-compiled on Apple silicon with Apple's own toolchain.
           - target: x86_64-apple-darwin
             runner: macos-14
+          # The oldest Ubuntu runners, so the binaries need only glibc 2.35.
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-22.04
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-22.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
       TARGET: ${{ matrix.target }}
-      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.tag.outputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: The tag is v and godel's version
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' godel/Cargo.toml | head -n 1)"
-          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG is not v$version, godel's version"; exit 1; }
-          echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Toolchain from rust-toolchain.toml, with the target
         run: |
           rustup toolchain install
@@ -60,7 +81,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [tag, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -86,11 +107,27 @@ jobs:
       - name: Notes, from the commits since the last tag
         run: |
           if previous="$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null)"; then
-            range="$previous..$TAG"
+            git log --format='- %s' "$previous..$TAG" > notes.md
           else
-            range="$TAG"
+            {
+              echo "First release."
+              echo
+              echo '```sh'
+              echo 'curl -fsSL https://raw.githubusercontent.com/professor-flux/godel/main/install.sh | sh'
+              echo '```'
+            } > notes.md
           fi
-          git log --format='- %s' "$range" > notes.md
           cat notes.md
+      # Run again, it uploads the files over a release the last run made.
       - name: Release
-        run: gh release create "$TAG" --verify-tag --title "godel ${TAG#v}" --notes-file notes.md dist/*
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" --clobber dist/*
+            exit 0
+          fi
+          prerelease=()
+          case "$TAG" in
+            *-*) prerelease=(--prerelease) ;;
+          esac
+          gh release create "$TAG" --verify-tag "${prerelease[@]}" \
+            --title "godel ${TAG#v}" --notes-file notes.md dist/*

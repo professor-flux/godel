@@ -48,9 +48,13 @@ The maintainer releases from `main`:
    `git tag v0.2.0 && git push origin v0.2.0`.
 
 The tag starts `.github/workflows/release.yml`, which refuses a tag that is
-not `v` and godel's version, builds the binaries for macOS and Linux, on
-Apple silicon, Intel and arm64, and publishes them as a GitHub release with a
-`SHA256SUMS` file and notes listing the commits since the last tag.
+not `v` and godel's version or whose commit is not on `main`, builds the
+binaries for macOS and Linux, on Apple silicon, Intel and arm64, and publishes
+them as a GitHub release with a `SHA256SUMS` file and notes listing the commits
+since the last tag (the first release's notes say only that, with the install
+line). A tag with a `-`, as `v0.2.0-rc.1`, is published as a pre-release, so
+`install.sh` does not take it as the latest. If the workflow fails, re-run it:
+over a release that already exists it uploads the files again.
 
 ## Licence
 

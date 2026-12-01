@@ -99,16 +99,19 @@ godel/                        binary: wires cores to adapters; every OS process 
   (`.github/workflows/check.yml`), on Linux as the job `check` and on macOS as
   `check-macos`. Why: one command means everyone passes the same bar, on both
   systems godel runs on.
-- **A release is a pushed tag `v<godel's version>`;**
+- **A release is a pushed tag `v<godel's version>` on a commit of `main`;**
   `.github/workflows/release.yml` builds `godel` for aarch64 and x86_64 macOS
   (both on an Apple-silicon runner, x86_64 cross-compiled) and x86_64 and
-  aarch64 Linux (each on its own runner), packs each as
-  `godel-<version>-<target>.tar.gz` with `godel` and `LICENSE` at its top,
-  and publishes them with `SHA256SUMS` and the commit subjects since the last
-  tag as notes. Only its publishing job may write to the repository; every
-  action is pinned by commit, as in every workflow. Why: a user installs
-  without Rust, a checksum proves the download, and a tag that disagrees with
-  the version is refused before anything is built.
+  aarch64 Linux (on Ubuntu 22.04 runners, so glibc 2.35 is the floor), packs
+  each as `godel-<version>-<target>.tar.gz` with `godel` and `LICENSE` at its
+  top, and publishes them with `SHA256SUMS` and the commit subjects since the
+  last tag as notes; a tag with a `-` is a pre-release, and a run over a
+  release that exists uploads its files again. Only its publishing job may
+  write to the repository; every action is pinned by commit, as in every
+  workflow. These are held by the workflow's own steps and permissions, not
+  by a test. Why: a user installs without Rust, a checksum proves the
+  download, and a tag that disagrees with the version or is not on `main` is
+  refused before anything is built.
 - **Formatting is `rustfmt` with no config file.** Why: the default is what every
   Rust reader expects; nothing to argue about.
 - **`cargo deny` checks advisories and licences.** Why: a known-vulnerable or
