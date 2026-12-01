@@ -11,10 +11,13 @@ use wire::{Build, Describe, Fault, Invocation, Parts, Path, Words};
 use wire_rpc_socket::{Client, Error, socket_path};
 
 const DONE: u8 = 0;
-const REFUSED: u8 = 1;
-const FAILED: u8 = 2;
+/// The exit code of a call refused before it changed anything.
+pub const REFUSED: u8 = 1;
+/// The exit code of a call that failed, or of a look that got no screen.
+pub const FAILED: u8 = 2;
 const NO_DAEMON: u8 = 3;
-const USAGE: u8 = 64;
+/// The exit code of a command line that does not parse.
+pub const USAGE: u8 = 64;
 
 /// The parts a call can reach.
 const PARTS: [&str; 3] = ["hub", "workspaces", "mux"];
@@ -27,6 +30,7 @@ commands:
   godel guide         inside a session: where you are, who is nearby, and how to publish
   godel guide board   inside a session: how to build the user a live board of the hub
   godel --version, -V this binary's release, and the commit it was built from
+  godel screen <path> a process's screen as text: ROWSxCOLS (exited CODE), then each row
   godel install       install this binary's daemon as your service, or upgrade it
   godel install claude [--remove]
                       install godel's hooks into Claude Code's settings, or remove them
@@ -167,7 +171,8 @@ fn godel_path() -> Option<Result<Path, Unmade>> {
     )
 }
 
-fn code(error: &Error) -> u8 {
+/// The exit code wire's design gives a call that failed with `error`.
+pub fn code(error: &Error) -> u8 {
     match error {
         Error::NoDaemon(_) | Error::Mismatch(_) => NO_DAEMON,
         Error::Fault(Fault::Refused { .. }) => REFUSED,

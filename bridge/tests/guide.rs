@@ -12,6 +12,15 @@ use wire::{Name, Path, Topic};
 /// The most lines the guide may print: one page.
 const PAGE: usize = 40;
 
+/// The most lines the board page may print: its drawing rules and the look at
+/// the running board, until it is seen at its pane's size, are what make a
+/// board right the first time, and it is read only when one is asked for.
+const BOARD: usize = 77;
+
+/// The columns of the terminal the board page is read on. Its prose leaves
+/// the last one empty, as it teaches a board to.
+const COLUMNS: usize = 80;
+
 fn path(text: &str) -> Path {
     Path::parse(text).expect("a path")
 }
@@ -389,7 +398,7 @@ fn the_board_page_gives_each_call_at_the_projects_path() {
             );
         }
     }
-    assert!(board.lines().count() <= PAGE, "{board}");
+    assert!(board.lines().count() <= BOARD, "{board}");
 }
 
 #[test]
@@ -422,5 +431,256 @@ fn the_board_is_a_plain_process_that_only_reads() {
     }
     for word in ["Claude", "claude", "hook", "status line", "/resume", "Bash"] {
         assert!(!board.contains(word), "{word}:\n{board}");
+    }
+}
+
+/// Each phrase is in the board page.
+fn board_says(said: &[&str]) {
+    let board = board(&session());
+    for said in said {
+        assert!(board.contains(said), "{said}:\n{board}");
+    }
+}
+
+#[test]
+fn the_board_page_teaches_a_board_that_fits_its_pane() {
+    board_says(&[
+        "before every frame",
+        "TIOCGWINSZ, not",
+        "COLUMNS or LINES",
+        "SIGWINCH",
+        "no line wider than the columns less one",
+        "the last column stays",
+        "ESC[K there erases it",
+        "no frame longer than the rows",
+        "never wrap",
+        "ellipsis",
+        "capped at the room left",
+        "drop or fold the least important columns",
+        "fold the rest into one line, as \"+5 more\"",
+    ]);
+}
+
+#[test]
+fn the_board_page_teaches_padding_and_alignment() {
+    board_says(&[
+        "margin of 1-2 columns",
+        "then a blank row",
+        "widths from the data",
+        "ends with at least one space",
+        "never runs into the next",
+        "Text left-aligned, numbers right-aligned",
+        "pad by display width",
+        "escape codes count zero",
+        "wide symbols 2",
+        "Reset colour (ESC[0m) before padding",
+    ]);
+}
+
+#[test]
+fn the_board_page_teaches_drawing_a_whole_frame() {
+    board_says(&[
+        "alternate screen and hide the cursor",
+        "ESC[?1049h ESC[?25l",
+        "one write, then flush",
+        "ESC[H, each line followed by ESC[K, then ESC[J",
+        "never a newline after the last row",
+        "SIGINT, SIGTERM and SIGHUP",
+        "ESC[0m ESC[?25h ESC[?1049l",
+        "show the cursor",
+        "leave the alternate screen",
+    ]);
+    // A full clear each frame flickers: the page only ever forbids it.
+    let board = board(&session());
+    for (at, _) in board.match_indices("ESC[2J") {
+        assert!(board[..at].ends_with("never "), "{board}");
+    }
+}
+
+#[test]
+fn the_board_page_draws_at_live_then_on_each_event() {
+    board_says(&[
+        "Until Live it draws a frame",
+        "that says it is waiting for the hub",
+        "first frame at Live",
+        "then after each event",
+    ]);
+}
+
+#[test]
+fn the_board_page_has_control_characters_replaced() {
+    // A newline, tab or escape in a value another session published would
+    // add rows, or reach the user's terminal as written.
+    board_says(&[
+        "replace every control character in a value (newline, tab, ESC,",
+        "others) with a space before measuring or drawing it",
+        "long labels, control characters and more rows than fit",
+    ]);
+}
+
+#[test]
+fn the_board_page_shows_a_value_of_another_type_as_missing() {
+    // Any session declares its own topics' shapes, so a state can be a list
+    // where the board expects a word.
+    board_says(&["a value of an unexpected type as missing, never crash"]);
+}
+
+#[test]
+fn the_board_page_teaches_hierarchy_and_meaningful_colour() {
+    board_says(&[
+        "title line",
+        "last change",
+        "dim (ESC[2m)",
+        "red blocked or failed",
+        "yellow working",
+        "green done",
+        "beside its state's word",
+        "readable without it",
+        "say what is missing",
+        "a rule with a count",
+    ]);
+}
+
+#[test]
+fn the_board_page_has_the_board_checked_before_it_starts() {
+    let board = board(&session());
+    let check = board
+        .find("    COLUMNS=60 LINES=15 python3 BOARD_FILE SAMPLE\n")
+        .unwrap_or_else(|| panic!("no small check:\n{board}"));
+    assert!(
+        board.contains("    COLUMNS=80 LINES=24 python3 BOARD_FILE SAMPLE\n"),
+        "{board}"
+    );
+    let start = board.find("godel workspaces start").expect("a start");
+    assert!(check < start, "the check comes before the start:\n{board}");
+    for said in [
+        "draws one frame and exits",
+        "plain lines, no alternate screen, no colour",
+        "more rows than fit",
+        "fix any line too wide",
+        "any frame too long",
+        "or any column out of line",
+    ] {
+        assert!(board.contains(said), "{said}:\n{board}");
+    }
+    // The runner note comes before the first call that names the runner.
+    let runner = board.find("its own runner").expect("a runner note");
+    let first = board.find("python3").expect("a runner");
+    assert!(runner < first, "{board}");
+    // Pasted unfilled, the check writes no stray file.
+    for line in board.lines().filter(|l| l.starts_with("    COLUMNS=")) {
+        assert!(!line.contains(['<', '>', '|']), "{line}");
+    }
+}
+
+#[test]
+fn the_board_page_has_the_board_looked_at_before_it_is_done() {
+    let board = board(&session());
+    let start = board.find("godel workspaces start").expect("a start");
+    let look = board
+        .find("    godel screen BOARD_PATH\n")
+        .unwrap_or_else(|| panic!("no look:\n{board}"));
+    let real = board
+        .find("    COLUMNS=COLS LINES=ROWS python3 BOARD_FILE SAMPLE\n")
+        .unwrap_or_else(|| panic!("no check at the real size:\n{board}"));
+    let done = board
+        .find("Only then tell the user it is done")
+        .unwrap_or_else(|| panic!("no done:\n{board}"));
+    assert!(start < look && look < real && real < done, "{board}");
+    // A board is 24 by 80 until a view shows its tab, so a look at that size
+    // has not seen it in its pane.
+    for said in [
+        "ROWSxCOLS",
+        "ending in\n   exited CODE or exited signal N if it has stopped,",
+        "A board starts at 24x80 and takes its pane's size once a view shows the",
+        "at 24x80 or a blank frame, wait and look again a few times;",
+        "if it stays 24x80, ask the user to open the project's tab, then look again.",
+        "Blank at the pane's size is a bug in the board.",
+        "If it exited, stays blank or has a wrong line, fix it, end it, start it and",
+        "once you have seen a frame",
+        "at a size other than 24x80, or the user says the project's tab is open.",
+        "edit, check, end it, start it again and look again",
+    ] {
+        assert!(board.contains(said), "{said}:\n{board}");
+    }
+}
+
+#[test]
+fn the_board_page_says_each_start_gives_a_new_path() {
+    let board = board(&session());
+    let new = board
+        .find(r#"Each start prints JSON whose "path" is BOARD_PATH, a new one every time."#)
+        .unwrap_or_else(|| panic!("no new path:\n{board}"));
+    let start = board.find("godel workspaces start").expect("a start");
+    let look = board.find("godel screen BOARD_PATH").expect("a look");
+    assert!(new < start && start < look, "{board}");
+}
+
+/// The columns `text` takes on a terminal: an escape sequence none, a wide
+/// character 2, any other character 1.
+fn display_width(text: &str) -> usize {
+    let mut width = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // A CSI sequence ends at its final byte, @ to ~.
+            if chars.next_if_eq(&'[').is_some() {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        let wide = matches!(u32::from(c),
+            0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF | 0x20000..=0x3FFFD);
+        width += if c.is_control() {
+            0
+        } else if wide {
+            2
+        } else {
+            1
+        };
+    }
+    width
+}
+
+#[test]
+fn display_width_counts_columns_not_characters() {
+    assert_eq!(display_width("abc"), 3);
+    assert_eq!(display_width("\u{4e2d}x"), 3);
+    assert_eq!(display_width("\x1b[31mred\x1b[0m"), 3);
+    assert_eq!(display_width("cut\u{2026}"), 4);
+}
+
+#[test]
+fn the_board_page_keeps_its_own_width_rule() {
+    // A call is four spaces then the call, and may be longer; every other
+    // line fits the columns the page teaches a board to keep, however long
+    // the session's path, and in whatever characters.
+    let real = session_at("/notes/a-longer-session-label");
+    let worst = session_at(&format!(
+        "/{}/{}",
+        "\u{4e2d}".repeat(60),
+        "a long session path ".repeat(8)
+    ));
+    for board in [
+        board(&session()),
+        board(&session_at("/s1")),
+        board(&real),
+        board(&worst),
+    ] {
+        assert!(board.lines().count() <= BOARD, "{board}");
+        for line in board.lines() {
+            let call = line.starts_with("    ") && !line.starts_with("     ");
+            assert!(
+                call || display_width(line) < COLUMNS,
+                "{} columns: {line}",
+                display_width(line)
+            );
+        }
     }
 }

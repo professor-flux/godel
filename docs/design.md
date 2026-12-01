@@ -134,8 +134,8 @@ godel daemon        hub, workspaces and mux in one process, each part with
   └─ holder         one per process, with its terminal and screen, each in a scope of its own
 godel               the user's frontend: a driving mux adapter that draws
 godel view <name>   the view `main`, or the one named; no view takes a
-                    part's name, `daemon`, `board`, `install`, `guide` or `view`,
-                    so a view's name never reads as one of godel's words
+                    part's name, `daemon`, `board`, `install`, `guide`, `view`
+                    or `screen`, so a view's name never reads as one of godel's words
                     (guard: `a_view_named_as_a_part_is_refused`); any
                     other first word is a usage error, so every word
                     after `godel` is a command and a new one takes no
@@ -163,6 +163,32 @@ godel install codex [--remove]
 godel guide         inside a session, the bridge's one page for its agent
 godel guide board   inside a session, how its agent builds the user a live
                     board: a plain process in the project that subscribes
+godel screen <path> a process's screen as text, for a reader that cannot see
+                    a pane: `ROWSxCOLS` for a running process, or
+                    `ROWSxCOLS exited CODE` or `ROWSxCOLS exited signal N`
+                    for one that has exited, then each row with no escape
+                    codes and its trailing spaces trimmed. It attaches as a
+                    call would, so its reach is attach's and a saved process
+                    is refused (1); renders the first screen with `vt100`,
+                    the emulator the view uses, through
+                    `workspaces-screen-vt100`; reads on for 200 ms, taking
+                    the output and resizes that follow the screen, until the
+                    `Exited` an exited process's attach sends; and drops the
+                    attach, which detaches, without waiting for it to end.
+                    An attach that gives no screen fails (2). `--help` or
+                    `-h` prints its usage (guards:
+                    `screen_prints_a_process_s_size_and_text`,
+                    `screen_says_whether_the_process_runs`,
+                    `screen_answers_as_attach_does`,
+                    `a_process_whose_holder_died_comes_back_saved`,
+                    `screen_help_prints_its_usage`, and the unit tests
+                    `a_running_process_is_read_and_let_go`,
+                    `an_exited_process_says_how`,
+                    `an_exit_after_the_last_output_is_still_seen`,
+                    `no_screen_fails_with_2`).
+                    Not a workspaces call: `godel <part> <call>` is read
+                    from the calls' one description, and this renders on
+                    the caller's side
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start, for claude, pi, opencode or codex, and its moments,
                     each a process that exits
@@ -171,7 +197,7 @@ godel bridge <verb>  a session's start, for claude, pi, opencode or codex, and i
 **What an agent learns** is the [bridge](../bridge/docs/design.md#what-the-agent-is-told)'s:
 a short start text, `godel guide`, and `--help` on each call. `godel --help`
 lists godel's commands after the parts, all but the bridge's verbs, which are
-its harness's (guard: `godel_help_names_the_guide`).
+its harness's (guard: `godel_help_names_the_guide_and_screen`).
 
 `godel daemon` is one user service, started again if it stops. Its parts start
 in dependency order, keep their own sockets and meet only over wire, so a part

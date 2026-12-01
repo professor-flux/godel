@@ -786,18 +786,68 @@ reads neither the hub nor the tree. The page:
    then `Live`, then each new shape, publish or removal; the stream never ends
    by itself, so an agent reading it stops at `Live`;
 2. has the program run that subscribe, keep each topic's latest value, drop a
-   removed one, redraw on every event, and where the subscribe exits forget
-   what it kept and subscribe again, since a fresh stream sends no removals;
-   a board only reads;
-3. starts it as a plain process directly in the project, with
+   removed one, draw a frame that says it is waiting for the hub until `Live`,
+   so its pane is never blank, its first frame at `Live` and then after each
+   event, and
+   where the subscribe exits forget what it kept and subscribe again, since a
+   fresh stream sends no removals; a board only reads. Given a file of events
+   as its argument instead, it draws one frame of plain lines and exits, so it
+   can be checked with no stream and read with no escape codes;
+3. gives the rules every frame is drawn by, each one checkable in the output
+   rather than a matter of taste, so a board fits and reads well on its first
+   draw and not only after the user asks again: the size asked of the terminal
+   before every frame, since an inherited `COLUMNS` or `LINES` can be stale,
+   and taken from them only in the file check; no line wider than the
+   columns less one, since `ESC[K` after a character in the last column
+   erases it, and no frame longer than the rows, cut and folded rather than
+   wrapped or run off; every control character in a value replaced with a
+   space before it is measured or drawn, since values come from other
+   sessions and a newline or escape in one would add rows or reach the
+   user's terminal as written; a value of an unexpected type shown as
+   missing, never a crash, since any session declares its own topics'
+   shapes; widths by display
+   width and capped by the pane; colour only with a meaning; and a frame
+   redrawn in place and the terminal restored, so it neither flickers nor is
+   left changed. The guards below pin each rule's words;
+4. has it checked before it starts, on a sample of the stream seeded with long
+   labels, control characters and more rows than fit, at a small size and at 24 by 80, the size a
+   board starts at. The check call holds no shell redirect, so pasted unfilled
+   it writes no file;
+5. starts it as a plain process directly in the project, with
    `godel workspaces start <project> board '<command>' '"Plain"'`, never as a
    change to the agent's own interface. Only there does it read the whole
    project: a process reads at or below its parent, and a session in a project
    may start the project's plain processes. It runs in the project's folder,
    so the command gives the program's full path, `BOARD_FILE`, after its
-   runner, `python3` in the page's example;
-4. changes it by ending it at the path the start printed, `BOARD_PATH`, and
-   starting it again with the same call.
+   runner, `python3` in the page's example, which the check calls use too.
+   Each start draws a new path, `BOARD_PATH`, the `"path"` of the JSON the
+   start prints;
+6. has the agent look at the running board before it tells the user it is
+   done, with `godel screen BOARD_PATH`
+   ([godel](../../docs/design.md#daemon)): its size, whether it has exited,
+   as `exited CODE` or `exited signal N`, and its screen as text. A board starts at 24 by 80 and takes its pane's
+   size only once a view shows the project's tab, so a look at 24 by 80, or
+   at a blank frame, has not seen it in its pane: the agent looks again a few
+   times, then asks the user to open the project's tab and looks again. A
+   frame still blank at the pane's size is a bug in the board, since step 2
+   draws a waiting frame, so the agent fixes it. It
+   checks again at the size it sees, and ends, starts and looks at the board
+   again until nothing overflows or is out of line, since a board checked
+   only at sizes the agent chose can still wrap in the real pane. It reports
+   done only once it has seen a frame at another size, or the user says the
+   tab is open;
+7. changes it by editing, checking, ending it at its `BOARD_PATH`, starting it
+   again with the same call, and looking again at the new path that start
+   prints: a start draws its path, and a run cannot bring back an ended
+   process.
+
+The board page is at most 77 lines, longer than the guide's one page, since
+its drawing rules and the look at the running board, until it is seen at its
+pane's size, are what it is for, and it is read only when a board is asked
+for. Every line but a call is at most 79 display columns, so the page reads
+whole in an 80-column terminal and keeps the rule it teaches; its title names
+no path, so no session's path widens it. A call is never wrapped, so it stays
+pasteable.
 
 A session kept directly under `/` has no project: its board reads, and lives,
 below the session. The guide's last line points to this page, so the guide
@@ -844,7 +894,7 @@ stays one page.
 | **The start's rules are short and show no hub call** | instructions that crowd the agent's context all session | `the_start_rules_are_short_and_show_no_hub_call` |
 | **The start's one call holds no shell redirect** | the memories' read call, pasted unfilled, writing a stray file | `the_rules_always_fit` |
 | **The start text says who the agent is** | an agent that does not know its project or label | `the_start_names_the_session_by_its_labels_and_path`, `what_is_told_names_the_session_even_where_its_title_is_shown`, `a_session_is_named_after_its_label_and_a_rename_reaches_it` |
-| **The start sends the agent to the guide** | the guide never found | `the_start_sends_the_agent_to_the_guide`, `godel_help_names_the_guide` |
+| **The start sends the agent to the guide** | the guide never found | `the_start_sends_the_agent_to_the_guide`, `godel_help_names_the_guide_and_screen` |
 | **Nothing is said in both the start and the guide** | two copies that drift | `nothing_is_said_in_both_the_start_and_the_guide`, which finds a sentence repeated word for word, not one reworded |
 | **The guide is one page** | a guide too long to read, however many sessions are nearby | `the_guide_fits_one_page_however_many_are_nearby`, `godel_guide_works_inside_a_session` |
 | **The guide is read live** | a page that shows an old label or misses a sibling | `the_guide_shows_where_you_are_and_who_is_nearby`, `a_session_is_placed_with_its_folder_and_the_sessions_beside_it`, `godel_guide_works_inside_a_session` |
@@ -854,6 +904,10 @@ stays one page.
 | **The board page's calls start a board that reads the project** | a board started below the session, which the hub refuses the project, or one pasted with a kind that is not JSON | `the_board_page_gives_each_call_at_the_projects_path`, `a_board_of_a_session_with_no_project_lives_below_it`, `godel_guide_board_gives_calls_that_start_end_and_restart_a_board` |
 | **The board page needs no daemon** | a board page lost with the daemon down | `godel_guide_board_needs_no_daemon` |
 | **A board is a plain process that only reads** | a board built into one agent's interface, one that publishes, or one stuck on a stream it never leaves | `the_board_is_a_plain_process_that_only_reads` |
+| **The board page teaches a board that fits and reads on its first draw** | a board that overflows or wraps in its pane, loses the character in its last column, adds rows or writes escape codes from a published value, crashes on a value of another type, runs a cut value into the next column, runs off the bottom, misaligns its columns, keeps a stale size, flickers or scrolls, draws once per snapshot line, leaves the terminal changed, shows colour with no meaning, or a blank pane, before `Live` too | `the_board_page_teaches_a_board_that_fits_its_pane`, `the_board_page_has_control_characters_replaced`, `the_board_page_shows_a_value_of_another_type_as_missing`, `the_board_page_teaches_padding_and_alignment`, `the_board_page_teaches_drawing_a_whole_frame`, `the_board_page_draws_at_live_then_on_each_event`, `the_board_page_teaches_hierarchy_and_meaningful_colour` |
+| **The board page has a board checked before it starts** | a board first seen broken by the user, a check of an empty or short sample, a check frame full of escape codes; a check call that, pasted unfilled, writes a stray file | `the_board_page_has_the_board_checked_before_it_starts` |
+| **The board page has the running board looked at before it is done** | a board designed for a size its pane is not, reported done unseen, or done after a look at its start size, at an exited board or at a frame blank in its pane; a restarted board looked for at its old path | `the_board_page_has_the_board_looked_at_before_it_is_done`, `the_board_page_says_each_start_gives_a_new_path`, and the page's own look call run as the session on a started board, at 24 by 80 and again once a view's resize sets its pane's size, and on the new path a restart prints: `godel_guide_board_gives_calls_that_start_end_and_restart_a_board` |
+| **The board page keeps its length and width** | a page too long to read, or one a long session path widens | `the_board_page_keeps_its_own_width_rule`, measured by `display_width` (`display_width_counts_columns_not_characters`), `the_board_page_gives_each_call_at_the_projects_path` |
 | **The guide points to the board page** | a board an agent cannot find how to build | `the_guide_points_to_the_board_page` |
 | **The guide teaches without the daemon, and only inside a session** | an agent left with nothing when a part is down, a page that claims to be live with nothing read, or a page printed for no session | `the_guide_without_workspaces_still_teaches`, `a_page_with_nothing_read_claims_nothing_live`, `a_guide_workspaces_cannot_place_reads_no_hub`, `godel_guide_without_a_daemon_still_teaches`, `godel_guide_outside_a_session_says_so` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |

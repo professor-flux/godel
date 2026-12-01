@@ -254,6 +254,7 @@ fn a_view_named_as_a_part_is_refused() {
         "install",
         "guide",
         "view",
+        "screen",
     ] {
         assert!(start(part, false, TERM, opened()).is_err(), "{part}");
     }
