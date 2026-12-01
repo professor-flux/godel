@@ -12,6 +12,7 @@ mod screen;
 
 use std::process::ExitCode;
 
+use crate::command::{FAILED, REFUSED, USAGE};
 use anyhow::{Context, anyhow, bail};
 use workspaces::ports::HOLDER_ENV;
 use workspaces::{Holder, Slot};
@@ -21,10 +22,6 @@ use workspaces_terminal_pty::UnixPty;
 
 /// The view shown unless `godel view` names one.
 const MAIN: &str = "main";
-/// The exit code of a call refused before it changed anything.
-const REFUSED: u8 = 1;
-const FAILED: u8 = 2;
-const USAGE: u8 = 64;
 /// The short commit this binary was built from, when built from git.
 const COMMIT: Option<&str> = option_env!("GODEL_COMMIT");
 

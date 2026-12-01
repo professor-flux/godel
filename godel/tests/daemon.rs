@@ -298,6 +298,12 @@ fn a_process_whose_holder_died_comes_back_saved() {
 
     let watched = home.first_watched();
     assert!(watched.contains("Saved"), "{watched}");
+    // A saved process has no screen to look at, so a look is refused as an
+    // attach is.
+    let attach = home.godel(&["workspaces", "attach", &kept]);
+    assert_eq!(code(&attach), Some(1), "{attach:?}");
+    let screen = home.godel(&["screen", &kept]);
+    assert_eq!(code(&screen), Some(1), "{screen:?}");
     assert_eq!(code(&home.godel(&["workspaces", "run", &kept])), Some(0));
     let watched = home.first_watched();
     assert!(watched.contains("Running"), "{watched}");
@@ -502,6 +508,10 @@ fn a_bare_word_is_no_view() {
         assert_eq!(code(&refused), Some(64), "{words:?}");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(stderr.contains("godel view <name>"), "{words:?}: {stderr}");
+        assert!(
+            stderr.contains("godel screen <path>"),
+            "{words:?}: {stderr}"
+        );
     }
 }
 
@@ -625,4 +635,61 @@ fn screen_answers_as_attach_does() {
     assert_eq!(code(&home.godel(&["screen", "/none"])), Some(1));
     assert_eq!(code(&home.godel(&["screen", "not a path"])), Some(64));
     assert_eq!(code(&home.godel(&["screen"])), Some(64));
+}
+
+#[test]
+fn screen_help_prints_its_usage() {
+    let home = Home::new();
+    let help = home.godel(&["screen", "--help"]);
+    assert_eq!(code(&help), Some(0), "{help:?}");
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.starts_with("usage: godel screen <path>\n"), "{help}");
+    for said in [
+        "ROWSxCOLS exited CODE",
+        "ROWSxCOLS exited signal N",
+        "2 failed or no screen",
+    ] {
+        assert!(help.contains(said), "{said}: {help}");
+    }
+}
+
+#[test]
+fn screen_says_whether_the_process_runs() {
+    let mut home = Home::new();
+    home.start();
+    // A look ends once it has the screen: it never waits for a running
+    // process to end its attach.
+    let running = home.start_kept(r#"{"argv":["sh","-c","printf up; exec sleep 300"],"env":[]}"#);
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let shown = home.godel(&["screen", &running]);
+        assert_eq!(code(&shown), Some(0), "{shown:?}");
+        let text = String::from_utf8(shown.stdout).unwrap();
+        if text.starts_with("24x80\nup\n") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never up: {text:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = home.godel(&["workspaces", "end", &running]);
+    for (script, head) in [
+        ("printf down; exit 3", "24x80 exited 3\ndown\n"),
+        ("printf down; kill -9 $$", "24x80 exited signal 9\ndown\n"),
+    ] {
+        let command = serde_json::json!({"argv": ["sh", "-c", script], "env": []}).to_string();
+        let exited = home.start_kept(&command);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let shown = home.godel(&["screen", &exited]);
+            assert_eq!(code(&shown), Some(0), "{shown:?}");
+            let text = String::from_utf8(shown.stdout).unwrap();
+            if text.starts_with(head) {
+                assert_eq!(text.lines().count(), 25, "{text}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "never {head:?}: {text:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = home.godel(&["workspaces", "end", &exited]);
+    }
 }

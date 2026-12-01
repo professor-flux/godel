@@ -873,7 +873,7 @@ stays one page.
 | **The start's rules are short and show no hub call** | instructions that crowd the agent's context all session | `the_start_rules_are_short_and_show_no_hub_call` |
 | **The start's one call holds no shell redirect** | the memories' read call, pasted unfilled, writing a stray file | `the_rules_always_fit` |
 | **The start text says who the agent is** | an agent that does not know its project or label | `the_start_names_the_session_by_its_labels_and_path`, `what_is_told_names_the_session_even_where_its_title_is_shown`, `a_session_is_named_after_its_label_and_a_rename_reaches_it` |
-| **The start sends the agent to the guide** | the guide never found | `the_start_sends_the_agent_to_the_guide`, `godel_help_names_the_guide` |
+| **The start sends the agent to the guide** | the guide never found | `the_start_sends_the_agent_to_the_guide`, `godel_help_names_the_guide_and_screen` |
 | **Nothing is said in both the start and the guide** | two copies that drift | `nothing_is_said_in_both_the_start_and_the_guide`, which finds a sentence repeated word for word, not one reworded |
 | **The guide is one page** | a guide too long to read, however many sessions are nearby | `the_guide_fits_one_page_however_many_are_nearby`, `godel_guide_works_inside_a_session` |
 | **The guide is read live** | a page that shows an old label or misses a sibling | `the_guide_shows_where_you_are_and_who_is_nearby`, `a_session_is_placed_with_its_folder_and_the_sessions_beside_it`, `godel_guide_works_inside_a_session` |

@@ -1570,7 +1570,7 @@ fn godel_guide_without_a_daemon_still_teaches() {
 }
 
 #[test]
-fn godel_help_names_the_guide() {
+fn godel_help_names_the_guide_and_screen() {
     let home = Home::new();
     let help = text(&home.godel(&["--help"]));
     assert!(help.contains("godel guide"), "{help}");
