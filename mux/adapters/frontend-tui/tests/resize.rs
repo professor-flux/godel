@@ -196,6 +196,31 @@ fn resize_mode_sizes_the_focus_by_its_arrows() {
     let (model, effects) = step(model, letter('x'));
     assert!(effects.iter().all(|e| !matches!(e, Effect::Call(_))));
     assert_eq!(*model.mode(), Mode::Resize, "another key is dropped");
+    // A change of nothing makes no call: no split runs up and down, on a
+    // default tab or an arranged one, and a pane at its minimum grows no
+    // smaller.
+    let default = feed(two_panes(), [Input::Key(PREFIX), letter('m'), letter('r')]);
+    let (_, effects) = step(default, code(KeyCode::Up));
+    assert!(
+        effects.iter().all(|e| !matches!(e, Effect::Call(_))),
+        "{effects:?}"
+    );
+    let (_, effects) = step(model, code(KeyCode::Up));
+    assert!(
+        effects.iter().all(|e| !matches!(e, Effect::Call(_))),
+        "{effects:?}"
+    );
+    let least = feed(
+        two_panes(),
+        [press(61, 5), dragged(LEFT, 5), release(LEFT, 5)],
+    );
+    let least = feed(least, [Input::Key(PREFIX), letter('m'), letter('r')]);
+    assert_eq!(right_of(&least, "/a").1, 19);
+    let (_, effects) = step(least, code(KeyCode::Left));
+    assert!(
+        effects.iter().all(|e| !matches!(e, Effect::Call(_))),
+        "{effects:?}"
+    );
     for leave in [KeyCode::Esc, KeyCode::Enter] {
         let left = feed(
             feed(two_panes(), [Input::Key(PREFIX), letter('m'), letter('r')]),
@@ -230,9 +255,18 @@ fn resize_mode_names_its_keys_and_each_is_pressed() {
         foot_row.starts_with(" arrows  size it  Enter  done  Esc  done"),
         "{foot_row}"
     );
-    let esc = placed.iter().find(|p| p.item.key == "Esc").expect("Esc");
-    let (model, _) = step(model, press(esc.x + 1, ROWS - 1));
-    assert_eq!(*model.mode(), Mode::Work);
+    for key in ["Enter", "Esc"] {
+        let item = placed.iter().find(|p| p.item.key == key).expect("a key");
+        let resizing = feed(two_panes(), [Input::Key(PREFIX), letter('m'), letter('r')]);
+        let (left, _) = step(resizing, press(item.x + 1, ROWS - 1));
+        assert_eq!(*left.mode(), Mode::Work, "{key}");
+    }
+    let arrows = placed
+        .iter()
+        .find(|p| p.item.key == "arrows")
+        .expect("arrows");
+    let (stays, _) = step(model, press(arrows.x + 1, ROWS - 1));
+    assert_eq!(*stays.mode(), Mode::Resize, "the arrows' item is a name");
 }
 
 /// `/a` tiled, `/b` floating with its inside at rows 5..10 and columns

@@ -243,3 +243,35 @@ fn zoom_is_a_menu_key_and_its_foot_item_is_clicked() {
     let model = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(drawn(&model), vec![(p("/a"), whole())]);
 }
+
+#[test]
+fn zoom_with_no_process_in_focus_does_nothing() {
+    let size = TermSize {
+        rows: ROWS,
+        cols: COLS,
+    };
+    let (model, _) = start_view(size);
+    let empty = feed(
+        model,
+        [
+            Input::Viewed(
+                serde_json::from_value::<View>(serde_json::json!({ "tabs": [{ "path": "/" }] }))
+                    .expect("a view"),
+            ),
+            Input::Watched(Event::Live),
+        ],
+    );
+    assert_eq!(empty.focus(), None);
+    let (model, effects) = zoom(empty);
+    assert!(
+        effects.iter().all(|e| !matches!(e, Effect::Call(_))),
+        "{effects:?}"
+    );
+    assert_eq!(*model.mode(), Mode::Work);
+    assert_eq!(tab_label(&model, &Path::root()), " / ");
+    // A process that comes after is laid out as ever, zooming nothing.
+    let model = feed(model, [process("/a"), process("/b")]);
+    assert_eq!(model.focus(), Some(&p("/a")));
+    assert_eq!(tab_label(&model, &Path::root()), " / ");
+    assert_eq!(drawn(&model).len(), 2);
+}
