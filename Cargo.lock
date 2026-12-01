@@ -1010,6 +1010,7 @@ version = "0.0.0"
 dependencies = [
  "base64",
  "crossterm",
+ "hub",
  "insta",
  "mux",
  "proptest",

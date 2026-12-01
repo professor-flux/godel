@@ -66,9 +66,10 @@ pub fn describe() -> Describe {
             .returns::<Vec<Entry>>(),
         Call::new(
             "subscribe",
-            "Events of every topic whose owner is at or below a path.",
+            "Events of every topic whose owner is at or below a path, or only those of one name.",
         )
         .optional::<Path>("owner", "the owner; the caller if not given")
+        .optional::<Name>("name", "only topics of exactly this name")
         .optional::<Seq>("after", "resume after this event number")
         .streams::<Event>(),
     ];
@@ -121,6 +122,7 @@ struct Range {
 #[derive(Deserialize)]
 struct Subscribe {
     owner: Option<Path>,
+    name: Option<Name>,
     after: Option<Seq>,
 }
 
@@ -182,7 +184,12 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
             "subscribe" => {
                 let p: Subscribe = decode(params)?;
                 let owner = owner_or(caller, p.owner);
-                Ok(Answered::Stream(self.subscribe(caller, &owner, p.after)?))
+                Ok(Answered::Stream(self.subscribe(
+                    caller,
+                    &owner,
+                    p.name.as_ref(),
+                    p.after,
+                )?))
             }
             other => Err(Fault::Malformed(
                 Kind::Unknown,

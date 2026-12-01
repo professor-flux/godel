@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 crossterm.workspace = true
+hub.workspace = true
 mux.workspace = true
 ratatui.workspace = true
 serde.workspace = true

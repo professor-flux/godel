@@ -75,6 +75,29 @@ pub fn copy(out: &mut impl Write, text: &str) -> io::Result<()> {
     out.flush()
 }
 
+/// Rings the terminal's bell and asks it to show `text` as one notification:
+/// by `OSC 777 ; notify` on a terminal whose `term`, its `TERM`, starts with
+/// `rxvt` or `foot`, and by `OSC 9` on any other, each `BEL`-ended. No control
+/// character of `text` is sent, each `;` is sent as `,`, so no terminal reads
+/// a part of it as a field, and at most `NOTIFY_CHARS` characters of it.
+pub fn notify(out: &mut impl Write, term: &str, text: &str) -> io::Result<()> {
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == ';' { ',' } else { c })
+        .take(NOTIFY_CHARS)
+        .collect();
+    if ["rxvt", "foot"].iter().any(|t| term.starts_with(t)) {
+        write!(out, "\x07\x1b]777;notify;godel;{text}\x07")?;
+    } else {
+        write!(out, "\x07\x1b]9;{text}\x07")?;
+    }
+    out.flush()
+}
+
+/// The most characters of a notification's text sent.
+pub const NOTIFY_CHARS: usize = 100;
+
 /// The hook a panic runs before the frontend's.
 type Printing = Arc<dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static>;
 

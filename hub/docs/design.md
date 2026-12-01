@@ -24,7 +24,7 @@ Hub {
   schema    : Caller × Topic × Version       → Schema  | Refused | Failed
   latest    : Caller × Topic                 → Entry?  | Refused | Failed
   range     : Caller × Topic × Span          → [Entry] | Refused | Failed
-  subscribe : Caller × Path × Seq?           → Stream Event End | Refused | Failed
+  subscribe : Caller × Path × Name? × Seq?   → Stream Event End | Refused | Failed
 }
 
 Caller  = Path
@@ -90,8 +90,10 @@ Refused = OutOfReach | Undeclared | KindFixed | WrongKind | BadShape
 - **An entry names the version it was written under;** `schema` gives that
   version's shape to any reader, until its topic is removed.
 - **A state topic keeps its latest entry; a series keeps every entry.**
-- **A subscription covers every topic whose owner is at or below its path.**
-  With no `Seq` it
+- **A subscription covers every topic whose owner is at or below its path,**
+  and, given a `Name`, only those of exactly that name, by the whole name, so
+  `status` takes neither `status/x` nor `statuses`; it sends nothing of any
+  other topic, held or live. With no `Seq` it
   sends, per topic, the `Declared` of the current version and, for a state,
   its entry; with a `Seq` it sends every held event after it, `Removed`
   included, and each topic's current `Declared`. Either way it adds the
@@ -110,7 +112,8 @@ is the hub's `Describe`: it offers the seven calls by these names. A call on
 one topic takes its `name` and an optional `owner`; `remove` takes a
 required `owner`, so a bare `remove` is a usage error and never takes all
 of the caller's topics, and an optional `prefix`, a `Name`; `subscribe` an
-optional `owner` and, for its `Seq`, an optional `after`. The other params
+optional `owner`, an optional `name`, a `Name`, and, for its `Seq`, an
+optional `after`. The other params
 are `schema`, `value`, `version` and `span`, each required. A missing
 `owner` is the caller, so a part names its own topics by name alone
 (`owner_defaults_to_caller`). A `Topic` is
@@ -146,6 +149,7 @@ only one a test can tell to fail.
 | **Every value fits** | An accepted value satisfies the shape of the version it names. | `every_value_fits_its_version` |
 | **Kind is fixed** | A topic's kind never changes, across its removals too. | `kind_is_fixed`, `a_removed_topic_starts_fresh` |
 | **One order** | `Seq` only rises and no two events share one; every stream delivers in `Seq` order. | `one_order` |
+| **A name narrows a subscription** | A subscription given a name sends the events of topics of exactly that name, held, live and resumed, and none of any other topic; on the wire it is the `name` param. | `subscribe_takes_only_the_name_given` |
 | **Resume has no gap** | A subscription after `s` gets every held event after `s`, then `Live`. | `resume_has_no_gap` |
 | **Publish never waits** | A subscriber that does not read never delays a publish; its stream ends with `Behind` instead. | `publish_never_waits_on_a_slow_subscriber` |
 | **A failure changes nothing** | A call whose store or clock fails answers `Failed`, saves nothing and sends nothing. A port that panics before it saves unwinds into its caller and leaves the store as it was. Either way the next call works. | `a_failed_port_changes_nothing` |
@@ -202,7 +206,7 @@ every check passes, so it never hides a refusal
 | `latest` | returns a state's entry or a series' last; none if nothing is published yet |
 | `range` | returns a series' entries whose `time` is in the span, in `Seq` order |
 | an event is accepted | asks the store and the clock all it needs, then saves, then sends; only a saved event reaches a subscriber, and nothing after the save can fail |
-| `subscribe` | listens for live events before reading what is held, and drops live events at or below the `Seq` its `Live` carries, and those of an owner not at or below its path, by whole segments, so nothing falls between the two (`subscribe_reaches_owner_subtree`) |
+| `subscribe` | listens for live events before reading what is held, and drops live events at or below the `Seq` its `Live` carries, and those of an owner not at or below its path, by whole segments, or, given a name, of another name, so nothing falls between the two (`subscribe_reaches_owner_subtree`, `subscribe_takes_only_the_name_given`) |
 | the live port reports a listener `Behind` or `Closed` | ends its stream with that `End` |
 
 Every call runs under one lock the core holds, so saving and sending an event,
@@ -278,7 +282,7 @@ Clock    { now : → Time }
 | **A dropped live is `Closed`** | A listener of a dropped `Broadcast` hears `Closed`. | `hub-live-tokio`: `a_listener_of_a_dropped_live_is_closed` |
 | **The clock is the wall clock** | `now` is the system's time since the Unix epoch, in nanoseconds. | `hub-clock-system`: `now_is_the_wall_clock_in_nanoseconds` |
 | **The socket speaks the contract** | Over the socket, `declare`, `publish`, `latest`, `schema` and a non-empty `range` answer as the same calls on the core, `remove` answers the topics it ended and they read as removed, a refusal arrives by name and text, a subscription's events arrive as the core's, a call with no `owner` lands on the caller's own topic, and a subscriber that does not read ends with `Refused("Behind", …)`. | `hub-rpc-socket`: `socket_matches_core`, `a_publish_without_owner_lands_on_the_callers_topic` |
-| **The description is the contract's** | The `Describe` names the seven calls in contract order, `subscribe` a stream, and `owner`, `prefix` and `after` its only optional params. | `hub-rpc-socket`: `the_description_names_the_seven_calls` |
+| **The description is the contract's** | The `Describe` names the seven calls in contract order, `subscribe` a stream, and `owner`, `prefix`, `name` (on `subscribe`) and `after` its only optional params. | `hub-rpc-socket`: `the_description_names_the_seven_calls` |
 | **Bad params are malformed** | A call whose params do not decode answers `Malformed(BadParams, …)`. | `hub-rpc-socket`: `bad_params_are_malformed` |
 | **A closed stream frees its pump** | A stream whose caller closed frees its pump, and a new subscriber still reaches `Live`. | `hub-rpc-socket`: `a_closed_stream_frees_its_pump` |
 | **A panic answers `Failed`** | A call that panics answers `Failed`, and the connection serves the next call. | `hub-rpc-socket`: `a_call_that_panics_answers_failed` |
@@ -292,8 +296,10 @@ Clock    { now : → Time }
 - **An owner is taken as given.** The hub never knew the tree, so it does
   not check that an owner names a live node; a write to an owner no node
   holds is accepted if the access rule allows it.
-- **A subscriber of a quiet path that does not read is ended by traffic
-  elsewhere,** since `hub-live-tokio` counts its bound over all topics.
+- **A subscriber of a quiet path or name that does not read is ended by
+  traffic elsewhere,** since `hub-live-tokio` counts its bound over all
+  topics. One that does read is sent only its own topics: the others are dropped in
+  the hub, before the socket.
 - **A resumed subscription sees only a state's current entry,** not the ones
   it replaced while the subscriber was away.
 - **`hub-clock-system` gives the wall clock.** It can step back, so a later

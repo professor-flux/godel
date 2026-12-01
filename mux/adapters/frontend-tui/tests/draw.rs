@@ -386,8 +386,8 @@ fn row(buffer: &Buffer, y: u16) -> String {
 
 #[test]
 fn the_foot_bar_is_always_drawn() {
-    let model = || showing(24, 140, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 140), 23);
+    let model = || showing(24, 160, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 160), 23);
     assert!(foot(vec![]).contains("Ctrl+Space"));
     let keys = foot(vec![Input::Key(PREFIX)]);
     for word in [
@@ -401,7 +401,9 @@ fn the_foot_bar_is_always_drawn() {
     ] {
         assert!(keys.contains(word), "{keys}");
     }
-    for word in ["t  tab", "n  pane", "r  run", "e  end", "q  quit"] {
+    for word in [
+        "t  tab", "n  pane", "r  run", "e  end", "j  next", "q  quit",
+    ] {
         assert!(keys.contains(word), "{keys}");
     }
     let panel = foot(vec![Input::Key(PREFIX), key('p')]);
@@ -607,7 +609,21 @@ fn whole_foot(cols: usize, left: &str, keys: &str) -> String {
 /// A key past the edge is cut, not moved, so a foot of 22 columns and one too
 /// wide for them draw alike at 22: the column more tells them apart.
 #[test]
-fn the_widest_foot_fits_26_columns() {
+fn the_whole_work_foot_fits_157_columns() {
+    let foot = |cols: u16| {
+        let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        row(&buffer(&model, 24, cols), 23)
+    };
+    let whole = foot(157);
+    for word in ["Ctrl+Space  menu", "e  end", "j  next", "q  quit"] {
+        assert!(whole.contains(word), "{whole}");
+    }
+    let cut = foot(156);
+    assert!(!cut.contains("q  quit"), "{cut}");
+}
+
+#[test]
+fn the_widest_foot_fits_28_columns() {
     let foot = |cols: u16, inputs: Vec<Input>| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&feed(model, inputs), 24, cols), 23)
@@ -616,11 +632,11 @@ fn the_widest_foot_fits_26_columns() {
     let then = |c: char| vec![Input::Key(PREFIX), key(c)];
     // Each mode's keys alone, at their own width, the prefix's the widest.
     for (inputs, keys, cols) in [
-        (prefix(), " w a s l p f c t n m r e q", 26),
+        (prefix(), " w a s l p f c t n m r e j q", 28),
         (then('p'), " \u{2191}\u{2193} Enter Space l e Esc", 23),
         (then('m'), " arrows h f d Esc", 17),
     ] {
-        assert!(cols <= 26);
+        assert!(cols <= 28);
         // Every key placed within the columns, not cut by the edge.
         let model = feed(
             showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]),
@@ -641,7 +657,7 @@ fn the_widest_foot_fits_26_columns() {
         assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
     }
     assert_eq!(foot(26, vec![]), " Ctrl+Space  menu  w a s l");
-    assert_eq!(foot(25, prefix()), " w a s l p f c t n m r e ");
+    assert_eq!(foot(27, prefix()), " w a s l p f c t n m r e j ");
 }
 
 #[test]
@@ -722,7 +738,7 @@ fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     };
     assert_eq!(
         foot(vec![Input::Key(PREFIX)]).trim(),
-        "w  project  a  session  s  process  l  rename  p  panel  f  fold  c t n m r e q"
+        "w  project  a  session  s  process  l  rename  p  panel  f c t n m r e j q"
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),

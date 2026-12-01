@@ -262,7 +262,11 @@ fn a_view_named_as_a_part_is_refused() {
     let (_, effects) = start("main", false, TERM, opened()).unwrap();
     assert_eq!(
         effects,
-        vec![Effect::Call(Op::WatchView), Effect::Call(Op::WatchTree)]
+        vec![
+            Effect::Call(Op::WatchView),
+            Effect::Call(Op::WatchTree),
+            Effect::Call(Op::WatchStatus)
+        ]
     );
 }
 
@@ -433,6 +437,7 @@ fn other_input() -> impl Strategy<Value = Input> {
     let op = prop_oneof![
         Just(Op::WatchView),
         Just(Op::WatchTree),
+        Just(Op::WatchStatus),
         path.clone().prop_map(Op::Attach),
         path.clone().prop_map(Op::Close),
         path.clone().prop_map(|path| Op::Send {
@@ -453,6 +458,23 @@ fn other_input() -> impl Strategy<Value = Input> {
         path.clone().prop_map(Held::Attach),
         Just(Held::Tree),
         Just(Held::View),
+        Just(Held::Status),
+    ];
+    // What the hub sends: a session's status, or `Live`.
+    let state = prop::sample::select(vec![
+        "idle", "working", "waiting", "done", "failed", "ended",
+    ]);
+    let heard = prop_oneof![
+        (path.clone(), state).prop_map(|(owner, state)| hub::Event::Published {
+            topic: wire::Topic::new(owner, wire::Name::parse("status").expect("a name")),
+            entry: hub::Entry {
+                seq: hub::Seq(1),
+                time: hub::Time(0),
+                version: hub::Version(std::num::NonZeroU64::MIN),
+                value: serde_json::json!({ "state": state }),
+            },
+        }),
+        Just(hub::Event::Live(hub::Seq(1))),
     ];
     let button = prop::sample::select(vec![
         MouseButton::Left,
@@ -507,6 +529,7 @@ fn other_input() -> impl Strategy<Value = Input> {
         (0u64..100_000).prop_map(Input::Tick),
         (op, reply).prop_map(|(op, reply)| Input::Answer(op, reply)),
         held.prop_map(Input::Lost),
+        heard.prop_map(Input::Heard),
         Just(prefix()),
         Just(code(KeyCode::Esc)),
         prop::sample::select(vec!['m', 'h', 'd']).prop_map(key),

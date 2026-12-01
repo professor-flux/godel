@@ -899,8 +899,8 @@ fn every_menu_key_shows_at_work_and_is_clicked_there() {
     }
     assert_eq!(
         foot(&two_panes(), COLS).len(),
-        14,
-        "the menu and its thirteen"
+        15,
+        "the menu and its fourteen"
     );
     assert!(foot_row.starts_with(" Ctrl+Space  menu "), "{foot_row}");
     let at = column_of(&two_panes(), "q");

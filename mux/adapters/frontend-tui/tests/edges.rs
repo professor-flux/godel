@@ -149,6 +149,36 @@ impl Handler for Workspaces {
     }
 }
 
+/// A stand-in hub, whose subscription sends a status and `Live`, then stays
+/// open.
+struct Hub {
+    describe: Describe,
+    record: Shared,
+}
+
+impl Handler for Hub {
+    fn describe(&self) -> &Describe {
+        &self.describe
+    }
+
+    async fn call(
+        &self,
+        method: &str,
+        _caller: Path,
+        params: Map<String, Value>,
+    ) -> Result<Answer, Fault> {
+        let mut record = self.record.lock().expect("not poisoned");
+        record.calls.push((method.into(), params));
+        let status = json!({"Published": {
+            "topic": {"owner": "/g/s", "name": "status"},
+            "entry": {"seq": 3, "time": 0, "version": 1, "value": {"state": "idle"}},
+        }});
+        let (tx, answer) = stream(vec![status, json!({"Live": 3})]);
+        record.watches.push(tx);
+        Ok(answer)
+    }
+}
+
 /// A daemon served on a runtime of its own, on a thread of its own, so that
 /// stopping it, by dropping this, closes every connection it holds, as a
 /// daemon's exit does.
@@ -196,6 +226,7 @@ struct Stand {
     build: Build,
     mux: Shared,
     workspaces: Shared,
+    hub: Shared,
     serving: Option<Apart>,
     _dir: tempfile::TempDir,
 }
@@ -213,8 +244,9 @@ fn stand_in(build: &str) -> Stand {
     let daemons = Daemons {
         mux: dir.path().join("mux.sock"),
         workspaces: dir.path().join("workspaces.sock"),
+        hub: dir.path().join("hub.sock"),
     };
-    let (mux, workspaces) = (Shared::default(), Shared::default());
+    let (mux, workspaces, hub) = (Shared::default(), Shared::default(), Shared::default());
     let build = Build(build.into());
     tokio::spawn(serve(
         UnixListener::bind(&daemons.mux).expect("binds"),
@@ -224,12 +256,21 @@ fn stand_in(build: &str) -> Stand {
             record: Arc::clone(&mux),
         }),
     ));
+    tokio::spawn(serve(
+        UnixListener::bind(&daemons.hub).expect("binds"),
+        build.clone(),
+        Arc::new(Hub {
+            describe: hub::describe(),
+            record: Arc::clone(&hub),
+        }),
+    ));
     let serving = Some(workspaces_on(&daemons.workspaces, &build, &workspaces));
     Stand {
         daemons,
         build,
         mux,
         workspaces,
+        hub,
         serving,
         _dir: dir,
     }
@@ -305,6 +346,7 @@ fn frontend_to<W: Write + Send + 'static>(
     let daemons = Daemons {
         mux: stand.daemons.mux.clone(),
         workspaces: stand.daemons.workspaces.clone(),
+        hub: stand.daemons.hub.clone(),
     };
     let running = tokio::spawn(edges(
         model,
@@ -355,6 +397,61 @@ async fn a_typed_key_reaches_send() {
     assert!(count(&stand.mux, "watch") >= 1);
     let resize = first(ws, "resize").await.expect("a resize");
     assert_eq!(resize["path"], "/a");
+}
+
+/// The status watch is the hub's `subscribe`, made as `/` with no owner, so
+/// it covers every session, and passes the hub's own `describe()`.
+#[tokio::test]
+async fn the_status_watch_reaches_the_hub() {
+    let stand = stand_in(BUILD);
+    let (_running, _keys) = frontend(&stand);
+    let hub = &stand.hub;
+    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 1).await);
+    let record = hub.lock().expect("not poisoned");
+    let (_, params) = &record.calls[0];
+    assert!(params.get("owner").is_none(), "{params:?}");
+    // Only `status` topics: the hub sends nothing of any other.
+    assert_eq!(params.get("name"), Some(&json!("status")), "{params:?}");
+}
+
+/// A hub of another build does not end the view; the status watch is made again.
+#[tokio::test]
+async fn a_hub_of_another_build_does_not_end_the_view() {
+    let mut stand = stand_in(BUILD);
+    let other = stand.daemons.hub.with_file_name("other.sock");
+    tokio::spawn(serve(
+        UnixListener::bind(&other).expect("binds"),
+        Build("another build".into()),
+        Arc::new(Hub {
+            describe: hub::describe(),
+            record: Shared::default(),
+        }),
+    ));
+    stand.daemons.hub = other;
+    let (running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    keys.send(Event::Key(x))
+        .await
+        .expect("the frontend reads keys");
+    assert!(until(Duration::from_secs(5), || sent(ws, b"x")).await);
+    assert!(!running.is_finished(), "the view ended");
+}
+
+/// With no hub to reach, the view still works: keys still reach `send`.
+#[tokio::test]
+async fn the_view_works_without_the_hub() {
+    let mut stand = stand_in(BUILD);
+    stand.daemons.hub = stand.daemons.hub.with_file_name("none.sock");
+    let (_running, keys) = frontend(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+    keys.send(Event::Key(x))
+        .await
+        .expect("the frontend reads keys");
+    assert!(until(Duration::from_secs(5), || sent(ws, b"x")).await);
 }
 
 fn press(code: KeyCode, modifiers: KeyModifiers) -> Event {

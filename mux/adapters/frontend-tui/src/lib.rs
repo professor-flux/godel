@@ -14,4 +14,5 @@ pub use logic::model::{
     Panel, Reply, SCROLLBACK, Selection, TermSize,
 };
 pub use logic::step::{start, step};
+pub use mux::Activity;
 pub use run::run;

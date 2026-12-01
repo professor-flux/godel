@@ -1,6 +1,6 @@
 //! The frontend's `draw`: the model as the user's terminal shows it.
 
-use mux::Area;
+use mux::{Activity, Area};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Margin, Position, Rect};
@@ -38,6 +38,32 @@ const BRIGHT: Style = Style::new()
     .add_modifier(Modifier::BOLD);
 const RIBBON: Style = Style::new().fg(Color::White).bg(QUIET);
 const RIBBON_KEY: Style = Style::new().fg(ACCENT).bg(QUIET);
+
+/// The colour of an activity's glyph, which reads without it too.
+fn tone(activity: Activity) -> Style {
+    match activity {
+        Activity::Waiting => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+        Activity::Failed => Style::new().fg(Color::Red),
+        Activity::Done => Style::new().fg(Color::Green),
+        Activity::Working => Style::new().fg(Color::Yellow),
+        Activity::Idle => Style::new().fg(QUIET),
+    }
+}
+
+/// Colours the glyph at (`x`, `y`) by `activity`, on the cell's own
+/// background: a tab's ribbon.
+fn tint(buf: &mut Buffer, x: u16, y: u16, activity: Activity) {
+    if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
+        cell.set_style(tone(activity));
+    }
+}
+
+/// An activity's glyph standing apart from what it lies in, a reversed panel
+/// row or a process's own colours: in its colour on the terminal's own
+/// background, and no other attribute, so it reads on any of them.
+fn apart(activity: Activity) -> Style {
+    Style::reset().patch(tone(activity))
+}
 
 /// Draws the model: the panel, the tab line, each drawn process's screen in
 /// its area, the lines between the tiled, with the floating ones over the
@@ -215,16 +241,22 @@ fn put(buf: &mut Buffer, bounds: Rect, x: u16, y: u16, text: &str, style: Style)
     buf.set_stringn(bounds.x + x, bounds.y + y, text, room, style);
 }
 
-/// The view's name, then the tabs, the one shown bright.
+/// The view's name, then the tabs, the one shown bright; a tab not shown
+/// colours its mark, but for idle, which stays quiet.
 fn tab_line(model: &Model, buf: &mut Buffer, screen: Rect) {
     put(buf, screen, 0, 0, &view_label(model), RIBBON);
-    for (tab, x, _) in tabs(model) {
-        let style = if model.shown() == Some(&tab) {
-            BRIGHT
-        } else {
-            RIBBON
-        };
+    for (tab, x, cols) in tabs(model) {
+        let shown = model.shown() == Some(&tab);
+        let style = if shown { BRIGHT } else { RIBBON };
         put(buf, screen, x, 0, &tab_label(model, &tab), style);
+        if let Some(activity) = model.tab_activity(&tab)
+            && !shown
+            && activity != Activity::Idle
+            && cols > 1
+            && x + 1 < screen.width
+        {
+            tint(buf, x + 1, 0, activity);
+        }
     }
 }
 
@@ -274,10 +306,22 @@ fn panel(model: &Model, buf: &mut Buffer) {
             .get(&path)
             .is_some_and(|p| p.kind == Kind::Session);
         let name = model.label_of(&path);
-        let sigil = if session { SESSION } else { "" };
+        let activity = model.activity(&path);
+        let sigil = match activity {
+            Some(activity) => format!("{} ", activity.glyph()),
+            None if session => SESSION.to_string(),
+            None => String::new(),
+        };
         let indent = " ".repeat(usize::from(fold_mark(depth).start));
         let text = format!("{indent}{mark}{sigil}{name}");
         put(buf, bounds, 0, y, &text, style);
+        let at = fold_mark(depth).end;
+        if let Some(activity) = activity
+            && at < bounds.width
+            && let Some(cell) = buf.cell_mut(Position::new(at, bounds.y + y))
+        {
+            cell.set_style(apart(activity));
+        }
     }
 }
 
@@ -369,19 +413,29 @@ fn mark(model: &Model, path: &Path, pane: &Pane, area: &Area, buf: &mut Buffer) 
     };
     let scrolled = (back > 0).then(|| format!("{back} rows back"));
     let words: Vec<String> = state.into_iter().chain(scrolled).collect();
-    if words.is_empty() {
+    // A session's activity leads the mark, in its own colour.
+    let activity = model.activity(path);
+    let glyph = activity.map(|a| format!(" {} ", a.glyph()));
+    let text = (!words.is_empty()).then(|| format!(" {} ", words.join(", ")));
+    let total = glyph.as_deref().map_or(0, width) + text.as_deref().map_or(0, width);
+    if total == 0 {
         return;
     }
-    let text = format!(" {} ", words.join(", "));
-    let x = bounds.width.saturating_sub(width(&text));
-    put(
-        buf,
-        bounds,
-        x,
-        0,
-        &text,
-        Style::new().add_modifier(Modifier::REVERSED),
-    );
+    let x = bounds.width.saturating_sub(total);
+    if let (Some(glyph), Some(activity)) = (&glyph, activity) {
+        put(buf, bounds, x, 0, glyph, apart(activity));
+    }
+    if let Some(text) = &text {
+        let x = x + glyph.as_deref().map_or(0, width);
+        put(
+            buf,
+            bounds,
+            x,
+            0,
+            text,
+            Style::new().add_modifier(Modifier::REVERSED),
+        );
+    }
 }
 
 /// Where the process's own cursor is on the terminal, when its screen shows one.
