@@ -132,7 +132,9 @@ async fn socket_matches_core() {
         }
     );
 
-    let mut want = hub.subscribe(&me, &path("/proj"), None).expect("subscribe");
+    let mut want = hub
+        .subscribe(&me, &path("/proj"), None, None)
+        .expect("subscribe");
     let mut stream = served
         .client("/proj/agent")
         .await
@@ -270,6 +272,7 @@ fn the_description_names_the_seven_calls() {
             ("latest", "owner"),
             ("range", "owner"),
             ("subscribe", "owner"),
+            ("subscribe", "name"),
             ("subscribe", "after"),
         ]
     );

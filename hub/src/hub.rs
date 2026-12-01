@@ -30,6 +30,7 @@ struct Inner<S, L, C> {
 #[derive(Debug)]
 pub struct Subscription<R> {
     owner: Path,
+    name: Option<Name>,
     at: Seq,
     phase: Phase<R>,
 }
@@ -40,6 +41,15 @@ pub struct Subscription<R> {
 enum Phase<R> {
     Open { held: VecDeque<Event>, listener: R },
     Ended(End),
+}
+
+/// Whether a subscription that takes only `name`, if any, sends the event:
+/// one of a topic of exactly that name, or any with none.
+fn named(event: &Event, name: Option<&Name>) -> bool {
+    match (event.topic(), name) {
+        (Some(topic), Some(name)) => topic.name == *name,
+        _ => true,
+    }
 }
 
 /// Reads reach an owner at or below the caller's workspace.
@@ -249,13 +259,15 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         Ok(inner.store.range(topic, span)?)
     }
 
-    /// Subscribes to every topic whose owner is at or below `owner`: from
-    /// `after`, every held event after it; without, the current view. Then
-    /// `Live`, then each change as it happens.
+    /// Subscribes to every topic whose owner is at or below `owner`, and
+    /// whose name is `name` when one is given: from `after`, every held event
+    /// after it; without, the current view. Then `Live`, then each change as
+    /// it happens.
     pub fn subscribe(
         &self,
         caller: &Caller,
         owner: &Path,
+        name: Option<&Name>,
         after: Option<Seq>,
     ) -> Result<Subscription<L::Listener>, Error> {
         reads(caller, owner)?;
@@ -268,10 +280,14 @@ impl<S: Datastore, L: Live, C: Clock> Hub<S, L, C> {
         let listener = inner.live.listen();
         let held = inner.store.held(owner, after)?;
         drop(inner);
-        let mut held = VecDeque::from(view(held, after));
+        let mut held: VecDeque<Event> = view(held, after)
+            .into_iter()
+            .filter(|event| named(event, name))
+            .collect();
         held.push_back(Event::Live(at));
         Ok(Subscription {
             owner: owner.clone(),
+            name: name.cloned(),
             at,
             phase: Phase::Open { held, listener },
         })
@@ -298,6 +314,7 @@ impl<R: Listener> Subscription<R> {
                         && event
                             .topic()
                             .is_some_and(|t| t.owner.is_at_or_below(&self.owner))
+                        && named(&event, self.name.as_ref())
                     {
                         return Ok(event);
                     }

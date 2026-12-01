@@ -22,7 +22,7 @@ async fn declare_makes_versions_and_sends_only_new_ones() {
     let (_dir, hub) = sqlite_hub();
     let c = p("/w/p");
     let t = t("/w/p:t");
-    let mut sub = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let mut sub = hub.subscribe(&c, &p("/w"), None, None).unwrap();
     until_live(&mut sub).await;
 
     assert_eq!(hub.declare(&c, &t, state(int())).unwrap(), v(1));
@@ -98,7 +98,7 @@ fn refusals_come_in_the_order_of_the_checks() {
     assert_eq!(refused(hub.range(&c, &none, ALL_TIME)), Refused::Undeclared);
     assert_eq!(refused(hub.range(&c, &k, ALL_TIME)), Refused::WrongKind);
     assert_eq!(
-        refused(hub.subscribe(&c, &p("/w"), Some(Seq(u64::MAX)))),
+        refused(hub.subscribe(&c, &p("/w"), None, Some(Seq(u64::MAX)))),
         Refused::Ahead
     );
 }
@@ -156,7 +156,7 @@ async fn a_fresh_view_holds_current_topics_and_state_entries() {
     hub.declare(&p("/a/bc"), &t("/a/bc:x"), state(int()))
         .unwrap();
 
-    let mut sub = hub.subscribe(&c, &p("/a/b"), None).unwrap();
+    let mut sub = hub.subscribe(&c, &p("/a/b"), None, None).unwrap();
     let view = until_live(&mut sub).await;
     assert_rising(&view);
     let topics: Vec<_> = view.iter().filter_map(|e| e.topic().cloned()).collect();
@@ -225,7 +225,7 @@ async fn subscribe_reaches_owner_subtree<S: Fresh>() {
     for topic in [&ax, &aby, &abz] {
         hub.declare(&root, topic, state(int())).unwrap();
     }
-    let mut sub = hub.subscribe(&root, &p("/a"), None).unwrap();
+    let mut sub = hub.subscribe(&root, &p("/a"), None, None).unwrap();
     let held: Vec<_> = until_live(&mut sub)
         .await
         .iter()
@@ -258,6 +258,83 @@ async fn subscribe_reaches_owner_subtree<S: Fresh>() {
 }
 
 both!(subscribe_reaches_owner_subtree);
+
+/// A subscription with a name hears only the topics of exactly that name,
+/// held and live, by the whole name: `status` is not `status/x`.
+async fn subscribe_takes_only_the_name_given<S: Fresh>() {
+    let (_keep, hub) = fresh_hub::<S>();
+    let root = Path::root();
+    let (one, two, other, below) = (
+        t("/a:status"),
+        t("/b:status"),
+        t("/a:usage"),
+        t("/a:status/x"),
+    );
+    for topic in [&one, &two, &other, &below] {
+        hub.declare(&root, topic, state(int())).unwrap();
+        hub.publish(&root, topic, json!(1)).unwrap();
+    }
+    let mut sub = hub
+        .subscribe(&root, &root, Some(&n("status")), None)
+        .unwrap();
+    let held: Vec<_> = until_live(&mut sub)
+        .await
+        .iter()
+        .filter_map(Event::topic)
+        .cloned()
+        .collect();
+    assert_eq!(
+        held,
+        vec![one.clone(), one.clone(), two.clone(), two.clone()]
+    );
+
+    for topic in [&other, &below, &two] {
+        hub.publish(&root, topic, json!(2)).unwrap();
+    }
+    let live = take(&mut sub, 1).await;
+    assert!(
+        matches!(live.as_slice(), [Event::Published { topic, .. }] if *topic == two),
+        "{live:?}"
+    );
+    assert!(quiet(&mut sub).await, "an event of another name");
+
+    hub.remove(&root, &p("/a"), None).unwrap();
+    let removed = take(&mut sub, 1).await;
+    assert!(
+        matches!(removed.as_slice(), [Event::Removed { topic, .. }] if *topic == one),
+        "{removed:?}"
+    );
+    assert!(quiet(&mut sub).await, "a removal of another name");
+
+    // Resumed, it hears only that name's held events after its Seq.
+    let mut resumed = hub
+        .subscribe(&root, &root, Some(&n("status")), Some(Seq(0)))
+        .unwrap();
+    let topics: Vec<_> = until_live(&mut resumed)
+        .await
+        .iter()
+        .filter_map(Event::topic)
+        .map(|t| t.name.clone())
+        .collect();
+    assert!(!topics.is_empty());
+    assert!(topics.iter().all(|name| *name == n("status")), "{topics:?}");
+
+    // On the wire, `name` is the same filter.
+    let Ok(Answered::Stream(mut wired)) =
+        hub.call("subscribe", &root, params(json!({"name": "status"})))
+    else {
+        panic!("subscribe gave no stream");
+    };
+    let names: Vec<_> = until_live(&mut wired)
+        .await
+        .iter()
+        .filter_map(Event::topic)
+        .map(|t| t.name.clone())
+        .collect();
+    assert_eq!(names, vec![n("status"), n("status")]);
+}
+
+both!(subscribe_takes_only_the_name_given);
 
 fn params(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()
@@ -383,7 +460,7 @@ async fn a_reopened_store_keeps_everything() {
     assert_eq!(dump(&hub).await, held);
     assert_eq!(hub.declare(&c, &t, series(int())).unwrap(), v(1));
     assert!(hub.publish(&c, &t, json!(2)).unwrap().seq > last.seq);
-    hub.subscribe(&Path::root(), &Path::root(), Some(last.seq))
+    hub.subscribe(&Path::root(), &Path::root(), None, Some(last.seq))
         .unwrap();
 }
 
@@ -393,7 +470,7 @@ async fn a_stream_behind_stays_ended() {
     let c = p("/w/p");
     let t = t("/w/p:t");
     hub.declare(&c, &t, series(int())).unwrap();
-    let mut sub = hub.subscribe(&c, &c, None).unwrap();
+    let mut sub = hub.subscribe(&c, &c, None, None).unwrap();
     until_live(&mut sub).await;
     for n in 0..=BOUND {
         hub.publish(&c, &t, json!(n)).unwrap();
@@ -412,7 +489,7 @@ async fn a_closed_listener_ends_the_stream_closed() {
     let t = t("/w/p:t");
     hub.declare(&c, &t, state(int())).unwrap();
     hub.publish(&c, &t, json!(1)).unwrap();
-    let mut sub = hub.subscribe(&c, &c, None).unwrap();
+    let mut sub = hub.subscribe(&c, &c, None, None).unwrap();
     // What is held, and Live, still come first.
     assert_eq!(until_live(&mut sub).await.len(), 2);
     assert_eq!(sub.next().await, Err(End::Closed));

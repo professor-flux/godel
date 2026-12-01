@@ -250,7 +250,7 @@ pub async fn quiet<R: Listener>(sub: &mut Subscription<R>) -> bool {
 /// Everything the hub holds, as the user sees it from the start.
 pub async fn dump<S: Datastore, L: Live>(hub: &Hub<S, L, SetClock>) -> Vec<Event> {
     let mut sub = hub
-        .subscribe(&Path::root(), &Path::root(), Some(Seq(0)))
+        .subscribe(&Path::root(), &Path::root(), None, Some(Seq(0)))
         .unwrap();
     until_live(&mut sub).await
 }

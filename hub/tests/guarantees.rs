@@ -20,7 +20,7 @@ fn v(n: u64) -> Version {
 async fn schema_first<S: Fresh>() {
     let (_keep, hub) = fresh_hub::<S>();
     let c = p("/w/p");
-    let mut live = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let mut live = hub.subscribe(&c, &p("/w"), None, None).unwrap();
     assert!(until_live(&mut live).await.is_empty());
 
     // Each topic has an owner of its own, so a subscription can be narrow.
@@ -49,12 +49,12 @@ async fn schema_first<S: Fresh>() {
     hub.declare(&c, &u, state(int())).unwrap();
     hub.publish(&c, &u, json!(1)).unwrap();
     hub.declare(&c, &u, state(string())).unwrap();
-    let mut fresh = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let mut fresh = hub.subscribe(&c, &p("/w"), None, None).unwrap();
     let view = until_live(&mut fresh).await;
     assert_schema_first(&view);
     assert_eq!(published(&view, &u).len(), 1);
 
-    let mut resumed = hub.subscribe(&c, &p("/w"), Some(Seq(0))).unwrap();
+    let mut resumed = hub.subscribe(&c, &p("/w"), None, Some(Seq(0))).unwrap();
     assert_schema_first(&until_live(&mut resumed).await);
 
     // Resumed from any Seq, on a wide owner or a narrow one, an entry still
@@ -64,7 +64,7 @@ async fn schema_first<S: Fresh>() {
     for after in seqs {
         for owner in ["/w", "/w/p/t", "/w/p/s", "/w/p/u"] {
             let owner = p(owner);
-            let mut sub = hub.subscribe(&c, &owner, Some(after)).unwrap();
+            let mut sub = hub.subscribe(&c, &owner, None, Some(after)).unwrap();
             let mut events = until_live(&mut sub).await;
             for topic in &topics {
                 hub.publish(&c, topic, json!("x")).unwrap();
@@ -81,9 +81,9 @@ async fn schema_first<S: Fresh>() {
     // still follow their Declared.
     for owner in ["/w", "/w/p/t", "/w/p/s", "/w/p/u"] {
         let owner = p(owner);
-        let mut probe = hub.subscribe(&c, &owner, None).unwrap();
+        let mut probe = hub.subscribe(&c, &owner, None, None).unwrap();
         let (_, last) = until_live_at(&mut probe).await;
-        let mut sub = hub.subscribe(&c, &owner, Some(last)).unwrap();
+        let mut sub = hub.subscribe(&c, &owner, None, Some(last)).unwrap();
         let mut events = until_live(&mut sub).await;
         for topic in &topics {
             hub.publish(&c, topic, json!("x")).unwrap();
@@ -227,9 +227,9 @@ async fn a_removed_topic_is_gone<S: Fresh>() {
     // A neighbour whose text starts like the removed name, but is not below it.
     let ab = t("/w/p:ab");
     hub.declare(&c, &ab, state(int())).unwrap();
-    let mut wide = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let mut wide = hub.subscribe(&c, &p("/w"), None, None).unwrap();
     let (_, at) = until_live_at(&mut wide).await;
-    let mut narrow = hub.subscribe(&c, &c, None).unwrap();
+    let mut narrow = hub.subscribe(&c, &c, None, None).unwrap();
     until_live(&mut narrow).await;
 
     assert_eq!(
@@ -257,7 +257,7 @@ async fn a_removed_topic_is_gone<S: Fresh>() {
         assert_eq!(refused(hub.publish(&c, t, json!(3))), Refused::Undeclared);
     }
     assert_eq!(refused(hub.range(&c, &b, ALL_TIME)), Refused::Undeclared);
-    let mut fresh = hub.subscribe(&c, &p("/w"), None).unwrap();
+    let mut fresh = hub.subscribe(&c, &p("/w"), None, None).unwrap();
     let view = until_live(&mut fresh).await;
     let shown: Vec<_> = view.iter().filter_map(Event::topic).cloned().collect();
     assert_eq!(shown, vec![k.clone(), ab.clone()], "{view:?}");
@@ -265,7 +265,7 @@ async fn a_removed_topic_is_gone<S: Fresh>() {
 
     // A resume from before the removal hears each Removed, and nothing else
     // of the removed topics; one from after hears none.
-    let mut resumed = hub.subscribe(&c, &p("/w"), Some(at)).unwrap();
+    let mut resumed = hub.subscribe(&c, &p("/w"), None, Some(at)).unwrap();
     let got = until_live(&mut resumed).await;
     let of_removed: Vec<_> = got
         .iter()
@@ -273,14 +273,14 @@ async fn a_removed_topic_is_gone<S: Fresh>() {
         .cloned()
         .collect();
     assert_eq!(of_removed, heard);
-    let mut after = hub.subscribe(&c, &p("/w"), Some(gone)).unwrap();
+    let mut after = hub.subscribe(&c, &p("/w"), None, Some(gone)).unwrap();
     let got = until_live(&mut after).await;
     assert!(
         got.iter()
             .all(|e| e.topic() == Some(&k) || e.topic() == Some(&ab)),
         "{got:?}"
     );
-    let mut from_zero = hub.subscribe(&c, &p("/w"), Some(Seq(0))).unwrap();
+    let mut from_zero = hub.subscribe(&c, &p("/w"), None, Some(Seq(0))).unwrap();
     let got = until_live(&mut from_zero).await;
     assert!(
         got.iter()
@@ -313,7 +313,7 @@ async fn a_removed_topic_starts_fresh<S: Fresh>() {
         hub.declare(&c, &t, schema(json!({}))).unwrap();
         hub.publish(&c, &t, json!(2)).unwrap();
         hub.remove(&c, &t.owner, Some(&t.name)).unwrap();
-        let mut live = hub.subscribe(&c, &t.owner, None).unwrap();
+        let mut live = hub.subscribe(&c, &t.owner, None, None).unwrap();
         let (none, removed_at) = until_live_at(&mut live).await;
         assert!(none.is_empty(), "{none:?}");
 
@@ -353,7 +353,7 @@ async fn a_removed_topic_starts_fresh<S: Fresh>() {
         // A fresh view and a resume from the removal show the new life only;
         // a resume from before the removal hears it before the new Declared.
         for after in [None, Some(Seq(0)), Some(removed_at)] {
-            let mut sub = hub.subscribe(&c, &t.owner, after).unwrap();
+            let mut sub = hub.subscribe(&c, &t.owner, None, after).unwrap();
             let got = until_live(&mut sub).await;
             assert_schema_first(&got);
             let removed = got.iter().position(|e| matches!(e, Event::Removed { .. }));
@@ -408,10 +408,10 @@ async fn access<S: Fresh>() {
         hub.latest(&c, &x(owner)).unwrap();
         hub.range(&c, &x(owner), ALL_TIME).unwrap();
         hub.schema(&c, &x(owner), v(1)).unwrap();
-        hub.subscribe(&c, &p(owner), None).unwrap();
-        hub.subscribe(&c, &p(owner), Some(Seq(0))).unwrap();
+        hub.subscribe(&c, &p(owner), None, None).unwrap();
+        hub.subscribe(&c, &p(owner), None, Some(Seq(0))).unwrap();
     }
-    hub.subscribe(&root, &root, None).unwrap();
+    hub.subscribe(&root, &root, None, None).unwrap();
 
     // Writes reach an owner at or below the caller, or the caller's workspace
     // when it is not `/`; the user reaches every owner.
@@ -471,7 +471,7 @@ async fn access<S: Fresh>() {
             "schema {owner}"
         );
         assert_eq!(
-            refused(hub.subscribe(&c, &p(owner), None)),
+            refused(hub.subscribe(&c, &p(owner), None, None)),
             out,
             "subscribe {owner}"
         );
@@ -481,7 +481,10 @@ async fn access<S: Fresh>() {
     assert_eq!(refused(hub.declare(&c, &x("/q"), state(json!(3)))), out);
     assert_eq!(refused(hub.range(&c, &t("/q:none"), ALL_TIME)), out);
     assert_eq!(refused(hub.schema(&c, &x("/q"), v(9))), out);
-    assert_eq!(refused(hub.subscribe(&c, &root, Some(Seq(u64::MAX)))), out);
+    assert_eq!(
+        refused(hub.subscribe(&c, &root, None, Some(Seq(u64::MAX)))),
+        out
+    );
     // Refusals for other reasons change nothing either.
     refused(hub.publish(&c, &x("/p/s"), json!("x")));
     refused(hub.publish(&c, &t("/p/s:none"), json!(1)));
@@ -555,7 +558,7 @@ async fn one_order<S: Fresh>() {
     let (_keep, hub) = fresh_hub::<S>();
     let hub = std::sync::Arc::new(hub);
     let root = Path::root();
-    let mut early = hub.subscribe(&root, &root, None).unwrap();
+    let mut early = hub.subscribe(&root, &root, None, None).unwrap();
     assert!(until_live(&mut early).await.is_empty());
 
     const WRITERS: usize = 4;
@@ -622,7 +625,7 @@ async fn resume_has_no_gap<S: Fresh>() {
     let root = Path::root();
     let c = p("/w/p");
     let (k, s) = (t("/w/p:k"), t("/w/p:s"));
-    let mut live = hub.subscribe(&root, &root, None).unwrap();
+    let mut live = hub.subscribe(&root, &root, None, None).unwrap();
     until_live(&mut live).await;
     hub.declare(&c, &k, state(int())).unwrap();
     hub.declare(&c, &s, series(int())).unwrap();
@@ -653,7 +656,7 @@ async fn resume_has_no_gap<S: Fresh>() {
     let mut held = held;
 
     for after in seen.iter().filter_map(Event::seq) {
-        let mut sub = hub.subscribe(&root, &root, Some(after)).unwrap();
+        let mut sub = hub.subscribe(&root, &root, None, Some(after)).unwrap();
         let got = until_live(&mut sub).await;
         let want: Vec<_> = held
             .iter()
@@ -682,22 +685,24 @@ async fn resume_has_no_gap<S: Fresh>() {
     // Resuming from the head sends no entry, only the topics' current
     // `Declared` (design §1), then `Live(head)`; where nothing is declared,
     // exactly `[Live(head)]` comes before any live event.
-    let mut at_head = hub.subscribe(&root, &root, Some(last)).unwrap();
+    let mut at_head = hub.subscribe(&root, &root, None, Some(last)).unwrap();
     let (repeated, at) = until_live_at(&mut at_head).await;
     assert_eq!(at, last);
     assert!(repeated.iter().all(|e| matches!(e, Event::Declared { .. })));
-    let mut bare = hub.subscribe(&c, &p("/w/p/none"), Some(last)).unwrap();
+    let mut bare = hub
+        .subscribe(&c, &p("/w/p/none"), None, Some(last))
+        .unwrap();
     assert_eq!(take(&mut bare, 1).await, vec![Event::Live(last)]);
     assert!(quiet(&mut bare).await);
     assert_eq!(
-        refused(hub.subscribe(&root, &root, Some(Seq(last.0 + 1)))),
+        refused(hub.subscribe(&root, &root, None, Some(Seq(last.0 + 1)))),
         Refused::Ahead
     );
 
     // A subscriber that saw no event resumes from the Seq its Live carried,
     // and loses nothing that came after.
     let fresh_path = p("/w/p/fresh");
-    let mut empty = hub.subscribe(&c, &fresh_path, None).unwrap();
+    let mut empty = hub.subscribe(&c, &fresh_path, None, None).unwrap();
     let (none, at) = until_live_at(&mut empty).await;
     assert!(none.is_empty());
     assert_eq!(at, last, "Live carries the hub's last Seq");
@@ -705,7 +710,7 @@ async fn resume_has_no_gap<S: Fresh>() {
     hub.declare(&c, &f, series(int())).unwrap();
     let entry = hub.publish(&c, &f, json!(1)).unwrap();
     drop(empty);
-    let mut back = hub.subscribe(&c, &fresh_path, Some(at)).unwrap();
+    let mut back = hub.subscribe(&c, &fresh_path, None, Some(at)).unwrap();
     let got = until_live(&mut back).await;
     assert_eq!(published(&got, &f), vec![entry]);
     assert_schema_first(&got);
@@ -725,7 +730,7 @@ async fn resume_has_no_gap<S: Fresh>() {
         })
     };
     tokio::time::sleep(Duration::from_millis(1)).await;
-    let mut sub = hub.subscribe(&c, &t.owner, Some(from)).unwrap();
+    let mut sub = hub.subscribe(&c, &t.owner, None, Some(from)).unwrap();
     let mut values = Vec::new();
     while values.len() < N as usize {
         if let Some(Event::Published { entry, .. }) = take(&mut sub, 1).await.pop() {
@@ -761,7 +766,7 @@ async fn publish_never_waits_on_a_slow_subscriber<S: Fresh>() {
             .expect("publishes never finished")
     };
     let alone = publish_all(0);
-    let mut slow = hub.subscribe(&root, &root, None).unwrap();
+    let mut slow = hub.subscribe(&root, &root, None, None).unwrap();
     let watched = publish_all(N);
     assert!(
         watched < alone * 3 + Duration::from_millis(200),
@@ -791,7 +796,7 @@ async fn publish_never_waits_on_a_slow_subscriber<S: Fresh>() {
         values.len() < N as usize,
         "nothing bounds the slow subscriber"
     );
-    let mut resumed = hub.subscribe(&root, &root, last).unwrap();
+    let mut resumed = hub.subscribe(&root, &root, None, last).unwrap();
     values.extend(
         published(&until_live(&mut resumed).await, &t)
             .iter()
@@ -799,7 +804,7 @@ async fn publish_never_waits_on_a_slow_subscriber<S: Fresh>() {
     );
     assert_eq!(values, (N..2 * N).collect::<Vec<_>>());
     // The hub carries on for everyone else.
-    let mut fresh = hub.subscribe(&root, &root, None).unwrap();
+    let mut fresh = hub.subscribe(&root, &root, None, None).unwrap();
     until_live(&mut fresh).await;
     let entry = hub.publish(&c, &t, json!(0)).unwrap();
     assert_eq!(
@@ -852,7 +857,9 @@ mod a_failed_port_changes_nothing {
         let hub = Hub::new(memory, Broadcast::new(), clock);
         hub.declare(&Path::root(), &t("/a:t"), series(int()))
             .unwrap();
-        let mut sub = hub.subscribe(&Path::root(), &Path::root(), None).unwrap();
+        let mut sub = hub
+            .subscribe(&Path::root(), &Path::root(), None, None)
+            .unwrap();
         let (_, head) = until_live_at(&mut sub).await;
         (hub, sub, head)
     }
@@ -866,7 +873,7 @@ mod a_failed_port_changes_nothing {
     ) {
         let root = Path::root();
         let t = t("/a:t");
-        let mut probe = hub.subscribe(&root, &root, None).unwrap();
+        let mut probe = hub.subscribe(&root, &root, None, None).unwrap();
         assert_eq!(until_live_at(&mut probe).await.1, head, "the head moved");
         assert_eq!(hub.latest(&root, &t).unwrap(), None);
         assert!(hub.range(&root, &t, ALL_TIME).unwrap().is_empty());
