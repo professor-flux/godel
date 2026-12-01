@@ -81,6 +81,9 @@ beside : Arrangement × Path? × Path  → Arrangement
 float  : Arrangement × Path × Area   → Arrangement
 tile   : Arrangement × Path          → Arrangement
 nudge  : Arrangement × Path × Direction × Area → Arrangement
+read   : Value → Activity?
+standing : Activity × Bool → Activity
+is_news  : Activity? × Activity? × Bool → Bool
 
 Change      = Open(Path) | Close(Path) | Arrange(Path, Arrangement?)
 Arrangement { tiled : Split?, floating : [Float], hidden : [Path] }
@@ -92,6 +95,7 @@ Area   { row : ℕ, col : ℕ, rows : ℕ⁺, cols : ℕ⁺ }
 Layout { drawn : [(Path, Area)], floating : ℕ, left : ℕ }
 Views  { load : Name → Kept, save : Name × View → () | Failed }
 Kept   = Found(View) | Empty | Failed
+Activity = Idle | Working | Done | Failed | Waiting
 ```
 
 | term | definition |
@@ -114,6 +118,10 @@ Kept   = Found(View) | Empty | Failed
 | `Area` | a rectangle of a frontend's terminal: its top row, its left column and its size |
 | `drawn`, `floating`, `left` | the processes given an area; how many of the last of those float, bottom first, each area being the inside of its border; and how many got none for want of room |
 | `Views` | the port the core declares for keeping views; `mux-views-hub` fills it |
+| `Activity` | what a session is doing, as its own `status` says ([bridge](../../bridge/docs/design.md), its topics): in a turn, between turns, its turn done or failed, or waiting for the user; in that order of urgency, least first, so a list of them ranks by `Ord`. Each has a glyph of its own, one character, read without colour: `○` idle, `●` working, `✓` done, `✗` failed, `!` waiting; waiting, done and failed *call* the user |
+| `read` | the activity of a `status` value, by its `state` alone; `ended`, any other state and a value of another shape give none, so a status of a shape this build does not know draws no mark; pure |
+| `standing` | how a session ranks: its activity, but a done or failed the user has seen ranks as idle; pure |
+| `is_news` | whether a session going from one activity to another is news to the user: a move into one that calls them; heard as it happens, any such move is; in a snapshot, only one from an activity known before, since the first heard of a session says nothing of when it moved; pure |
 | `Kept` | what `load` found: a view; none, as when none was ever saved or one was saved in a shape this build does not know or with an arrangement that is not well formed; or no answer |
 | label order | siblings by label, each node before the nodes below it: a path's place is, for each node along it, that node's label, or its segment when none is given, compared lowercased (Rust's `to_lowercase`, not full Unicode case folding), then exactly, then by segment, so no two paths tie and a node's label orders all below it |
 
@@ -251,6 +259,9 @@ one.
 | **A change keeps every pane once** | `move_pane`, `hide`, `beside`, `float`, `tile`, `nudge` and `settle` leave each pane in the arrangement once, and every `Split` normal; `move_pane` moves only a tiled pane, and `nudge` only a floating one. | `move_keeps_every_pane_once`, `move_keeps_splits_normal`, `hide_and_beside_keep_every_pane_once`, `float_and_tile_keep_every_pane_once`, `settle_is_normal_and_idempotent`, `a_split_left_with_one_child_of_its_parents_kind_is_spliced`, `only_a_tiled_pane_moves`, `only_a_floating_pane_nudges` |
 | **A move goes by the table** | A tiled pane moves as Behaviour says: it swaps along its split, leaves it across, or joins a neighbour across the root, and at an edge nothing moves. | `a_move_along_its_split_swaps`, `a_move_at_the_edge_does_nothing`, `a_move_across_leaves_for_the_parent`, `a_move_across_the_root_joins_a_neighbour`, `a_join_goes_on_the_side_of_the_move`, `a_neighbour_along_the_move_takes_it_at_that_end`, `a_first_pane_joins_the_neighbour_after_it`, `a_lone_pane_does_not_move` |
 | **Weights follow the pane** | A child left alone takes the weight of the split it replaces; a swapped pane keeps its weight and one that leaves its split takes 1; a new split takes the neighbour's weight. | `a_child_left_alone_takes_the_weight_of_its_split`, `a_swapped_pane_keeps_its_weight`, `a_pane_that_leaves_takes_one_and_what_stays_keeps_its_weights`, `a_new_split_takes_the_neighbours_weight` |
+| **A session's activity is what it says** | `read` takes a session's activity from its own `status` by its `state`, and nothing else; an ended session, or a value of another shape, has none. The bridge's every `Status` reads as its activity. | `a_status_reads_by_its_state`, `an_ended_or_unknown_status_reads_as_none`, godel test `every_bridge_status_reads_as_its_activity` |
+| **Urgency is one order** | Waiting ranks above failed, failed above done, done above working, working above idle; a done or failed seen ranks as idle; each activity has a glyph of its own. | `the_most_urgent_ranks_first`, `a_seen_done_or_failed_ranks_as_idle`, `every_activity_has_its_own_glyph` |
+| **Only a move into a call is news** | A session is news only when it moves into waiting, done or failed; in a snapshot, only from an activity known before. | `only_waiting_done_and_failed_call_the_user`, `only_a_move_into_a_call_is_news` |
 | **The core is pure** | The core's crate names no part's crate but `wire`, and only pure libraries beside it, and its source no I/O, clock, thread or process module. Serves invariant 6. | `mux_core_is_pure` |
 | **The mux is off the work path** | No mux call takes or answers terminal bytes, and the core names no terminal type. Serves the system rule *the mux is never on the work path*. | `no_mux_call_carries_bytes`, `mux_core_is_pure` |
 
