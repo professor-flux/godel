@@ -3578,19 +3578,31 @@ fn godel_guide_board_gives_calls_that_start_end_and_restart_a_board() {
     let _ = reader.kill();
     let read = reader.wait_with_output().unwrap();
     assert!(live, "{}", String::from_utf8_lossy(&read.stderr));
-    // The session looks at the board it started: its size, then its screen,
-    // 24 by 80 until a view draws its tab.
+    // The session looks at the board it started, with the page's own call.
+    // No view shows the project's tab here, so it sees the start size, 24 by
+    // 80, which the page says is not yet the pane's.
     let look = page
         .lines()
         .find(|line| line.starts_with("    godel screen "))
         .unwrap_or_else(|| panic!("no look call in:\n{page}"));
-    let look = look.replace("BOARD_PATH", &board);
-    let shown = as_scribe(&look.split_whitespace().skip(1).collect::<Vec<_>>());
+    let looked = |at: &str| {
+        let look = look.replace("BOARD_PATH", at);
+        as_scribe(&look.split_whitespace().skip(1).collect::<Vec<_>>())
+    };
+    let shown = looked(&board);
     assert!(shown.status.success(), "{shown:?}");
     let shown = text(&shown);
     assert_eq!(shown.lines().next(), Some("24x80"), "{shown}");
     assert_eq!(shown.lines().count(), 25, "{shown}");
-    // To change it: end it at that path, and start it again the same way.
+    // Once a view shows the tab, its resize gives the board its pane's size,
+    // and the next look sees that size.
+    let resized = home.godel(&["workspaces", "resize", &board, r#"{"rows":37,"cols":65}"#]);
+    assert!(resized.status.success(), "{resized:?}");
+    let shown = text(&looked(&board));
+    assert_eq!(shown.lines().next(), Some("37x65"), "{shown}");
+    assert_eq!(shown.lines().count(), 38, "{shown}");
+    // To change it: end it at that path, and start it again the same way,
+    // which prints a new path; the old one shows nothing.
     assert!(
         page.contains("    godel workspaces end BOARD_PATH\n"),
         "{page}"
@@ -3600,5 +3612,10 @@ fn godel_guide_board_gives_calls_that_start_end_and_restart_a_board() {
     let again = as_scribe(&words);
     assert!(again.status.success(), "{again:?}");
     let again: Value = serde_json::from_slice(&again.stdout).unwrap();
-    let _ = home.godel(&["workspaces", "end", again["path"].as_str().expect("a path")]);
+    let again = again["path"].as_str().expect("a path").to_owned();
+    assert_ne!(again, board);
+    assert_eq!(looked(&board).status.code(), Some(1));
+    let shown = text(&looked(&again));
+    assert_eq!(shown.lines().next(), Some("24x80"), "{shown}");
+    let _ = home.godel(&["workspaces", "end", &again]);
 }
