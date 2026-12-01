@@ -26,7 +26,7 @@ commands:
   godel view <name>   open the view of that name
   godel guide         inside a session: where you are, who is nearby, and how to publish
   godel guide board   inside a session: how to build the user a live board of the hub
-  godel --version     this binary's release, and the commit it was built from
+  godel --version, -V this binary's release, and the commit it was built from
   godel install       install this binary's daemon as your service, or upgrade it
   godel install claude [--remove]
                       install godel's hooks into Claude Code's settings, or remove them

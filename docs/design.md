@@ -140,8 +140,9 @@ godel view <name>   the view `main`, or the one named; no view takes a
                     other first word is a usage error, so every word
                     after `godel` is a command and a new one takes no
                     view's name (guard: `a_bare_word_is_no_view`)
-godel --version     the release, and the short commit when built from git,
-                    as `godel 0.1.0 (a954913)`, with no daemon (guard:
+godel --version     the release, and the short commit when built from a
+                    git checkout of godel, as `godel 0.1.0 (a954913)`,
+                    with no daemon; `-V` is the same (guard:
                     `version_names_the_release_and_its_commit`)
 godel install       installs this binary's daemon as the user's service
                     and starts it again; run again to upgrade

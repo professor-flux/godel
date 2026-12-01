@@ -1,11 +1,16 @@
 //! Sets `GODEL_COMMIT` to the short commit this binary is built from, when it
-//! is built from a git checkout; `godel --version` prints it.
+//! is built from a git checkout of godel itself; `godel --version` prints it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Source unpacked inside some other repository is not built from git:
+    // that repository's commit says nothing of this source.
+    if !in_own_checkout() {
+        return;
+    }
     let Some(commit) = git(&["rev-parse", "--short", "HEAD"]) else {
         return;
     };
@@ -21,6 +26,24 @@ fn main() {
         && let Some(file) = git(&["rev-parse", "--git-path", &branch])
     {
         rerun_if_changed(file);
+    }
+}
+
+/// Whether git's top folder here is this workspace's root, the package
+/// folder's parent.
+fn in_own_checkout() -> bool {
+    let Some(package) = std::env::var_os("CARGO_MANIFEST_DIR") else {
+        return false;
+    };
+    let Some(root) = Path::new(&package).parent() else {
+        return false;
+    };
+    let Some(top) = git(&["rev-parse", "--show-toplevel"]) else {
+        return false;
+    };
+    match (root.canonicalize(), Path::new(&top).canonicalize()) {
+        (Ok(root), Ok(top)) => root == top,
+        _ => false,
     }
 }
 

@@ -22,11 +22,13 @@ fn version_names_the_release_and_its_commit() {
 }
 
 #[test]
-fn a_build_from_git_knows_its_commit() {
-    // This repository is a git checkout, so its own build carries the commit.
-    let commit = env!("GODEL_COMMIT");
-    assert!(
-        commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()),
-        "{commit}"
-    );
+fn a_commit_is_a_short_hash() {
+    // Built from a git checkout of godel, the build carries its commit;
+    // built from a source archive, it carries none.
+    if let Some(commit) = option_env!("GODEL_COMMIT") {
+        assert!(
+            commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+            "{commit}"
+        );
+    }
 }
