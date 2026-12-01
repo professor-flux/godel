@@ -677,10 +677,12 @@ longer drawn is detached.
   `status` at an earlier time than the session's last nudge for that activity,
   the hub's clock stepped back, is nudged, not held.
 - **A status a stopped session left in the hub reads as its activity** to a
-  frontend that hears it anew, started after the session stopped or whose
-  subscription was lost meanwhile, and marks it, nudging if it calls the user,
-  once the tree shows the session running, until the session publishes again.
-  The bridge publishes as its session starts, so it is short-lived.
+  frontend that hears it anew, or that heard it after the tree showed the
+  session stopped, and marks it once the tree shows the session running, until
+  the session publishes again. A frontend started after the stop only marks
+  it, since its first snapshot is never news; one whose subscription was lost
+  meanwhile, or that heard it after the stop, also nudges if it calls the
+  user. The bridge publishes as its session starts, so it is short-lived.
 - **A session the tree never shows holds its status for the frontend's life,**
   with any news owed to it; nothing is drawn or told for it.
 - **The panel's `◆`, and the marks `●` and `○`, are of East Asian ambiguous
