@@ -13,11 +13,12 @@ use wire::{Name, Path, Topic};
 const PAGE: usize = 40;
 
 /// The most lines the board page may print: its drawing rules and the look at
-/// the running board are what make a board right the first time, and it is
-/// read only when one is asked for.
-const BOARD: usize = 70;
+/// the running board, until it is seen at its pane's size, are what make a
+/// board right the first time, and it is read only when one is asked for.
+const BOARD: usize = 77;
 
-/// The widest a prose line of the board page may be, as it teaches a board.
+/// The columns of the terminal the board page is read on. Its prose leaves
+/// the last one empty, as it teaches a board to.
 const COLUMNS: usize = 80;
 
 fn path(text: &str) -> Path {
@@ -448,8 +449,9 @@ fn the_board_page_teaches_a_board_that_fits_its_pane() {
         "TIOCGWINSZ, not",
         "COLUMNS or LINES",
         "SIGWINCH",
-        "starts at 24x80",
-        "no line wider than the columns",
+        "no line wider than the columns less one",
+        "the last column stays",
+        "ESC[K there erases it",
         "no frame longer than the rows",
         "never wrap",
         "ellipsis",
@@ -467,7 +469,7 @@ fn the_board_page_teaches_padding_and_alignment() {
         "widths from the data",
         "ends with at least one space",
         "never runs into the next",
-        "numbers right-aligned",
+        "Text left-aligned, numbers right-aligned",
         "pad by display width",
         "escape codes count zero",
         "wide symbols 2",
@@ -497,7 +499,23 @@ fn the_board_page_teaches_drawing_a_whole_frame() {
 
 #[test]
 fn the_board_page_draws_at_live_then_on_each_event() {
-    board_says(&["first frame at Live", "then after each event"]);
+    board_says(&[
+        "Until Live it draws a frame",
+        "that says it is waiting for the hub",
+        "first frame at Live",
+        "then after each event",
+    ]);
+}
+
+#[test]
+fn the_board_page_has_control_characters_replaced() {
+    // A newline, tab or escape in a value another session published would
+    // add rows, or reach the user's terminal as written.
+    board_says(&[
+        "replace every control character in a value (newline, tab, ESC,",
+        "others) with a space before measuring or drawing it",
+        "long labels, control characters and more rows than fit",
+    ]);
 }
 
 #[test]
@@ -531,7 +549,6 @@ fn the_board_page_has_the_board_checked_before_it_starts() {
     for said in [
         "draws one frame and exits",
         "plain lines, no alternate screen, no colour",
-        "long labels",
         "more rows than fit",
         "fix any line too wide",
         "any frame too long",
@@ -563,9 +580,32 @@ fn the_board_page_has_the_board_looked_at_before_it_is_done() {
         .find("Only then tell the user it is done")
         .unwrap_or_else(|| panic!("no done:\n{board}"));
     assert!(start < look && look < real && real < done, "{board}");
-    for said in ["ROWSxCOLS", "end it and start it again", "look at it again"] {
+    // A board is 24 by 80 until a view shows its tab, so a look at that size
+    // has not seen it in its pane.
+    for said in [
+        "ROWSxCOLS",
+        "ROWSxCOLS exited CODE if it has stopped",
+        "A board starts at 24x80 and takes its pane's size once a view shows the",
+        "at 24x80 or a blank frame, wait and look again a few times;",
+        "if it stays 24x80, ask the user to open the project's tab, then look again.",
+        "If it exited or a line is wrong, fix it, end it, start it and look again.",
+        "once you have seen a frame at a size",
+        "other than 24x80, or the user says the project's tab is open.",
+        "edit, check, end it, start it again and look again",
+    ] {
         assert!(board.contains(said), "{said}:\n{board}");
     }
+}
+
+#[test]
+fn the_board_page_says_each_start_gives_a_new_path() {
+    let board = board(&session());
+    let new = board
+        .find("Each start prints the board's path, BOARD_PATH, a new one every time.")
+        .unwrap_or_else(|| panic!("no new path:\n{board}"));
+    let start = board.find("godel workspaces start").expect("a start");
+    let look = board.find("godel screen BOARD_PATH").expect("a look");
+    assert!(new < start && start < look, "{board}");
 }
 
 /// The columns `text` takes on a terminal: an escape sequence none, a wide
@@ -629,7 +669,7 @@ fn the_board_page_keeps_its_own_width_rule() {
         for line in board.lines() {
             let call = line.starts_with("    ") && !line.starts_with("     ");
             assert!(
-                call || display_width(line) <= COLUMNS,
+                call || display_width(line) < COLUMNS,
                 "{} columns: {line}",
                 display_width(line)
             );
