@@ -519,6 +519,13 @@ fn the_board_page_has_control_characters_replaced() {
 }
 
 #[test]
+fn the_board_page_shows_a_value_of_another_type_as_missing() {
+    // Any session declares its own topics' shapes, so a state can be a list
+    // where the board expects a word.
+    board_says(&["a value of an unexpected type as missing, never crash"]);
+}
+
+#[test]
 fn the_board_page_teaches_hierarchy_and_meaningful_colour() {
     board_says(&[
         "title line",
@@ -584,13 +591,14 @@ fn the_board_page_has_the_board_looked_at_before_it_is_done() {
     // has not seen it in its pane.
     for said in [
         "ROWSxCOLS",
-        "ROWSxCOLS exited CODE if it has stopped",
+        "ending in\n   exited CODE or exited signal N if it has stopped,",
         "A board starts at 24x80 and takes its pane's size once a view shows the",
         "at 24x80 or a blank frame, wait and look again a few times;",
         "if it stays 24x80, ask the user to open the project's tab, then look again.",
-        "If it exited or a line is wrong, fix it, end it, start it and look again.",
-        "once you have seen a frame at a size",
-        "other than 24x80, or the user says the project's tab is open.",
+        "Blank at the pane's size is a bug in the board.",
+        "If it exited, stays blank or has a wrong line, fix it, end it, start it and",
+        "once you have seen a frame",
+        "at a size other than 24x80, or the user says the project's tab is open.",
         "edit, check, end it, start it again and look again",
     ] {
         assert!(board.contains(said), "{said}:\n{board}");
@@ -601,7 +609,7 @@ fn the_board_page_has_the_board_looked_at_before_it_is_done() {
 fn the_board_page_says_each_start_gives_a_new_path() {
     let board = board(&session());
     let new = board
-        .find("Each start prints the board's path, BOARD_PATH, a new one every time.")
+        .find(r#"Each start prints JSON whose "path" is BOARD_PATH, a new one every time."#)
         .unwrap_or_else(|| panic!("no new path:\n{board}"));
     let start = board.find("godel workspaces start").expect("a start");
     let look = board.find("godel screen BOARD_PATH").expect("a look");
