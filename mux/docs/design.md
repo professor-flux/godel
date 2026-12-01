@@ -440,7 +440,7 @@ longer drawn is detached.
 
 | when | the frontend |
 |---|---|
-| it starts as `godel [view <name>]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's, `daemon`, `board`, `install`, `guide` or `view`, or `name` is not a segment; else turns on raw mode, the alternate screen, bracketed paste and mouse reports, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
+| it starts as `godel [view <name>]` | refuses to start, saying why, when `GODEL_PATH` is set, `name` is a part's, `daemon`, `board`, `install`, `guide`, `view` or `screen`, or `name` is not a segment; else turns on raw mode, the alternate screen, bracketed paste and mouse reports, turns off alternate scroll, watches the view `name` and the tree; with no tabs, opens a tab of `/`; shows the first tab |
 | the view watch sends a view | adopts it, the only view it adopts; a shown tab no longer in it leaves the frontend showing the next tab, the first after the last; a view with no tabs opens a tab of `/` |
 | no tab of the view is left to show | opens a tab of `/`, at most once per view, so a failed open is made again only after a view comes |
 | the tree watch is `Live`, first or again | takes the tree it sent as the whole tree |
