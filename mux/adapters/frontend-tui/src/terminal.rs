@@ -75,6 +75,15 @@ pub fn copy(out: &mut impl Write, text: &str) -> io::Result<()> {
     out.flush()
 }
 
+/// Rings the terminal's bell and asks it to show `text` as a notification,
+/// by `OSC 9` and by `OSC 777 ; notify`, each `BEL`-ended; a terminal shows
+/// what it takes and drops the rest. No control character of `text` is sent.
+pub fn notify(out: &mut impl Write, text: &str) -> io::Result<()> {
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+    write!(out, "\x07\x1b]9;{text}\x07\x1b]777;notify;godel;{text}\x07")?;
+    out.flush()
+}
+
 /// The hook a panic runs before the frontend's.
 type Printing = Arc<dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static>;
 

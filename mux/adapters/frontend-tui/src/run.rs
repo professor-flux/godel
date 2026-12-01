@@ -24,7 +24,7 @@ use workspaces::{Folder, Size};
 use crate::logic::draw::draw;
 use crate::logic::model::{Effect, Held, Input, Model, Op, Reply, TermSize};
 use crate::logic::step::{start, step};
-use crate::terminal::{Restore, copy, install_panic_hook};
+use crate::terminal::{Restore, copy, install_panic_hook, notify};
 
 /// The shortest time between two frames.
 const FRAME: Duration = Duration::from_millis(16);
@@ -54,6 +54,7 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
     let daemons = Daemons {
         mux: socket_path("mux").map_err(|e| e.to_string())?,
         workspaces: socket_path("workspaces").map_err(|e| e.to_string())?,
+        hub: socket_path("hub").map_err(|e| e.to_string())?,
     };
     let hook = install_panic_hook();
     let given = |e: io::Error| format!("cannot take the terminal: {e}");
@@ -82,6 +83,8 @@ pub struct Daemons {
     pub mux: PathBuf,
     /// Workspaces' daemon's.
     pub workspaces: PathBuf,
+    /// The hub's daemon's.
+    pub hub: PathBuf,
 }
 
 /// The loop of [`run`], from what `start` gave, reading the terminal's
@@ -119,6 +122,7 @@ pub async fn edges<W: Write>(
                 Effect::Wake(0) => ticks.push_back(Input::Tick(now())),
                 Effect::Wake(ms) => calls.wake(ms, now),
                 Effect::Copy(text) => copy(terminal.backend_mut(), &text).map_err(drew)?,
+                Effect::Notify(text) => notify(terminal.backend_mut(), &text).map_err(drew)?,
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
             }
         }
@@ -182,6 +186,7 @@ fn from_terminal(event: Event) -> Option<Input> {
 enum Daemon {
     Mux,
     Workspaces,
+    Hub,
 }
 
 /// A call as it goes on the wire: to which daemon, by which method, with
@@ -236,6 +241,8 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             let value = json!({"path": Path::root().to_string()});
             (Daemon::Workspaces, "watch", value, Some(Held::Tree))
         }
+        // No owner is the caller, `/`, whose subscription covers every topic.
+        Op::WatchStatus => (Daemon::Hub, "subscribe", json!({}), Some(Held::Status)),
         Op::Make { label, folder } => {
             let value = json!({"label": label, "folder": folder});
             (Daemon::Workspaces, "make", value, None)
@@ -316,6 +323,7 @@ fn item(held: &Held, value: Value) -> Result<Input, serde_json::Error> {
     match held {
         Held::View => serde_json::from_value(value).map(Input::Viewed),
         Held::Tree => serde_json::from_value(value).map(Input::Watched),
+        Held::Status => serde_json::from_value(value).map(Input::Heard),
         Held::Attach(path) => {
             serde_json::from_value(value).map(|output| Input::Output(path.clone(), output))
         }
@@ -376,6 +384,8 @@ struct Calls {
     mux_ends: Ends,
     /// Workspaces' streams that ended.
     workspaces_ends: Ends,
+    /// The hub's streams that ended.
+    hub_ends: Ends,
     build: Build,
     name: String,
     inputs: mpsc::Sender<Arrived>,
@@ -405,6 +415,7 @@ impl Calls {
             sockets,
             mux_ends,
             workspaces_ends,
+            hub_ends: Ends::default(),
             build,
             name,
             inputs,
@@ -421,6 +432,7 @@ impl Calls {
                 self.sockets.workspaces.clone(),
                 Arc::clone(&self.workspaces_ends),
             ),
+            Daemon::Hub => (self.sockets.hub.clone(), Arc::clone(&self.hub_ends)),
         }
     }
 
@@ -439,7 +451,8 @@ impl Calls {
         };
         let Some(held) = request.holds.clone() else {
             let caller = match (request.daemon, &op) {
-                (Daemon::Mux, _) => &self.mux,
+                // The hub is only watched; a call to it would go with the mux's.
+                (Daemon::Mux | Daemon::Hub, _) => &self.mux,
                 (
                     Daemon::Workspaces,
                     Op::Make { .. }

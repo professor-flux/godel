@@ -76,6 +76,7 @@ const WORK_ITEMS: &[Item] = &[
     spare("m", "arrange"),
     spare("r", "run"),
     spare("e", "end"),
+    spare("j", "needs you"),
     spare("q", "quit"),
 ];
 /// The menu, as `step` binds its letters and walks it with arrows.
@@ -92,6 +93,7 @@ pub const MENU_ITEMS: &[Item] = &[
     action("m", "arrange"),
     action("r", "run"),
     action("e", "end"),
+    action("j", "needs you"),
     action("q", "quit"),
 ];
 const PANEL_ITEMS: &[Item] = &[
@@ -246,9 +248,13 @@ pub fn view_label(model: &Model) -> String {
     format!(" {} ", model.name())
 }
 
-/// A tab as the tab line shows it: its label, a blank each side.
+/// A tab as the tab line shows it: its label, after the glyph of its
+/// mark when it has one, a blank each side.
 pub fn tab_label(model: &Model, tab: &Path) -> String {
-    format!(" {} ", model.label_of(tab))
+    match model.tab_activity(tab) {
+        Some(activity) => format!(" {} {} ", activity.glyph(), model.label_of(tab)),
+        None => format!(" {} ", model.label_of(tab)),
+    }
 }
 
 /// Each tab with its first column and its columns, on the tab line after the

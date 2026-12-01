@@ -5,7 +5,7 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use mux_frontend_tui::terminal::{Restore, copy, install_panic_hook_writing};
+use mux_frontend_tui::terminal::{Restore, copy, install_panic_hook_writing, notify};
 
 /// What gives the terminal back, by xterm's control sequences: a synchronized
 /// update ended, mouse reports off, alternate scroll on, bracketed paste off, the main screen,
@@ -89,4 +89,18 @@ fn a_copy_reaches_the_clipboard_by_osc_52() {
     let mut out = Vec::new();
     copy(&mut out, "hi").expect("writes");
     assert_eq!(out, b"\x1b]52;c;aGk=\x07");
+}
+
+#[test]
+fn a_nudge_rings_and_notifies_through_the_terminal() {
+    let mut out = Vec::new();
+    notify(&mut out, "home/t1: needs you").expect("writes");
+    assert_eq!(
+        out,
+        b"\x07\x1b]9;home/t1: needs you\x07\x1b]777;notify;godel;home/t1: needs you\x07"
+    );
+    // No control character of the text reaches the terminal.
+    let mut out = Vec::new();
+    notify(&mut out, "a\x07b\x1b]c").expect("writes");
+    assert_eq!(out, b"\x07\x1b]9;ab]c\x07\x1b]777;notify;godel;ab]c\x07");
 }

@@ -8,9 +8,10 @@ use std::num::NonZeroU16;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use mux::{
-    Area, Arrangement, Direction, Layout, View, float, hide, move_pane, nudge, settle, tile,
+    Activity, Area, Arrangement, Direction, Layout, View, float, hide, is_news, move_pane, nudge,
+    settle, tile,
 };
-use wire::{Fault, Path, Segment};
+use wire::{Fault, Name, Path, Segment};
 use workspaces::calls::fault;
 use workspaces::{
     Command, Error, Event, Folder, Kind, Label, MAX_COLS, MAX_ROWS, Output, Process, Project,
@@ -62,7 +63,11 @@ pub fn start(
         return Err(format!("{name} is godel's own word, not a view"));
     }
     let name = Segment::new(name).map_err(|_| format!("{name:?} is not a view name"))?;
-    let effects = vec![Effect::Call(Op::WatchView), Effect::Call(Op::WatchTree)];
+    let effects = vec![
+        Effect::Call(Op::WatchView),
+        Effect::Call(Op::WatchTree),
+        Effect::Call(Op::WatchStatus),
+    ];
     Ok((Model::new(name, size, opened), effects))
 }
 
@@ -113,6 +118,10 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             });
             model.overtaken = model.arranging.keys().cloned().collect();
         }
+        Input::Heard(event) => {
+            lays_out = false;
+            on_heard(&mut model, event, &mut fx);
+        }
         Input::Answer(op, reply) => on_answer(&mut model, op, reply, &mut fx),
         Input::Lost(held) => {
             lays_out = false;
@@ -134,6 +143,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     if lays_out {
         sync(&mut model, in_use, &mut fx);
     }
+    look(&mut model);
     fx.push(Effect::Draw);
     (model, fx)
 }
@@ -777,6 +787,7 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
         ('l', _, Some(focus)) => ask_rename(model, focus),
         ('l', Some(tab), None) if !tab.is_root() => ask_rename(model, tab),
         ('e', _, Some(focus)) => confirm_end(model, &focus),
+        ('j', _, _) => jump(model, fx),
         ('q', _, _) => fx.push(Effect::Exit(None)),
         _ => {}
     }
@@ -1172,6 +1183,7 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             Op::Attach(path) => lose(model, Held::Attach(path), Some(&why), fx),
             Op::WatchTree => lose(model, Held::Tree, Some(&why), fx),
             Op::WatchView => lose(model, Held::View, Some(&why), fx),
+            Op::WatchStatus => lose(model, Held::Status, Some(&why), fx),
             _ => model.error = Some(format!("{} failed: {why}", said(model, &op))),
         },
     }
@@ -1195,7 +1207,7 @@ fn part_watched(held: &Held) -> Option<&'static str> {
     match held {
         Held::View => Some("the mux"),
         Held::Tree => Some("workspaces"),
-        Held::Attach(_) => None,
+        Held::Attach(_) | Held::Status => None,
     }
 }
 
@@ -1224,6 +1236,7 @@ fn said(model: &Model, op: &Op) -> String {
     match op {
         Op::WatchView => "the view watch".into(),
         Op::WatchTree => "the tree watch".into(),
+        Op::WatchStatus => "the status watch".into(),
         Op::Open(p) => format!("open {}", l(p)),
         Op::Close(p) => format!("close {}", l(p)),
         Op::Arrange(p, _) => format!("arrange {}", l(p)),
@@ -1254,6 +1267,10 @@ fn lose(model: &mut Model, held: Held, why: Option<&str>, fx: &mut Vec<Effect>) 
     if held == Held::Tree {
         // What the tree held may have changed unseen: trust it again at `Live`.
         model.incoming.get_or_insert_default();
+    }
+    if held == Held::Status {
+        // Nothing is marked until a subscription is live again.
+        model.hearing.get_or_insert_default();
     }
     if let Some(part) = part_watched(&held) {
         let unreached = unreached(part);
@@ -1312,6 +1329,10 @@ fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
                 fx.push(Effect::Call(Op::WatchTree));
             }
             Held::View => fx.push(Effect::Call(Op::WatchView)),
+            Held::Status => {
+                model.hearing = Some(std::collections::BTreeMap::new());
+                fx.push(Effect::Call(Op::WatchStatus));
+            }
         }
     }
 }
@@ -1494,5 +1515,124 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
                 None => model.focus.remove(&tab),
             };
         }
+    }
+}
+
+/// What the hub's subscription sent: of each `status`, the activity it holds,
+/// gathered until `Live` and then taken whole, and each change after it as
+/// it comes. A `Live` compares what was gathered with what was held.
+fn on_heard(model: &mut Model, event: hub::Event, fx: &mut Vec<Effect>) {
+    let is_status = |topic: &wire::Topic| Name::parse("status").is_ok_and(|n| topic.name == n);
+    let (owner, activity) = match event {
+        hub::Event::Published { topic, entry } if is_status(&topic) => {
+            (topic.owner, Activity::read(&entry.value))
+        }
+        hub::Event::Removed { topic, .. } if is_status(&topic) => (topic.owner, None),
+        hub::Event::Live(_) => {
+            let Some(heard) = model.hearing.take() else {
+                return;
+            };
+            let held = std::mem::take(&mut model.activities);
+            let owners: BTreeSet<&Path> = held.keys().chain(heard.keys()).collect();
+            for owner in owners {
+                let (old, new) = (held.get(owner).copied(), heard.get(owner).copied());
+                moved(model, owner, old, new, false, fx);
+            }
+            model.activities = heard;
+            return;
+        }
+        _ => return,
+    };
+    if let Some(heard) = &mut model.hearing {
+        match activity {
+            Some(activity) => heard.insert(owner, activity),
+            None => heard.remove(&owner),
+        };
+        return;
+    }
+    let old = model.activities.get(&owner).copied();
+    moved(model, &owner, old, activity, true, fx);
+    match activity {
+        Some(activity) => model.activities.insert(owner, activity),
+        None => model.activities.remove(&owner),
+    };
+}
+
+/// The session at `path` went from `old` to `new`, heard `live` or in a
+/// snapshot: a done or failed the user is not looking at is unseen, and
+/// news nudges them; one that moves on is no longer unseen.
+fn moved(
+    model: &mut Model,
+    path: &Path,
+    old: Option<Activity>,
+    new: Option<Activity>,
+    live: bool,
+    fx: &mut Vec<Effect>,
+) {
+    if old != new {
+        model.unseen.remove(path);
+    }
+    if !is_news(old, new, live) || !model.is_running_session(path) || looked_at(model, path) {
+        return;
+    }
+    let Some(new) = new else {
+        return;
+    };
+    if matches!(new, Activity::Done | Activity::Failed) {
+        model.unseen.insert(path.clone());
+    }
+    let session = model.label_of(path);
+    let text = match model.project_of(path) {
+        Some(project) => format!("{}/{session}: {}", model.label_of(&project), new.words()),
+        None => format!("{session}: {}", new.words()),
+    };
+    fx.push(Effect::Notify(text));
+}
+
+/// Whether the user is looking at `path`: the focus of the tab shown.
+fn looked_at(model: &Model, path: &Path) -> bool {
+    model.focus() == Some(path)
+}
+
+/// The focus of the tab shown is seen.
+fn look(model: &mut Model) {
+    if let Some(focus) = model.focus().cloned() {
+        model.unseen.remove(&focus);
+    }
+}
+
+/// Goes to the next session that calls the user, after the focus in label
+/// order, the first after the last: among those waiting, or with none, those
+/// done or failed unseen; as its panel row chosen.
+fn jump(model: &mut Model, fx: &mut Vec<Effect>) {
+    let sessions: Vec<(Path, Activity)> = model
+        .tree
+        .processes
+        .keys()
+        .filter_map(|path| Some((path.clone(), model.activity(path)?)))
+        .collect();
+    let waiting = sessions
+        .iter()
+        .filter(|(_, a)| *a == Activity::Waiting)
+        .map(|(path, _)| path.clone());
+    let unseen = sessions
+        .iter()
+        .filter(|(path, a)| a.calls() && model.is_unseen(path))
+        .map(|(path, _)| path.clone());
+    let waiting = model.ordered(waiting);
+    let calling = if waiting.paths().is_empty() {
+        model.ordered(unseen)
+    } else {
+        waiting
+    };
+    let calling = calling.paths();
+    let after = model.focus().cloned().and_then(|focus| {
+        let around = model.ordered(calling.iter().cloned().chain([focus.clone()]));
+        let at = around.paths().iter().position(|p| *p == focus)?;
+        around.paths()[at + 1..].first().cloned()
+    });
+    match after.or_else(|| calling.first().cloned()) {
+        Some(next) => choose_row(model, next, fx),
+        None => model.error = Some("no session needs you".into()),
     }
 }

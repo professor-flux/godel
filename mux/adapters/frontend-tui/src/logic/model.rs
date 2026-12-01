@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
-use mux::{Area, Arrangement, Layout, Name, Ordered, Tab, View, beside, settle};
+use mux::{
+    Activity, Area, Arrangement, Layout, Name, Ordered, Tab, View, beside, settle, standing,
+};
 use wire::Path;
 use workspaces::{
     Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
@@ -35,6 +37,8 @@ pub enum Op {
     WatchView,
     /// Workspaces' `watch` at `/`.
     WatchTree,
+    /// The hub's `subscribe` at `/`, for each session's `status`.
+    WatchStatus,
     /// The mux's `open` of a tab.
     Open(Path),
     /// The mux's `close` of a tab.
@@ -119,6 +123,8 @@ pub enum Held {
     Tree,
     /// The view watch.
     View,
+    /// The hub's subscription, for each session's `status`.
+    Status,
 }
 
 /// What reaches `step`.
@@ -138,6 +144,8 @@ pub enum Input {
     Watched(Event),
     /// What the view watch sent.
     Viewed(View),
+    /// What the hub's subscription sent.
+    Heard(hub::Event),
     /// What a call answered.
     Answer(Op, Reply),
     /// A held stream ended.
@@ -161,6 +169,9 @@ pub enum Effect {
     Wake(u64),
     /// Put this text on the user's clipboard.
     Copy(String),
+    /// Ring the user's terminal's bell, and ask it to show this text as a
+    /// notification.
+    Notify(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
 }
@@ -442,6 +453,14 @@ pub struct Model {
     /// The last label the tree watch sent for each node, kept after the
     /// node goes, so a name is shown as its label, never its path.
     pub(crate) labels: BTreeMap<Path, String>,
+    /// The activity the hub last held for each owner of a `status`.
+    pub(crate) activities: BTreeMap<Path, Activity>,
+    /// The activities a subscription is sending, until it is `Live`; none
+    /// while it is live.
+    pub(crate) hearing: Option<BTreeMap<Path, Activity>>,
+    /// The sessions whose done or failed came while the user was not looking
+    /// at them, until they are.
+    pub(crate) unseen: BTreeSet<Path>,
 }
 
 impl Model {
@@ -481,6 +500,9 @@ impl Model {
             asked: BTreeMap::new(),
             restarted: BTreeSet::new(),
             labels: BTreeMap::new(),
+            activities: BTreeMap::new(),
+            hearing: Some(BTreeMap::new()),
+            unseen: BTreeSet::new(),
         }
     }
 
@@ -681,6 +703,41 @@ impl Model {
     /// The status of the process at `path`, if the tree shows one.
     pub(crate) fn status(&self, path: &Path) -> Option<Status> {
         self.tree.processes.get(path).map(|p| p.status)
+    }
+
+    /// Whether the tree shows a running session at `path`.
+    pub(crate) fn is_running_session(&self, path: &Path) -> bool {
+        self.tree
+            .processes
+            .get(path)
+            .is_some_and(|p| p.kind == Kind::Session && p.status == Status::Running)
+    }
+
+    /// The activity of the session at `path`, as its own `status` says: none
+    /// while the hub's subscription is not live, for a session the tree does
+    /// not show running, and for one with no status.
+    pub fn activity(&self, path: &Path) -> Option<Activity> {
+        if self.hearing.is_some() || !self.is_running_session(path) {
+            return None;
+        }
+        self.activities.get(path).copied()
+    }
+
+    /// Whether the session at `path` is done or failed, and the user has not
+    /// looked at it since.
+    pub fn is_unseen(&self, path: &Path) -> bool {
+        self.unseen.contains(path)
+    }
+
+    /// The mark of `tab`: the most urgent standing of the sessions whose home
+    /// tab it is; none when none has an activity.
+    pub fn tab_activity(&self, tab: &Path) -> Option<Activity> {
+        self.tree
+            .processes
+            .keys()
+            .filter(|path| self.home(path) == *tab)
+            .filter_map(|path| Some(standing(self.activity(path)?, !self.is_unseen(path))))
+            .max()
     }
 
     /// The tab shown.
