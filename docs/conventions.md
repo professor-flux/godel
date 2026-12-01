@@ -12,7 +12,7 @@ The one blessed way each pattern that spans the parts is done. Each part's own
 | errors | `thiserror` in libraries, `anyhow` in `godel` only | a library's errors are part of its seam; only the binary may erase them |
 | logging | `tracing`; the subscriber is set up in `godel` only | libraries emit, the binary decides where it goes |
 | daemon | one user service, restarted when it stops: on Linux the systemd unit `godel/godel.service`, on macOS the launchd agent `godel/godel.plist`, each a template the binary carries | the user's service manager already supervises and restarts; godel adds no supervisor |
-| install | `godel install`, after building or downloading the binary, for a first install and every upgrade; `godel install <agent> [--remove]` for an agent's own config, as pure edits in `agents.rs` and one atomic writer (the whole file beside it, synced, renamed over it); a file that is not godel's is left alone, and what is godel's is known by a marker or by its command's form | one command wherever the binary lives, the service files stay the one source of how the daemon runs, and an install or a remove leaves the user's own entries as they were and no agent loading half a file |
+| install | the binary from `install.sh` (a release, checked against its `SHA256SUMS`, into a folder of the user's, plain POSIX `sh` so it runs before anything else is installed) or `cargo install`; then `godel install`, for a first install and every upgrade; `godel install <agent> [--remove]` for an agent's own config, as pure edits in `agents.rs` and one atomic writer (the whole file beside it, synced, renamed over it); a file that is not godel's is left alone, and what is godel's is known by a marker or by its command's form | one command wherever the binary lives, the service files stay the one source of how the daemon runs, and an install or a remove leaves the user's own entries as they were and no agent loading half a file |
 | codex's shared server | a hand-written WebSocket client over its Unix socket, in `godel`: one upgrade, masked text frames, the accept key unchecked because the socket is the user's own; it adds `base64` and tokio's `io-util` to `godel` | one thread started and named is the only call, so no WebSocket crate is needed, and only the user can reach the socket |
 | command line | wire's `Parts::read`, in `godel`, built from the calls' one description; no argument parser crate | the command line and any agent tools read words through one reader, never written twice |
 | serialization | `serde`, `serde_json` | the data on every seam is JSON |
@@ -92,8 +92,8 @@ godel/                        binary: wires cores to adapters; every OS process 
 
 ## Checks
 
-- **`scripts/check.sh` is the one gate:** formatting, lints, tests and `cargo
-  deny`, and it needs a running user service manager. Humans, hooks and agents all
+- **`scripts/check.sh` is the one gate:** formatting, lints, tests, `cargo
+  deny` and `shellcheck` over the shell scripts, and it needs a running user service manager. Humans, hooks and agents all
   run it, and CI runs it on every pull request and every push to `main`
   (`.github/workflows/check.yml`). Why: one command means everyone passes the same
   bar.

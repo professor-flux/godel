@@ -181,6 +181,26 @@ socket that answers and takes over one that does not (guards:
 its agent's harness reports, and once for each `godel guide`, and is not in the
 daemon.
 
+**Getting the binary.** `install.sh`, at the repository's root and run as
+`curl -fsSL …/install.sh | sh`, puts a release's `godel` in
+`$GODEL_INSTALL_DIR` or `~/.local/bin`, as the user, never as root. A release
+folder is `<base>/latest/download/` or, for `GODEL_VERSION`,
+`<base>/download/v<version>/`, where `<base>` is `GODEL_DOWNLOAD_URL` or the
+GitHub releases; its `SHA256SUMS` line for this machine's target names the
+archive and its checksum, so the latest needs no other lookup. It picks the
+target from `uname`, the arm64 build for an Intel shell under Rosetta, and
+refuses any platform without a release, pointing at `cargo install`
+(guards: `each_platform_gets_its_own_archive`,
+`an_unsupported_platform_is_refused`,
+`a_release_without_this_platforms_archive_is_refused`,
+`a_version_is_fetched_from_its_own_folder`). An archive whose checksum differs
+installs nothing (`a_checksum_mismatch_is_refused_and_installs_nothing`); the
+binary is moved in whole over the old one, so a running daemon keeps its own
+file (`an_install_replaces_the_binary_there`,
+`the_install_dir_is_honoured`). It names a folder not on `PATH` and prints
+the next steps (`the_next_steps_are_printed_and_a_folder_off_path_is_named`),
+and does not run `godel install` itself, which is the user's to run.
+
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to
 `~/Library/LaunchAgents/godel.plist`; `godel/godel.service` on Linux, to
@@ -226,8 +246,8 @@ takes them out; what each writes, and how, is the
 did not write is never replaced or removed, and each write is whole or none; any
 other agent exits 64 (`an_agent_godel_does_not_know_is_a_usage_error`).
 
-**Upgrading.** The user builds or downloads the new `godel` and runs
-`godel install`, which restarts the daemon; the build is the binary file's size
+**Upgrading.** The user builds the new `godel` or runs `install.sh` again,
+and runs `godel install`, which restarts the daemon; the build is the binary file's size
 and time, and holders keep
 every process running across it (invariant 1). Every connection starts by
 comparing builds, and a caller and a daemon of different builds make no call
