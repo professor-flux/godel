@@ -495,8 +495,9 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
    alone decides whether a process exists, runs or ends.
 3. **State.** An agent's state is what its bridge last published for it, in
    the session's topic `status`; godel never infers it from the screen. The
-   frontend marks each session with it and nudges the user when one needs them. A process that shows
-   more reads more topics, so godel never changes for new data.
+   frontend marks each session with it and nudges the user when one needs
+   them. A process that shows more reads more topics, so godel never changes
+   for new data.
 4. **Knowledge.** Processes publish data they own, or their project's, as a
    project's sessions share its memories; any process or pane with access
    subscribes to it.
@@ -525,6 +526,15 @@ agent, command ──▶ godel ──▶ hub                    publish, subscri
 6. **Cores are pure.** A part's core makes no effect and reads no fact except
    through its ports; every effect is an adapter's.
 
+**A part may read a topic a part above it publishes, through the hub.**
+Invariant 2 binds code and calls: the mux names no bridge crate and calls no
+bridge, yet its view reads the `status` topic each bridge publishes, as any
+reader of a topic does. The shape is the bridge's contract; the mux reads only
+its `state` and marks nothing for a state it does not know. Why: a topic is data
+in the one store, not a seam, so reading it adds no dependency; the drift it
+risks is caught where both parts are visible, by a godel test (the rules that
+span parts, below).
+
 | Invariant | Failure it prevents | Guard |
 |---|---|---|
 | 1 | an upgrade kills every running agent | workspaces tests `process_outlives_the_daemon`, `a_holder_of_another_version_keeps_its_process`; godel test `a_process_and_its_view_outlive_the_daemon` |
@@ -552,6 +562,7 @@ The rules that span parts, each guarded in the part that keeps it:
 | the board marks a session that is gone, and works before any bridge | planned: godel test `the_board_marks_a_gone_session` |
 | a process and its view outlive the daemon, while the view's shape is unchanged | godel test `a_process_and_its_view_outlive_the_daemon` |
 | a kept process outlives its holder | godel test `a_process_whose_holder_died_comes_back_saved` |
+| every bridge `status` reads as the mux's activity | godel test `every_bridge_status_reads_as_its_activity` |
 
 ## Open assumptions
 
