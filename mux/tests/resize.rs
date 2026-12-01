@@ -223,6 +223,91 @@ fn sizes_set_are_weights_in_cells() {
 }
 
 #[test]
+fn a_child_left_out_takes_the_mean_size_and_comes_back_with_room() {
+    // At 50 columns each third is 16, under 20, so `/c` is left out and
+    // `/a` and `/b` get 25 each.
+    let three = tiled(across(vec![
+        (1, pane("/a")),
+        (1, pane("/b")),
+        (1, pane("/c")),
+    ]));
+    let narrow = tab(20, 50);
+    assert_eq!(drawn(&three, "/c", narrow), None);
+    let edge = edges(&three, narrow).remove(0);
+    let dragged = drag(&three, &edge, 24 + 29, narrow);
+    // The drawn sizes in cells, and their mean for the one left out.
+    assert_eq!(
+        dragged,
+        tiled(across(vec![
+            (30, pane("/a")),
+            (20, pane("/b")),
+            (25, pane("/c")),
+        ]))
+    );
+    // Here the line is where the mouse left it, and `/c` still out.
+    assert_eq!(
+        drawn(&dragged, "/a", narrow).map(|a| a.cols.get()),
+        Some(30)
+    );
+    assert_eq!(drawn(&dragged, "/c", narrow), None);
+    // On a wider screen `/c` comes back, in proportion.
+    let wide = tab(20, 200);
+    assert_eq!(drawn(&dragged, "/a", wide).map(|a| a.cols.get()), Some(80));
+    assert_eq!(drawn(&dragged, "/c", wide).map(|a| a.cols.get()), Some(67));
+}
+
+#[test]
+fn a_split_dragged_with_a_child_left_out_can_still_shrink() {
+    // The three dragged at 50 columns, inside a child of an outer split: the
+    // outer line can take that child down to what draws its three panes.
+    let three = tiled(across(vec![
+        (1, pane("/a")),
+        (1, pane("/b")),
+        (1, pane("/c")),
+    ]));
+    let narrow = tab(20, 50);
+    let edge = edges(&three, narrow).remove(0);
+    let Some(inner) = drag(&three, &edge, 24 + 29, narrow).tiled else {
+        panic!("tiled");
+    };
+    let outer = tiled(across(vec![
+        (1, pane("/x")),
+        (1, down(vec![(1, inner), (1, pane("/y"))])),
+    ]));
+    let area = tab(20, 250);
+    let line = edges(&outer, area).remove(0);
+    let shrunk = drag(&outer, &line, 24 + 249, area);
+    assert_eq!(drawn(&shrunk, "/y", area).map(|a| a.cols.get()), Some(75));
+    assert!(drawn(&shrunk, "/c", area).is_some());
+}
+
+#[test]
+fn a_child_left_out_stays_out_on_the_screen_dragged() {
+    // `/c` is out only for its small weight; the mean of the drawn sizes
+    // would bring it back here, so it takes the most that keeps it out.
+    let lopsided = tiled(across(vec![
+        (20, pane("/a")),
+        (20, pane("/b")),
+        (1, pane("/c")),
+    ]));
+    let area = tab(20, 100);
+    assert_eq!(drawn(&lopsided, "/c", area), None);
+    let edge = edges(&lopsided, area).remove(0);
+    let dragged = drag(&lopsided, &edge, 24 + 51, area);
+    assert_eq!(drawn(&dragged, "/a", area).map(|a| a.cols.get()), Some(52));
+    assert_eq!(drawn(&dragged, "/c", area), None);
+    assert_eq!(
+        dragged,
+        tiled(across(vec![
+            (52, pane("/a")),
+            (48, pane("/b")),
+            (24, pane("/c")),
+        ]))
+    );
+    assert!(drawn(&dragged, "/c", tab(20, 200)).is_some());
+}
+
+#[test]
 fn a_key_moves_the_line_the_way_the_arrow_points() {
     let area = tab(20, 100);
     let cols = |arrangement: &Arrangement| drawn(arrangement, "/a", area).map(|a| a.cols.get());
@@ -389,7 +474,14 @@ proptest! {
         prop_assert_eq!(check(&Path::root(), &dragged), Ok(()));
         let before = layout(&Path::root(), None, Some(&arrangement), &all(&arrangement), area);
         let after = layout(&Path::root(), None, Some(&dragged), &all(&dragged), area);
-        prop_assert!(after.left <= before.left, "{} then {}", before.left, after.left);
+        // Every pane drawn before is drawn after: a drag leaves none out. One
+        // left out in a child that gains room may come back.
+        for (path, _) in &before.drawn {
+            prop_assert!(
+                after.drawn.iter().any(|(drawn, _)| drawn == path),
+                "{} is left out", path
+            );
+        }
         prop_assert_eq!(all(&dragged), all(&arrangement));
     }
 }

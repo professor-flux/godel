@@ -174,7 +174,8 @@ fn least(split: &Split, across: bool) -> u16 {
 /// the panes on each side allow: neither gets less than it needs to draw
 /// every pane in it, or than it has, if that is less. The split's weights
 /// become its children's sizes in cells, so it draws to the cell here and in
-/// proportion on any other screen; a child it leaves out for room takes 1.
+/// proportion on any other screen; a child it leaves out for room takes
+/// `left_out_weight`.
 /// Unchanged when the line does not move.
 pub fn drag(arrangement: &Arrangement, edge: &Edge, to: u16, area: Area) -> Arrangement {
     let unchanged = || arrangement.clone();
@@ -215,13 +216,32 @@ pub fn drag(arrangement: &Arrangement, edge: &Edge, to: u16, area: Area) -> Arra
     else {
         return unchanged();
     };
+    let left_out = left_out_weight(&sizes, total, least_pane(across));
     for (at, (weight, _)) in children.iter_mut().enumerate() {
         *weight = sizes
             .get(at)
             .and_then(|size| Weight::new(*size))
-            .unwrap_or(Weight::MIN);
+            .unwrap_or(left_out);
     }
     changed
+}
+
+/// The weight a child left out for room takes beside drawn children of
+/// `sizes` in cells, out of `total`, a pane needing `min`: their mean, so it
+/// comes back where there is room, but under what would draw it here, so the
+/// sizes just set stay as set. Its share beside them, `w·total / (total + w)`,
+/// is under `min` exactly when `w·(total − min) < min·total`.
+fn left_out_weight(sizes: &[u16], total: u16, min: u16) -> Weight {
+    let count = u32::try_from(sizes.len()).unwrap_or(u32::MAX).max(1);
+    let mean = u32::from(total) / count;
+    let most = match u32::from(total).checked_sub(u32::from(min)) {
+        Some(room) if room > 0 => (u32::from(min) * u32::from(total) - 1) / room,
+        _ => mean,
+    };
+    u16::try_from(mean.min(most))
+        .ok()
+        .and_then(Weight::new)
+        .unwrap_or(Weight::MIN)
 }
 
 /// `arrangement` with `pane` a step bigger or smaller by an arrow: for a tiled
