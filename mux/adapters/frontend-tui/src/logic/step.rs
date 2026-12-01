@@ -295,7 +295,7 @@ fn alt_arrow(key: &KeyEvent) -> Option<Direction> {
 /// Gives focus to the nearest pane in `direction`, sharing the most of its
 /// edge; from the leftmost pane, left is the panel, when it is shown.
 fn move_focus(model: &mut Model, direction: Direction) {
-    let layout = model.layout();
+    let layout = model.layout_with(None);
     let (Some(layout), Some(tab), Some(focus)) =
         (layout, model.shown.clone(), model.focus().cloned())
     else {
@@ -842,7 +842,17 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
             }
             model.shown = next;
         }
-        ('m', Some(_), _) => model.mode = Mode::Arrange,
+        ('m', Some(tab), _) => {
+            model.zoomed.remove(&tab);
+            model.mode = Mode::Arrange;
+        }
+        ('z', Some(tab), Some(focus)) => {
+            if model.zoom_of(&tab) == Some(&focus) {
+                model.zoomed.remove(&tab);
+            } else {
+                model.zoomed.insert(tab, focus);
+            }
+        }
         ('n', Some(tab), Some(focus)) => {
             let drawn = drawn(model);
             let at = drawn.iter().position(|p| *p == focus).map_or(0, |i| i + 1);
@@ -886,9 +896,9 @@ fn shown_row(model: &Model) -> usize {
         .unwrap_or(0)
 }
 
-/// The processes drawn in the tab shown, in label order.
+/// The processes the tab shown draws when it zooms none, in label order.
 fn drawn(model: &Model) -> Vec<Path> {
-    let drawn = model.layout().map(|l| l.drawn).unwrap_or_default();
+    let drawn = model.layout_with(None).map(|l| l.drawn).unwrap_or_default();
     model
         .ordered(drawn.into_iter().map(|(p, _)| p))
         .paths()
@@ -1504,6 +1514,7 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
     {
         arrange(model, &tab, Some(placed), fx);
     }
+    refocus(model);
     let layout: Vec<(Path, Area)> = model.layout().map(|l| l.drawn).unwrap_or_default();
     let resizes = in_use || layout != model.laid;
     model.laid.clone_from(&layout);
@@ -1578,7 +1589,14 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
             _ => {}
         }
     }
+}
 
+/// Keeps focus on a process the tab shown draws, as it draws them zooming
+/// none: what just arrived takes it, and one that leaves gives it to the next
+/// in label order. Then drops each zoom whose pane is no longer its tab's
+/// focus, or no longer drawn in the tab shown.
+fn refocus(model: &mut Model) {
+    let layout = model.layout_with(None).map(|l| l.drawn).unwrap_or_default();
     let drawn = model.ordered(layout.into_iter().map(|(p, _)| p));
     let drawn = drawn.paths();
     let arrived = model.arrived.take();
@@ -1602,11 +1620,15 @@ fn sync(model: &mut Model, in_use: bool, fx: &mut Vec<Effect>) {
                 })
                 .or(drawn.first().cloned());
             match next {
-                Some(next) => model.focus.insert(tab, next),
+                Some(next) => model.focus.insert(tab.clone(), next),
                 None => model.focus.remove(&tab),
             };
         }
     }
+    let focus = model.focus.clone();
+    model.zoomed.retain(|zoomed_tab, pane| {
+        focus.get(zoomed_tab) == Some(pane) && (*zoomed_tab != tab || drawn.contains(pane))
+    });
 }
 
 /// What the hub's subscription sent: of each `status`, the activity it holds,

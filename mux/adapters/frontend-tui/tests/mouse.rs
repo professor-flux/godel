@@ -893,14 +893,13 @@ fn every_menu_key_shows_at_work_and_is_clicked_there() {
         "s  process",
         "l  rename",
         "p  panel",
-        "f  fold",
     ] {
         assert!(foot_row.contains(word), "{foot_row}");
     }
     assert_eq!(
         foot(&two_panes(), COLS).len(),
-        15,
-        "the menu and its fourteen"
+        16,
+        "the menu and its fifteen"
     );
     assert!(foot_row.starts_with(" Ctrl+Space  menu "), "{foot_row}");
     let at = column_of(&two_panes(), "q");

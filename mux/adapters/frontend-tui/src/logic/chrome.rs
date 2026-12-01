@@ -73,6 +73,7 @@ const WORK_ITEMS: &[Item] = &[
     spare("c", "close"),
     spare("t", "tab"),
     spare("n", "pane"),
+    spare("z", "zoom"),
     spare("m", "arrange"),
     spare("r", "run"),
     spare("e", "end"),
@@ -90,6 +91,7 @@ pub const MENU_ITEMS: &[Item] = &[
     action("c", "close"),
     action("t", "tab"),
     action("n", "pane"),
+    action("z", "zoom"),
     action("m", "arrange"),
     action("r", "run"),
     action("e", "end"),
@@ -255,13 +257,23 @@ pub fn view_label(model: &Model) -> String {
     format!(" {} ", model.name())
 }
 
+/// The mark after a zoomed tab's label.
+pub const ZOOMED: &str = "[z]";
+
 /// A tab as the tab line shows it: its label, after the glyph of its
-/// mark when it has one, a blank each side.
+/// mark when it has one and before [`ZOOMED`] when it zooms a pane, a blank
+/// each side.
 pub fn tab_label(model: &Model, tab: &Path) -> String {
-    match model.tab_activity(tab) {
-        Some(activity) => format!(" {} {} ", activity.glyph(), model.label_of(tab)),
-        None => format!(" {} ", model.label_of(tab)),
-    }
+    let mark = model
+        .tab_activity(tab)
+        .map(|activity| format!("{} ", activity.glyph()))
+        .unwrap_or_default();
+    let zoom = if model.zoom_of(tab).is_some() {
+        format!(" {ZOOMED}")
+    } else {
+        String::new()
+    };
+    format!(" {mark}{}{zoom} ", model.label_of(tab))
 }
 
 /// Each tab with its first column and its columns, on the tab line after the

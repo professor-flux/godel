@@ -426,6 +426,9 @@ pub struct Model {
     /// Whether `/` was opened, for want of a tab to show, since the last view.
     pub(crate) root_asked: bool,
     pub(crate) focus: BTreeMap<Path, Path>,
+    /// The pane each tab zooms: drawn over the whole tab while it is the
+    /// tab's focus and its layout draws it.
+    pub(crate) zoomed: BTreeMap<Path, Path>,
     /// The session last chosen in each tab, to seat while it is there.
     pub(crate) seats: BTreeMap<Path, Path>,
     /// The agent the next new session offers first: the last one started.
@@ -501,6 +504,7 @@ impl Model {
             showing: None,
             root_asked: false,
             focus: BTreeMap::new(),
+            zoomed: BTreeMap::new(),
             seats: BTreeMap::new(),
             agent: Agent::FIRST,
             sessions_seen: BTreeSet::new(),
@@ -902,12 +906,20 @@ impl Model {
     }
 
     /// The lines the tab shown draws between its tiled panes, where a drag
-    /// grips them.
+    /// grips them: none while it is zoomed.
     pub fn edges(&self) -> Vec<Edge> {
-        self.shown
-            .as_ref()
-            .map(|tab| mux::edges(&self.current(tab), self.area()))
-            .unwrap_or_default()
+        match self.shown.as_ref() {
+            Some(tab) if self.zoom_of(tab).is_none() => mux::edges(&self.current(tab), self.area()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The pane `tab` zooms: the one it was asked to, while it is the tab's
+    /// focus.
+    pub fn zoom_of(&self, tab: &Path) -> Option<&Path> {
+        self.zoomed
+            .get(tab)
+            .filter(|pane| self.focus.get(tab) == Some(*pane))
     }
 
     /// The arrangement of the tab shown with `new` beside the focus; none for
@@ -962,8 +974,22 @@ impl Model {
         Some(gutters(laid, area))
     }
 
-    /// The layout of the tab shown.
+    /// The layout of the tab shown: while it zooms a pane its layout draws,
+    /// that pane alone over the whole tab.
     pub fn layout(&self) -> Option<Layout> {
-        self.layout_with(None)
+        let laid = self.layout_with(None)?;
+        let zoomed = self
+            .shown
+            .as_ref()
+            .and_then(|tab| self.zoom_of(tab))
+            .filter(|pane| laid.drawn.iter().any(|(drawn, _)| drawn == *pane));
+        Some(match zoomed {
+            Some(pane) => Layout {
+                drawn: vec![(pane.clone(), self.area())],
+                floating: 0,
+                left: 0,
+            },
+            None => laid,
+        })
     }
 }

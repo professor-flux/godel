@@ -152,6 +152,7 @@ Frontend {
 
 Model  { name : Name, view : View, tree : Tree, shown : Path?,
          arranging : Path ↦ Arrangement?, focus : Path ↦ Path,
+         zoomed : Path ↦ Path,
          seats : Path ↦ Path, agent : Agent,
          pending : Path?, screens : Screens,
          mode : Mode, menu : ℕ, panel : Panel, selection : Selection?,
@@ -181,6 +182,8 @@ TermSize { rows : ℕ, cols : ℕ }
 |---|---|
 | `shown` | the tab this frontend shows; each frontend has its own, so two frontends of one view show tabs independently |
 | `focus` | for each tab, the process that receives the user's keys while the tab is shown; this frontend's alone |
+| `zoomed` | for each tab, the pane the user zoomed in it, which it zooms while that pane is the tab's focus; dropped when the focus moves off it, when the tab shown no longer draws it, on `Zoom` again and on `Arrange`; this frontend's alone, and not kept past it |
+| zoom | a tab zooming a pane its layout draws lays out that pane alone over its whole area, with no line, border or count of what is left out; its other panes keep their places, undrawn |
 | `seats` | for each tab, the session last chosen in it, by a panel row, by `NewSession` or by its tab giving way; this frontend's alone |
 | `agent` | the agent the next `NewSession` offers first: that of the last session this frontend asked to start, `claude` until it asks; an agent chosen and then cancelled is not kept; this frontend's alone, and not kept past it |
 | `Agent` | an agent a session runs, of a fixed list in the frontend, `claude` then `pi`, the only agents the frontend offers |
@@ -203,7 +206,7 @@ TermSize { rows : ℕ, cols : ℕ }
 | `opened` | the folder `godel` was opened from, a workspaces `Folder`, which fills in a new project's |
 | `Screens` | the frontend's copy of the screen of every process it draws, at that process's size |
 | `Mode` | what the next key means: work, a menu item after the prefix, moving in the panel, arranging the tab shown, sizing its pane in focus, a line typed at the foot for a new project, session or process or a new label, the agent of a new session, chosen at the foot, or a list to confirm |
-| action | what the user asks of the frontend, by a menu item chosen by its letter, by arrows and Enter, or by a click at the foot: `NewProject`, `NewSession`, `Start`, `Rename`, `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Arrange`, `Run`, `End`, `Jump` or `Quit`; `step` reads each from its letter |
+| action | what the user asks of the frontend, by a menu item chosen by its letter, by arrows and Enter, or by a click at the foot: `NewProject`, `NewSession`, `Start`, `Rename`, `Panel`, `Fold`, `Close`, `NextTab`, `NextPane`, `Zoom`, `Arrange`, `Run`, `End`, `Jump` or `Quit`; `step` reads each from its letter |
 | `Op` | a mux or workspaces call, made as the frontend's caller |
 | `Reply` | what an `Op` answered: its value, the refusal its part names, `Failed`, or, for the status watch alone, `Mismatched`: a hub of another build; any other daemon of another build is the input `Mismatched` |
 | `Watched`, `Viewed`, `Heard` | an event from the tree watch; a view from the view watch; an event of the hub's subscription |
@@ -219,7 +222,7 @@ TermSize { rows : ℕ, cols : ℕ }
   the key after it, Alt with an arrow, or typed in the panel, arrange or resize
   mode, a line or a confirmation. The foot bar
   shows the keys the mode accepts but the arrows and Enter on the menu, the
-  panel's left and right, and Alt with an arrow, on any terminal of 28 columns or
+  panel's left and right, and Alt with an arrow, on any terminal of 30 columns or
   more; after the prefix the frontend takes one
   as an action; the prefix twice sends the prefix itself.
 - **Every key the foot names can be clicked,** so no key needs remembering; the
@@ -294,7 +297,7 @@ one.
 
 | guarantee | statement | guard |
 |---|---|---|
-| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, from the left edge, or against the right beside an error, a line or a confirmation; in `Work` the menu's key leads, then the menu's own keys, in the menu's order, while they fit, each of which can be clicked or pressed after the prefix; which fit on any terminal of 28 columns or more, the width of the prefix foot's keys, the widest mode's; the work foot with every key's words fits 157 columns; an error outranks the words; the keys outrank a typed line and its label: a line too long for its room shows its end, by columns, its label gives up its end to it, marked with an ellipsis, but keeps up to half the room, and the cursor never lies on the keys. A tab that draws nothing says what to press: in a project's tab to start a session, and elsewhere to make a project; or, when it hides processes, how to bring one back, by the panel if it shows or by the keys that show it. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_28_columns`, `the_whole_work_foot_fits_157_columns`, `the_spare_keys_of_a_narrow_foot_give_way_and_its_menu_stays`, `every_menu_key_shows_at_work_and_is_clicked_there`, `the_spare_keys_at_work_are_the_menu`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back`, `a_wide_typed_line_keeps_off_the_keys`, `a_long_typed_line_keeps_the_start_of_its_label`, `a_cut_label_ends_in_an_ellipsis` |
+| **The foot bar is always drawn** | Every frame shows the keys the mode accepts, each with its words while they fit, in order, and the rest keys alone, from the left edge, or against the right beside an error, a line or a confirmation; in `Work` the menu's key leads, then the menu's own keys, in the menu's order, while they fit, each of which can be clicked or pressed after the prefix; which fit on any terminal of 30 columns or more, the width of the prefix foot's keys, the widest mode's; the work foot with every key's words fits 166 columns; an error outranks the words; the keys outrank a typed line and its label: a line too long for its room shows its end, by columns, its label gives up its end to it, marked with an ellipsis, but keeps up to half the room, and the cursor never lies on the keys. A tab that draws nothing says what to press: in a project's tab to start a session, and elsewhere to make a project; or, when it hides processes, how to bring one back, by the panel if it shows or by the keys that show it. | `the_foot_bar_is_always_drawn`, `a_narrow_foot_bar_keeps_every_key`, `a_narrow_arrange_foot_keeps_every_key`, `the_widest_foot_fits_30_columns`, `the_whole_work_foot_fits_166_columns`, `resize_mode_names_its_keys_and_each_is_pressed`, `the_spare_keys_of_a_narrow_foot_give_way_and_its_menu_stays`, `every_menu_key_shows_at_work_and_is_clicked_there`, `the_spare_keys_at_work_are_the_menu`, `a_foot_keeps_its_words_for_the_keys_that_fit`, `an_error_outranks_the_foots_words`, `an_empty_tab_says_what_to_press`, `an_all_hidden_tab_says_how_to_bring_one_back`, `a_wide_typed_line_keeps_off_the_keys`, `a_long_typed_line_keeps_the_start_of_its_label`, `a_cut_label_ends_in_an_ellipsis` |
 | **The panel shows the tree** | Unless hidden, every frame shows the tree, as many rows as the panel has room for and always the row marked, with sessions marked and folds kept: `/` and its plain processes, then each project with what is in it, then, under a heading that is no row, the sessions at workspaces' old level ([workspaces §4](../../workspaces/docs/design.md#4-open-assumptions)), each list in label order. | `the_panel_shows_the_tree`, `the_panel_lists_projects_with_their_sessions_by_label`, `a_click_on_a_panel_row_focuses_opens_or_folds`, `the_panel_selection_stays_on_its_row` |
 | **Tabs are projects** | Once the tree is live, the tab row draws `/`, when it is open, and the tabs of projects, in the order opened; no tab of a session or process is drawn. A tab the tree shows as a process gives way to its home tab: the frontend opens the home tab, unless the view holds it, then closes the process's, and shows the home tab with the session seated, if it showed the process's; a frontend that did not show it does not move. Two frontends giving way at once leave the home tab once, and the second's `NoTab` shows nothing; a close that fails is made again with the next view, not before. | `the_tab_row_draws_only_projects`, `a_session_tab_gives_way_to_its_projects`, `a_give_way_moves_no_frontend_that_was_not_showing_it`, `a_second_frontends_give_way_is_harmless`, `a_failed_give_way_is_made_again_with_the_next_view` |
 | **A tab draws its own** | A project's tab, or `/`'s, draws the plain processes directly under it, and its seat with every process below the seat, the seat leading; no other session, and nothing of one. | `a_tab_draws_its_own`, `a_project_tab_draws_its_board_and_its_seat`, `a_tab_seats_its_first_session_until_one_is_chosen`, `the_seat_falls_to_the_next_session_when_it_ends` |
@@ -322,6 +325,7 @@ one.
 | **A new process is placed** | A process the user starts in an arranged tab is tiled beside the focus and stored, but for a new session that takes a seat's place, which stores nothing, if that tab is still shown when it arrives; one that arrives otherwise is drawn at the end and stored at the next `arrange`; a path gone from the tree is not stored again. | `a_process_started_in_an_arranged_tab_goes_beside_the_focus`, `no_tiled_focus_goes_to_the_end_of_the_root`, `a_process_that_arrives_after_a_tab_switch_is_not_stored_in_the_new_tab`, `another_screens_process_is_stored_at_the_next_arrange`, `a_path_gone_from_the_tree_is_not_stored_again` |
 | **A hidden pane is not drawn and comes back from the panel** | A hidden process has no pane and no attach, and its row in the panel is quiet. Its row chosen tiles it again in its home tab, beside the focus, or at the end when nothing tiled is in focus. | `a_hidden_pane_is_not_attached`, `a_hidden_row_is_quiet`, `a_hidden_pane_comes_back_from_the_panel`, `a_hidden_pane_comes_back_at_the_end_with_nothing_in_focus`, `a_hidden_pane_comes_back_at_the_end_when_no_tile_is_in_focus`, `a_hidden_session_comes_back_from_its_row`, `a_pane_hidden_elsewhere_moves_focus` |
 | **A float lies over the tiles** | `f` floats the tiled pane in focus and tiles the floating one, and an arrow nudges a floating pane and moves a tiled one. Tiled panes draw first, then floats in order with the focus last, so a tiled pane never covers a float, not even by half a wide character, and a float's border goes under the floats above it. A float and its border replace the cells under them, taking none of their colours or attributes. A border is `QUIET`, or `ACCENT` on the focus. A tiled focus's cursor is not drawn on a cell of any float or its border. A float is focused, keyed and attached as any pane is, and its process is the size of its inside. | `f_floats_then_tiles_the_focus`, `arrows_nudge_a_float_and_move_a_tile`, `the_focused_float_draws_on_top`, `a_tiled_focus_stays_under_the_floats`, `a_tiled_focus_loses_its_cursor_under_a_float`, `a_focused_float_keeps_its_cursor`, `a_float_takes_no_attribute_from_the_tile_under_it`, `a_float_takes_no_attribute_from_the_float_under_it`, `chrome_uses_ansi_colours`, `a_float_cuts_the_wide_characters_under_its_edges`, `a_float_on_any_small_terminal_draws`, `a_float_gets_its_inside_as_its_size`, `a_float_takes_keys_and_focus_like_any_pane` |
+| **A zoom fills the tab, and gives the layout back** | `Zoom` makes the tab shown zoom its focus: that pane alone is drawn, over the tab's whole area, and its process resized to it; the other panes are not drawn, so not attached, and nothing is stored. `Zoom` again, the focus moving to another pane by any of the user's ways, the layout no longer drawing the pane, or `Arrange`, gives the layout back, the others attached again and every process resized to its area; the focus coming back does not zoom again. A tab zooming a pane has ` [z]` after its label, shown or not, and keeps its zoom while another tab is shown. While zoomed, no line is gripped. `Zoom` is a menu key, at the foot, clicked or reached by the menu's arrows. | `z_zooms_the_focus_over_the_whole_tab`, `z_again_restores_the_layout`, `focusing_another_pane_restores_the_layout`, `a_layout_change_that_removes_the_pane_restores_the_layout`, `a_zoomed_tab_is_marked_and_keeps_its_zoom`, `zoom_is_a_menu_key_and_its_foot_item_is_clicked` |
 | **Focus stays on screen** | The process in focus is always one drawn in the tab shown, or none when the tab draws nothing; when it leaves, the next drawn after its label takes focus. | `focus_moves_when_its_process_leaves`, `a_gone_node_keeps_its_label` |
 | **End asks first** | `End` makes no call until the user confirms the list of projects and processes it ends. | `end_waits_for_confirmation` |
 | **Only End ends** | No action but `End`, from the focus or the panel, makes a call that ends a process. Serves invariant 5. | `only_end_ends_a_process`, `the_panel_opens_ends_and_leaves`, `the_panel_opens_and_ends_a_project` |
@@ -474,7 +478,7 @@ longer drawn is detached.
 | the user looks at a session | it leaves `unseen`; so does one whose activity changes |
 | `Jump` | as **`Jump` goes to who needs the user** says; with none, the foot says `no session needs you` |
 | the prefix is pressed, or the foot's `Ctrl+Space` clicked | the foot bar shows the menu, on its first item: a letter does its item, arrows walk it and Enter does the item they are on, a click does the one clicked, and any other key cancels |
-| Alt with an arrow | focuses the nearest pane that way sharing part of an edge; left of the leftmost pane moves into the panel, when it is shown |
+| Alt with an arrow | focuses the nearest pane that way sharing part of an edge, as the tab draws its panes zooming none; left of the leftmost pane moves into the panel, when it is shown |
 | a press on a tab | shows it |
 | a press on a panel row | as Enter on it; on its fold mark it folds or unfolds |
 | a press on a float's border | gives it focus, and selects nothing; a drag after it moves the sides pressed, one or a corner's two, by `stretch`, asking `arrange` with each change, until the release |
@@ -493,9 +497,10 @@ longer drawn is detached.
 | the tree, once live, shows a tab's path as a process's | opens its home tab, unless the view holds it, then calls `close` on the process's tab, dropping a `NoTab` answer; when this frontend showed the process's tab, seats the session the process is or is in, if any, in the home tab, focuses the process, and shows that tab; once per tab while the view holds it, and again with the next view after a close that fails. No `open`'s answer moves a frontend: one shows the tab it waits for once a watched view holds it, so a frontend not showing the process's tab stays where it was |
 | the tree watch sends a path's end, and the view holds its tab | calls `close`; a `NoTab` answer is dropped |
 | `Close` | calls `close` on the shown tab |
-| `Arrange` | with a tab shown, enters mode `Arrange`, with or without a process in focus. Arrows move the process in focus, by `nudge` when it floats and by `move_pane` when it is tiled, `h` hides it and stays in the mode, `f` floats it, or tiles it if it floats, `r` enters `Resize`, `d` puts the tab back to its default, Esc leaves; any other key is dropped. A change starts from the tab's arrangement settled to the processes now, or from `adopt` on a default tab, and is asked of the mux by `arrange` at once, so the next key builds on it before the view comes back; a change that changes nothing makes no call |
+| `Arrange` | with a tab shown, ends its zoom and enters mode `Arrange`, with or without a process in focus. Arrows move the process in focus, by `nudge` when it floats and by `move_pane` when it is tiled, `h` hides it and stays in the mode, `f` floats it, or tiles it if it floats, `r` enters `Resize`, `d` puts the tab back to its default, Esc leaves; any other key is dropped. A change starts from the tab's arrangement settled to the processes now, or from `adopt` on a default tab, and is asked of the mux by `arrange` at once, so the next key builds on it before the view comes back; a change that changes nothing makes no call |
 | `Resize` | arrows `resize` the process in focus, from what a change in `Arrange` starts from, and ask the mux at once; a change of nothing makes no call; Enter and Esc leave to `Work`; any other key is dropped |
-| `NextTab`, `NextPane` | shows the next tab, in the view's order, or focuses the next drawn process, in label order, the first after the last |
+| `NextTab`, `NextPane` | shows the next tab, in the view's order, or focuses the next process the tab draws zooming none, in label order, the first after the last |
+| `Zoom` | with a process in focus, makes the tab shown zoom it, or, when it zooms it, zoom nothing; lays out again as any layout change does |
 | `Start` | reads one line at the foot, for a process in the shown tab, split into words as a shell would, without running one: the first word is the new process's label, the rest its command, with no variables added. A label that is not one, a line that cannot be split, or one with no command, is shown as such and starts nothing. Starts the process below the seat when the focus is the seat or a process below it, and otherwise below the tab shown's path, at the size of its area, laid out by its label, if the tab shown would draw it, and otherwise at workspaces' default size; once `start` answers, holds the path it drew as `pending`, and gives it focus once the tree shows it, if the tab shown draws it |
 | `Run` | calls `run` on the process in focus when it is saved or has exited, at the size of its area |
 | `End` | says the label of the process in focus, or of the project or process selected in the panel, and how many are below it, and calls `end` only once the user confirms |
@@ -538,10 +543,10 @@ longer drawn is detached.
   panel shown, a tab with a seat has no room for its right third, so the board,
   the other plain processes and the seat's own are left out and counted; `Fold`
   gives the columns back.
-- **The foot bar has one row:** the keys alone fit on a terminal of 28 columns or
+- **The foot bar has one row:** the keys alone fit on a terminal of 30 columns or
   more, and the words beside them take the room left, for as many leading keys as
-  fit; on a terminal under 157 columns the work foot's last words give way.
-- **A terminal under 28 columns cuts the foot:** the last keys of the widest
+  fit; on a terminal under 166 columns the work foot's last words give way.
+- **A terminal under 30 columns cuts the foot:** the last keys of the widest
   mode's foot are lost; narrower modes lose theirs at their own widths.
 - **A folder `godel` cannot read stops it at the start,** since a new project's
   folder is filled in from it.
@@ -651,7 +656,11 @@ longer drawn is detached.
 - **The frontend gives alternate scroll back on, whatever it was before.**
 - **A frontend's shown tab and focus are not kept;** a frontend started again
   shows the first tab, with focus on the first process in label order.
-- **Zooming a pane, and layout rules processes ask for, are deferred.**
+- **Layout rules processes ask for are deferred.**
+- **A zoom is not kept:** a frontend started again zooms nothing, and another
+  frontend of the view draws the tab as it is arranged.
+- **The panes a zoom does not draw are detached,** as any pane not drawn is,
+  so their history starts again when the zoom ends.
 - **A tab with many processes leaves some out;** `h` sets a pane aside.
 - **A size the user sets is in cells of the screen it was set on:** another
   screen draws it in proportion, so a pane that had just its minimum there may
