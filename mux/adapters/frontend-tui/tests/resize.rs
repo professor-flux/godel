@@ -291,3 +291,100 @@ fn resize_mode_moves_a_floats_right_and_bottom_border() {
     let float = &arranged(&effects)[0].floating[0];
     assert_eq!((float.rows.get(), float.cols.get()), (6, 20));
 }
+
+/// `/a` to `/d` side by side in tab `/`, as the default lays them out.
+fn four_panes() -> Model {
+    feed(two_panes(), [process("/c"), process("/d")])
+}
+
+/// The column of the line after the `after`th pane of the root split.
+fn line_after(model: &Model, after: usize) -> u16 {
+    model
+        .edges()
+        .into_iter()
+        .find(|e| e.split.is_empty() && e.after == after)
+        .expect("a line")
+        .at
+}
+
+#[test]
+fn a_grip_lets_go_when_a_pane_ends_mid_drag() {
+    let model = four_panes();
+    let at = line_after(&model, 1);
+    let (model, effects) = step(model, press(at, 5));
+    assert!(arranged(&effects).is_empty());
+    let (model, effects) = step(model, dragged(at + 2, 5));
+    assert_eq!(arranged(&effects).len(), 1, "the b|c line moves");
+    // `/a` ends: the line after the second pane is now c|d's.
+    let model = feed(model, [Input::Watched(Event::Ended(p("/a")))]);
+    let before = model.layout().expect("a layout").drawn;
+    let (model, effects) = step(model, dragged(at + 6, 5));
+    assert!(arranged(&effects).is_empty(), "{effects:?}");
+    assert_eq!(model.layout().expect("a layout").drawn, before);
+    // The release ends nothing more, and a new press grips again.
+    let (model, _) = step(model, release(at + 6, 5));
+    let at = line_after(&model, 0);
+    let (_, effects) = step(feed(model, [press(at, 5)]), dragged(at + 2, 5));
+    assert_eq!(arranged(&effects).len(), 1);
+}
+
+#[test]
+fn a_grip_lets_go_when_another_arrangement_lands() {
+    let model = four_panes();
+    let at = line_after(&model, 0);
+    let model = feed(model, [press(at, 5)]);
+    // Another frontend's arrangement puts `/d` first.
+    let model = feed(
+        model,
+        [view_of(
+            serde_json::json!({ "tabs": [{ "path": "/", "arrangement": {
+                "tiled": { "Across": [[1, { "Pane": "/d" }], [1, { "Pane": "/a" }],
+                                      [1, { "Pane": "/b" }], [1, { "Pane": "/c" }]] },
+                "floating": [],
+                "hidden": [],
+            }}]}),
+        )],
+    );
+    let (_, effects) = step(model, dragged(at + 4, 5));
+    assert!(arranged(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_grip_lets_go_when_the_zoom_the_mode_or_the_terminal_changes() {
+    for keys in [
+        vec![Input::Key(PREFIX), letter('z')],
+        vec![Input::Key(PREFIX), letter('m')],
+    ] {
+        let model = two_panes();
+        let model = feed(model, [press(61, 5)]);
+        let model = feed(model, keys);
+        let (_, effects) = step(model, dragged(71, 5));
+        assert!(arranged(&effects).is_empty(), "{effects:?}");
+    }
+    // The terminal resized moves every line.
+    let model = feed(
+        two_panes(),
+        [
+            press(61, 5),
+            Input::Resized(TermSize {
+                rows: ROWS,
+                cols: COLS + 20,
+            }),
+        ],
+    );
+    let (_, effects) = step(model, dragged(71, 5));
+    assert!(arranged(&effects).is_empty(), "{effects:?}");
+    // A float's border, too.
+    let model = with_a_float();
+    let model = feed(
+        model,
+        [
+            press(33, 7),
+            Input::Key(PREFIX),
+            letter('m'),
+            code(KeyCode::Esc),
+        ],
+    );
+    let (_, effects) = step(model, dragged(30, 2));
+    assert!(arranged(&effects).is_empty(), "{effects:?}");
+}

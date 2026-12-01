@@ -90,7 +90,14 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         Input::Key(key) => {
             clear_error(&mut model);
             model.selection = None;
+            let laid = model.laid();
             on_key(&mut model, key, &mut fx);
+            // A key that changes the mode, the zoom or the arrangement lets go
+            // of a line or a border, even if a later one puts it back.
+            if matches!(model.grip, Some(Grip::Line(..) | Grip::Float(..))) && model.laid() != laid
+            {
+                model.grip = None;
+            }
         }
         Input::Mouse(mouse) => on_mouse(&mut model, mouse, &mut fx),
         Input::Paste(text) => on_paste(&mut model, &text, &mut fx),
@@ -354,7 +361,7 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                         report(model, &path, &mouse, fx);
                         return;
                     }
-                    Some(Grip::Selecting | Grip::Line(_) | Grip::Float(..)) => return,
+                    Some(Grip::Selecting | Grip::Line(..) | Grip::Float(..)) => return,
                     None if !matches!(at, Spot::Pane(_)) => return,
                     None => {}
                 }
@@ -376,13 +383,13 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                     drag_selection(model, &mouse, released, fx);
                     MouseButton::Left
                 }
-                Some(grip @ (Grip::Line(_) | Grip::Float(..))) if button == MouseButton::Left => {
+                Some(grip @ (Grip::Line(..) | Grip::Float(..))) if button == MouseButton::Left => {
                     if !released {
                         drag_grip(model, grip, &mouse, fx);
                     }
                     MouseButton::Left
                 }
-                Some(Grip::Selecting | Grip::Line(_) | Grip::Float(..)) | None => return,
+                Some(Grip::Selecting | Grip::Line(..) | Grip::Float(..)) | None => return,
             };
             if released && button == began {
                 model.grip = None;
@@ -452,13 +459,13 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
                 model.mode = Mode::Work;
             }
             let sides = sides_at(model, &path, mouse);
-            model.grip = Some(Grip::Float(path, sides));
+            model.grip = model.laid().map(|laid| Grip::Float(path, sides, laid));
         }
         Spot::Line(edge) => {
             if !sizing(model) {
                 model.mode = Mode::Work;
             }
-            model.grip = Some(Grip::Line(edge));
+            model.grip = model.laid().map(|laid| Grip::Line(edge, laid));
         }
         Spot::Nothing => {
             if matches!(model.mode, Mode::Prefix | Mode::InPanel) {
@@ -489,24 +496,41 @@ fn sides_at(model: &Model, path: &Path, mouse: &MouseEvent) -> Sides {
 }
 
 /// A drag of a line or a float's border: it follows the mouse, and the tab's
-/// arrangement is asked of the mux as each change is made.
+/// arrangement is asked of the mux as each change is made. Once the tab is
+/// laid out other than as the grip holds it, the grip lets go.
 fn drag_grip(model: &mut Model, grip: Grip, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
-    let Some(tab) = model.shown.clone() else {
+    let (Some(tab), Some(now)) = (model.shown.clone(), model.laid()) else {
+        model.grip = None;
         return;
     };
+    let held = match &grip {
+        Grip::Line(_, laid) | Grip::Float(_, _, laid) => laid,
+        Grip::Process(..) | Grip::Selecting => return,
+    };
+    if *held != now {
+        model.grip = None;
+        return;
+    }
     let from = current(model, &tab);
     let area = model.area();
     let to = match &grip {
-        Grip::Line(edge) => {
+        Grip::Line(edge, _) => {
             let at = if edge.across { mouse.column } else { mouse.row };
             drag(&from, edge, at, area)
         }
-        Grip::Float(path, sides) => stretch(&from, path, *sides, mouse.row, mouse.column, area),
+        Grip::Float(path, sides, _) => stretch(&from, path, *sides, mouse.row, mouse.column, area),
         Grip::Process(..) | Grip::Selecting => return,
     };
-    if to != from {
-        arrange(model, &tab, Some(to), fx);
+    if to == from {
+        return;
     }
+    arrange(model, &tab, Some(to), fx);
+    // The grip holds the tab as its own drag lays it out.
+    model.grip = match (grip, model.laid()) {
+        (Grip::Line(edge, _), Some(laid)) => Some(Grip::Line(edge, laid)),
+        (Grip::Float(path, sides, _), Some(laid)) => Some(Grip::Float(path, sides, laid)),
+        _ => None,
+    };
 }
 
 /// A foot item pressed.

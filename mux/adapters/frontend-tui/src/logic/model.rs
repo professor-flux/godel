@@ -287,10 +287,25 @@ pub(crate) enum Grip {
     Process(Path, MouseButton),
     /// To the selection.
     Selecting,
-    /// To this line between tiled panes, which follows the mouse.
-    Line(Edge),
-    /// To these sides of this float's border, which follow the mouse.
-    Float(Path, Sides),
+    /// To this line between tiled panes, which follows the mouse while the
+    /// tab is laid out as when it was gripped.
+    Line(Edge, Laid),
+    /// To these sides of this float's border, which follow the mouse while
+    /// the tab is laid out as when it was gripped.
+    Float(Path, Sides, Laid),
+}
+
+/// How the tab shown is laid out, as a grip of a line or a border holds it:
+/// when any of it changes, from this frontend or another, a pane ending or
+/// the terminal resized, the line or border it names may be another's, so
+/// the grip lets go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Laid {
+    tab: Path,
+    arrangement: Arrangement,
+    area: Area,
+    zoom: Option<Path>,
+    mode: Mode,
 }
 
 /// What a pane shows of its process.
@@ -903,6 +918,18 @@ impl Model {
             Some(arrangement) => settle(&arrangement, tab, &processes),
             None => mux::adopt(tab, self.seat_of(tab).as_ref(), &processes),
         }
+    }
+
+    /// How the tab shown is laid out now, for a grip to hold.
+    pub(crate) fn laid(&self) -> Option<Laid> {
+        let tab = self.shown.clone()?;
+        Some(Laid {
+            arrangement: self.current(&tab),
+            area: self.area(),
+            zoom: self.zoom_of(&tab).cloned(),
+            mode: self.mode.clone(),
+            tab,
+        })
     }
 
     /// The lines the tab shown draws between its tiled panes, where a drag
