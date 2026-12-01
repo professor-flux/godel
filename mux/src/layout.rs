@@ -196,35 +196,36 @@ fn tile_children(
     }
 }
 
-/// Each child's offset and size in `total` cells: `weight × unit`, where `unit`
-/// is `total` over the weights, the remainder going to the last. While a
-/// child's size before the remainder is under `min` and more than one is left,
-/// the last goes and the split runs again. Testing it before the remainder is
-/// the default rule's test, so an adopted tab leaves out the same panes.
-fn shares(total: u16, children: &[(Weight, Split)], min: u16) -> Vec<(u16, u16)> {
-    let unit = |kept: &[(Weight, Split)]| {
-        let sum: u32 = kept.iter().map(|(weight, _)| u32::from(weight.get())).sum();
-        u32::from(total) / sum.max(1)
-    };
-    let fits = |kept: &[(Weight, Split)]| {
-        let unit = unit(kept);
-        let under = |(weight, _): &(Weight, Split)| u32::from(weight.get()) * unit < u32::from(min);
-        !kept.iter().any(under)
+/// Each child's offset and size in `total` cells: its nominal share,
+/// `⌊weight × total / Σweights⌋`, the remainder going to the last. While a
+/// child's nominal share is under `min` and more than one is left, the last
+/// goes and the split runs again. Testing it before the remainder is the
+/// default rule's test, so an adopted tab leaves out the same panes.
+pub(crate) fn shares(total: u16, children: &[(Weight, Split)], min: u16) -> Vec<(u16, u16)> {
+    let nominal = |kept: &[(Weight, Split)]| -> Vec<u16> {
+        let sum: u64 = kept.iter().map(|(weight, _)| u64::from(weight.get())).sum();
+        kept.iter()
+            .map(|(weight, _)| {
+                let share = u64::from(weight.get()) * u64::from(total) / sum.max(1);
+                u16::try_from(share).unwrap_or(total)
+            })
+            .collect()
     };
 
     let mut kept = children;
-    while kept.len() > 1 && !fits(kept) {
+    while kept.len() > 1 && nominal(kept).iter().any(|share| *share < min) {
         kept = &kept[..kept.len() - 1];
     }
-    let unit = unit(kept);
+    let sizes = nominal(kept);
     let mut at = 0;
-    kept.iter()
+    sizes
+        .iter()
         .enumerate()
-        .map(|(i, (weight, _))| {
-            let size = if i + 1 == kept.len() {
+        .map(|(i, nominal)| {
+            let size = if i + 1 == sizes.len() {
                 total - at
             } else {
-                (u32::from(weight.get()) * unit) as u16
+                *nominal
             };
             let share = (at, size);
             at += size;
@@ -255,7 +256,9 @@ fn by_default(tab: &Path, lead: Option<&Path>, processes: &Ordered, area: Area) 
             ));
             continue;
         }
-        let top_width = third * 2;
+        // Two thirds as a split of weights 2 and 1 divides, so `adopt` draws
+        // the same to the cell.
+        let top_width = u16::try_from(u32::from(width) * 2 / 3).unwrap_or(third * 2);
         drawn.push((
             (*top).clone(),
             Area {

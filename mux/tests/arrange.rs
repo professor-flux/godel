@@ -260,7 +260,7 @@ fn a_move_across_leaves_for_the_parent() {
 }
 
 #[test]
-fn a_pane_that_leaves_takes_one_and_what_stays_keeps_its_weights() {
+fn a_pane_that_leaves_takes_the_mean_weight_and_what_stays_keeps_its_weights() {
     let stay = down(vec![(2, pane("/b")), (3, pane("/c")), (7, pane("/d"))]);
     assert_eq!(
         moved(
@@ -270,8 +270,42 @@ fn a_pane_that_leaves_takes_one_and_what_stays_keeps_its_weights() {
         ),
         tiled(across(vec![
             (4, pane("/a")),
-            (1, pane("/d")),
+            (4, pane("/d")),
             (5, down(vec![(2, pane("/b")), (3, pane("/c"))])),
+        ]))
+    );
+}
+
+#[test]
+fn a_pane_that_joins_a_split_takes_its_mean_weight() {
+    // Weights in cells, as a resize stores them: a pane of weight 1 beside
+    // them would get no room.
+    let sized = || across(vec![(30, pane("/a")), (70, pane("/b"))]);
+    assert_eq!(
+        beside(&tiled(sized()), Some(&p("/a")), &p("/c")),
+        tiled(across(vec![
+            (30, pane("/a")),
+            (50, pane("/c")),
+            (70, pane("/b"))
+        ]))
+    );
+    assert_eq!(
+        tile(&tiled(sized()), &p("/c")),
+        tiled(across(vec![
+            (30, pane("/a")),
+            (70, pane("/b")),
+            (50, pane("/c"))
+        ]))
+    );
+    // Where every weight is 1, as the default and the moves make them, the
+    // mean is 1.
+    let ones = across(vec![(1, pane("/a")), (1, pane("/b"))]);
+    assert_eq!(
+        tile(&tiled(ones), &p("/c")),
+        tiled(across(vec![
+            (1, pane("/a")),
+            (1, pane("/b")),
+            (1, pane("/c"))
         ]))
     );
 }
@@ -287,7 +321,7 @@ fn a_child_left_alone_takes_the_weight_of_its_split() {
         ),
         tiled(across(vec![
             (4, pane("/a")),
-            (1, pane("/b")),
+            (4, pane("/b")),
             (5, pane("/c")),
         ]))
     );
@@ -307,7 +341,7 @@ fn a_split_left_with_one_child_of_its_parents_kind_is_spliced() {
         ),
         tiled(across(vec![
             (4, pane("/a")),
-            (1, pane("/b")),
+            (4, pane("/b")),
             (2, pane("/c")),
             (3, pane("/d")),
         ]))
@@ -486,7 +520,7 @@ fn beside_goes_after_the_focus_in_its_split() {
             (2, pane("/a")),
             (
                 3,
-                down(vec![(4, pane("/b")), (1, pane("/new")), (5, pane("/c"))])
+                down(vec![(4, pane("/b")), (4, pane("/new")), (5, pane("/c"))])
             ),
         ]))
     );
@@ -522,7 +556,7 @@ fn no_tiled_focus_goes_to_the_end_of_the_root() {
         tiled: Some(across(vec![
             (2, down(vec![(1, pane("/a")), (1, pane("/b"))])),
             (3, pane("/c")),
-            (1, pane("/new")),
+            (2, pane("/new")),
         ])),
         ..arrangement.clone()
     };

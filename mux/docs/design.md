@@ -268,7 +268,8 @@ one.
 | **The default is an arrangement** | For the tabs the levels allow, `adopt` draws what the default rule draws, to the cell. | `adopt_draws_what_the_default_draws`, `adopt_is_normal` |
 | **A change keeps every pane once** | `move_pane`, `hide`, `beside`, `float`, `tile`, `nudge` and `settle` leave each pane in the arrangement once, and every `Split` normal; `move_pane` moves only a tiled pane, and `nudge` only a floating one. | `move_keeps_every_pane_once`, `move_keeps_splits_normal`, `hide_and_beside_keep_every_pane_once`, `float_and_tile_keep_every_pane_once`, `settle_is_normal_and_idempotent`, `a_split_left_with_one_child_of_its_parents_kind_is_spliced`, `only_a_tiled_pane_moves`, `only_a_floating_pane_nudges` |
 | **A move goes by the table** | A tiled pane moves as Behaviour says: it swaps along its split, leaves it across, or joins a neighbour across the root, and at an edge nothing moves. | `a_move_along_its_split_swaps`, `a_move_at_the_edge_does_nothing`, `a_move_across_leaves_for_the_parent`, `a_move_across_the_root_joins_a_neighbour`, `a_join_goes_on_the_side_of_the_move`, `a_neighbour_along_the_move_takes_it_at_that_end`, `a_first_pane_joins_the_neighbour_after_it`, `a_lone_pane_does_not_move` |
-| **Weights follow the pane** | A child left alone takes the weight of the split it replaces; a swapped pane keeps its weight and one that leaves its split takes 1; a new split takes the neighbour's weight. | `a_child_left_alone_takes_the_weight_of_its_split`, `a_swapped_pane_keeps_its_weight`, `a_pane_that_leaves_takes_one_and_what_stays_keeps_its_weights`, `a_new_split_takes_the_neighbours_weight` |
+| **Weights follow the pane** | A child left alone takes the weight of the split it replaces; a swapped pane keeps its weight and one that leaves its split, or joins one by `beside`, `tile` or `settle`, takes the mean weight of the split it joins; a new split takes the neighbour's weight. | `a_child_left_alone_takes_the_weight_of_its_split`, `a_swapped_pane_keeps_its_weight`, `a_pane_that_leaves_takes_the_mean_weight_and_what_stays_keeps_its_weights`, `a_pane_that_joins_a_split_takes_its_mean_weight`, `a_new_split_takes_the_neighbours_weight` |
+| **Weights divide in proportion** | A split gives each child `⌊weight × total / Σweights⌋` cells, the remainder to the last, on any screen; the default's two thirds is the same division of weights 2 and 1. | `weights_divide_in_proportion_on_any_screen`, `weights_split_as_the_default_does`, `adopt_draws_what_the_default_draws` |
 | **A session's activity is what it says** | `read` takes a session's activity from its own `status` by its `state`, and nothing else; an ended session, or a value of another shape, has none. The bridge's every `Status` reads as its activity. | `a_status_reads_by_its_state`, `an_ended_or_unknown_status_reads_as_none`, godel test `every_bridge_status_reads_as_its_activity` |
 | **Urgency is one order** | Waiting ranks above failed, failed above done, done above working, working above idle; a done or failed seen ranks as idle; each activity has a glyph of its own. | `the_most_urgent_ranks_first`, `a_seen_done_or_failed_ranks_as_idle`, `every_activity_has_its_own_glyph` |
 | **Only a move into a call is news** | A session is news only when it moves into waiting, done or failed, from another activity or from none. | `only_waiting_done_and_failed_call_the_user`, `only_a_move_into_a_call_is_news` |
@@ -388,8 +389,9 @@ does not place is tiled at the end of the root split in label order (the root
 wrapped in `Across` when it is a `Down` or a pane), and nothing stored changes
 until the next `arrange`. Then `tiled` is divided: a `Pane` takes the area it is
 given; `Across` divides the columns, and `Down` the rows, among its children by
-weight, with `unit = total / sum(weights)`, each child `weight × unit` and the
-remainder to the last. While a child's nominal `weight × unit` is under the
+weight, each child its nominal `⌊weight × total / sum(weights)⌋` and the
+remainder to the last, so a split keeps its proportions on any screen. While a
+child's nominal share is under the
 minimum (20 columns, 5 rows) and more than one child remains, the last child is
 dropped and the division runs again; every pane in it counts in `left`, and a
 hidden pane never does.
@@ -406,13 +408,18 @@ stores only the offset it moved.
 
 `adopt` equals the default for the tabs the levels allow: `/` or a project with
 plain processes, with or without a lead and the processes below it. A tab of another shape cannot arise from workspaces, and
-`adopt` flattens it to stay normal, so its rounding may differ. Weights exist so
-`adopt` matches the default exactly, whose top process takes two thirds; the user
-sets none, and a change moves them only as follows: a child left alone takes the
-weight of the split it replaces and spliced children keep theirs; a moved pane
-keeps its weight when swapped and takes 1 when it leaves its split; a new split
-takes the neighbour's weight and its two children 1; a pane tiled by `beside`
-takes 1.
+`adopt` flattens it to stay normal, so its rounding may differ. `adopt`'s
+weights match the default exactly, whose top process takes `⌊2w/3⌋` of a
+group `w` wide, as weights 2 and 1 divide it. A change moves weights only as
+follows: a child left alone takes the weight of the split it replaces and
+spliced children keep theirs; a moved pane keeps its weight when swapped and,
+when it leaves its split, takes the mean weight of the split it joins; a new
+split takes the neighbour's weight and its two children 1; a pane tiled by
+`beside`, `tile` or `settle` takes the mean weight of the split it joins,
+rounded down, at least 1. Every split the default rule and the moves make has
+weights of 1, 2 or 3, whose mean is 1 or 2; a split the user sized holds
+weights in cells, and the mean gives a pane joining it a share like its
+siblings' rather than none.
 
 `move_pane` of a tiled pane in its parent split `S`, by direction `d`:
 
