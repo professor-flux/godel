@@ -2373,6 +2373,27 @@ fn a_view_of_an_older_arrange_keeps_the_newer_while_calls_remain() {
     assert_eq!(model.arrangement(&Path::root()), Some(&twice));
 }
 
+/// A view of this frontend's older value that comes after every answer is that
+/// value's own view, late: the newer ask stands until its view comes, and a
+/// view of another value after that stands.
+#[test]
+fn a_view_of_an_older_arrange_after_the_answers_keeps_the_newer() {
+    let (model, _) = showing(&THREE);
+    let (model, _) = feed(model, [prefix(), key('m')]);
+    let (model, _) = feed(model, [code(KeyCode::Right), code(KeyCode::Right)]);
+    let once = right(&adopted(&["/a", "/b", "/c"]), "/a");
+    let twice = right(&once, "/a");
+    let answers = [answered(&once, stored()), answered(&twice, stored())];
+    let (model, _) = feed(model, answers);
+    let (model, _) = feed(model, [arranged("/", Some(once))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+    let (model, _) = feed(model, [arranged("/", Some(twice.clone()))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&twice));
+    let elsewhere = right(&twice, "/b");
+    let (model, _) = feed(model, [arranged("/", Some(elsewhere.clone()))]);
+    assert_eq!(model.arrangement(&Path::root()), Some(&elsewhere));
+}
+
 /// A view that came before the newest call cannot be from after it, and that
 /// call's own view is still to come.
 #[test]

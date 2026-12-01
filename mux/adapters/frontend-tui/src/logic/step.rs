@@ -123,13 +123,28 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
                 fx.push(Effect::Call(Op::Open(Path::root())));
             }
             adopt(&mut model, view);
-            // What it holds is done, and with no call out it stands; what is
-            // left has a call out, so may be overtaken; see `arrange_answered`.
+            // A view of one of this frontend's asks is that ask's own: it and
+            // those before it are done, and once the newest is, so is the
+            // ask. Another's view with no call out stands; with one, it may
+            // be overtaken; see `arrange_answered`.
+            let overtaken = &mut model.overtaken;
             model.arranging.retain(|tab, asked| {
-                model.unanswered.contains_key(tab)
-                    && asked.as_ref() != viewed_arrangement(&model.view, tab)
+                let viewed = viewed_arrangement(&model.view, tab);
+                match asked.iter().position(|a| a.as_ref() == viewed) {
+                    Some(at) => {
+                        asked.drain(..=at);
+                        !asked.is_empty()
+                    }
+                    None if model.unanswered.contains_key(tab) => {
+                        overtaken.insert(tab.clone());
+                        true
+                    }
+                    None => false,
+                }
             });
-            model.overtaken = model.arranging.keys().cloned().collect();
+            model
+                .overtaken
+                .retain(|tab| model.arranging.contains_key(tab));
         }
         Input::Heard(event) => {
             lays_out = false;
@@ -811,7 +826,8 @@ fn arrange(model: &mut Model, tab: &Path, arrangement: Option<Arrangement>, fx: 
     }
     model.overtaken.remove(tab);
     *model.unanswered.entry(tab.clone()).or_default() += 1;
-    model.arranging.insert(tab.clone(), arrangement.clone());
+    let asked = model.arranging.entry(tab.clone()).or_default();
+    asked.push(arrangement.clone());
     fx.push(Effect::Call(Op::Arrange(tab.clone(), arrangement)));
 }
 
@@ -1189,10 +1205,10 @@ fn adopt(model: &mut Model, view: View) {
 
 /// A call of `arrange` of `tab` answered. The watch can skip a value, since a
 /// watcher that falls behind has its stream ended and the one made again sends
-/// only the view then, so with none left unanswered the next view stands
-/// whether it holds this value or not. If the last call was not stored, or a
-/// view came while it was out and may be the last there is, the view is what
-/// is true now.
+/// only the view then, so with none left unanswered the next view of
+/// another's stands. If the last call was not stored, or another's view came
+/// while it was out and may be the last there is, the view is what is true
+/// now.
 fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
     let left = model.unanswered.remove(tab).unwrap_or(1).saturating_sub(1);
     if left > 0 {

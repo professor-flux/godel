@@ -4,7 +4,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use mux::{Arrangement, View};
 use mux_frontend_tui::logic::chrome::{Spot, foot, spot};
-use mux_frontend_tui::{Effect, Input, Mode, Model, Op, PREFIX, TermSize, draw, start, step};
+use mux_frontend_tui::{
+    Effect, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw, start, step,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use wire::Path;
@@ -380,6 +382,87 @@ fn a_grip_lets_go_when_another_arrangement_lands() {
         )],
     );
     let (_, effects) = step(model, dragged(at + 4, 5));
+    assert!(arranged(&effects).is_empty(), "{effects:?}");
+}
+
+/// The answer of an `arrange` of `/` as `asked`, stored.
+fn stored(asked: &Arrangement) -> Input {
+    let op = Op::Arrange(wire::Path::root(), Some(asked.clone()));
+    Input::Answer(op, Reply::Value(serde_json::Value::Null))
+}
+
+/// The view the mux sends once `/` is arranged as `arrangement`.
+fn echo(arrangement: &Arrangement) -> Input {
+    view_of(serde_json::json!({ "tabs": [{ "path": "/", "arrangement": arrangement }] }))
+}
+
+/// Two quick steps of a drag, each asked; then the views of both and the
+/// answers of both come in `order`. The grip holds through them all, and the
+/// next step still moves the line.
+fn drag_through(order: &[&str]) {
+    let model = feed(two_panes(), [press(61, 5)]);
+    let (model, effects) = step(model, dragged(66, 5));
+    let first = arranged(&effects).remove(0);
+    let (model, effects) = step(model, dragged(71, 5));
+    let second = arranged(&effects).remove(0);
+    let mut model = model;
+    for (at, input) in order.iter().enumerate() {
+        let input = match *input {
+            "first view" => echo(&first),
+            "second view" => echo(&second),
+            "first answer" => stored(&first),
+            "second answer" => stored(&second),
+            other => panic!("{other}"),
+        };
+        model = step(model, input).0;
+        assert_eq!(right_of(&model, "/a"), (70, 47), "{order:?} after {at}");
+        // A move to where the line is asks nothing, but must not let go.
+        let (held, effects) = step(model, dragged(71, 5));
+        assert!(arranged(&effects).is_empty(), "{effects:?}");
+        model = held;
+    }
+    let (model, effects) = step(model, dragged(76, 5));
+    assert_eq!(arranged(&effects).len(), 1, "{order:?}: {effects:?}");
+    assert_eq!(right_of(&model, "/a"), (75, 52));
+}
+
+#[test]
+fn a_grip_holds_through_its_own_views_in_any_order() {
+    // The first step's view comes before the second's answer.
+    drag_through(&["first view", "first answer", "second answer", "second view"]);
+    drag_through(&["first answer", "first view", "second answer", "second view"]);
+    // The answers come before the views.
+    drag_through(&["first answer", "second answer", "first view", "second view"]);
+    drag_through(&["second view", "first answer", "second answer"]);
+    // A view skipped.
+    drag_through(&["first answer", "second answer", "second view"]);
+}
+
+#[test]
+fn a_grip_lets_go_when_another_arrangement_lands_mid_drag() {
+    let other = || {
+        echo(
+            &serde_json::from_value::<Arrangement>(serde_json::json!({
+                "tiled": { "Across": [[1, { "Pane": "/b" }], [1, { "Pane": "/a" }]] },
+                "floating": [],
+                "hidden": [],
+            }))
+            .expect("an arrangement"),
+        )
+    };
+    let model = feed(two_panes(), [press(61, 5)]);
+    let (model, effects) = step(model, dragged(66, 5));
+    let first = arranged(&effects).remove(0);
+    // Another's view comes while the call is out, and then the answer.
+    let model = feed(model, [other(), stored(&first)]);
+    let (_, effects) = step(model, dragged(71, 5));
+    assert!(arranged(&effects).is_empty(), "{effects:?}");
+    // Or after the answer and the step's own view.
+    let model = feed(two_panes(), [press(61, 5)]);
+    let (model, effects) = step(model, dragged(66, 5));
+    let first = arranged(&effects).remove(0);
+    let model = feed(model, [stored(&first), echo(&first), other()]);
+    let (_, effects) = step(model, dragged(71, 5));
     assert!(arranged(&effects).is_empty(), "{effects:?}");
 }
 

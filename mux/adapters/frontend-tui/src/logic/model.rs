@@ -423,14 +423,17 @@ pub struct Model {
     pub(crate) name: Name,
     pub(crate) size: TermSize,
     pub(crate) view: View,
-    /// What this frontend last asked each tab to be, drawn in place of the
-    /// view's until a watched view holds it, a view comes once the calls are
-    /// all answered, the calls are all answered with a view come since the
-    /// last was made, or the last call fails.
-    pub(crate) arranging: BTreeMap<Path, Option<Arrangement>>,
+    /// What this frontend asked each tab to be, oldest first, of the asks
+    /// whose view has not come; the newest is drawn in place of the view's
+    /// until a watched view holds it, a view of another's comes once the
+    /// calls are all answered, the calls are all answered with another's
+    /// view come since the last was made, or the last call fails. A view of
+    /// an older ask is that ask's own, late, and ends only it and those
+    /// before it.
+    pub(crate) arranging: BTreeMap<Path, Vec<Option<Arrangement>>>,
     /// How many `arrange` calls of each tab are not answered yet.
     pub(crate) unanswered: BTreeMap<Path, usize>,
-    /// The tabs whose ask a view not holding it came after, with calls out.
+    /// The tabs whose ask another's view came after, with calls out.
     pub(crate) overtaken: BTreeSet<Path>,
     pub(crate) tree: Tree,
     /// The tree a watch is sending, until it is `Live`.
@@ -566,7 +569,7 @@ impl Model {
     /// How `tab` is arranged: as this frontend last asked, or else as the view
     /// says; none is the default.
     pub fn arrangement(&self, tab: &Path) -> Option<&Arrangement> {
-        match self.arranging.get(tab) {
+        match self.arranging.get(tab).and_then(|asked| asked.last()) {
             Some(asked) => asked.as_ref(),
             None => viewed_arrangement(&self.view, tab),
         }
