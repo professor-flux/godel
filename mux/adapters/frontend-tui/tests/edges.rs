@@ -414,7 +414,7 @@ async fn the_status_watch_reaches_the_hub() {
     assert_eq!(params.get("name"), Some(&json!("status")), "{params:?}");
 }
 
-/// A hub of another build leaves the status watch off; the view goes on.
+/// A hub of another build does not end the view; the status watch is made again.
 #[tokio::test]
 async fn a_hub_of_another_build_does_not_end_the_view() {
     let mut stand = stand_in(BUILD);

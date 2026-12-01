@@ -245,7 +245,7 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             let value = json!({"path": Path::root().to_string()});
             (Daemon::Workspaces, "watch", value, Some(Held::Tree))
         }
-        // No owner is the caller, `/`, whose subscription covers every topic.
+        // No owner is the caller, `/`, so it covers every session's `status`.
         Op::WatchStatus => (
             Daemon::Hub,
             "subscribe",

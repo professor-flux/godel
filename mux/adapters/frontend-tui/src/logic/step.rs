@@ -1186,9 +1186,10 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             (_, Op::WatchStatus) => lose(model, Held::Status, None, fx),
             _ => model.error = Some(format!("{} was refused: {name}", said(model, &op))),
         },
-        // A hub of another build: the status watch stays off, and the view
-        // goes on without marks; any other daemon's ends the frontend.
-        Reply::Mismatched if op == Op::WatchStatus => {}
+        // A hub of another build: the status watch is made again, saying
+        // nothing, so marks come back with a hub of this build; any other
+        // daemon's ends the frontend.
+        Reply::Mismatched if op == Op::WatchStatus => lose(model, Held::Status, None, fx),
         Reply::Mismatched => fx.push(Effect::Exit(Some(MISMATCHED.into()))),
         Reply::Failed(why) => match op {
             Op::Attach(path) => lose(model, Held::Attach(path), Some(&why), fx),
@@ -1578,8 +1579,8 @@ fn on_heard(model: &mut Model, event: hub::Event) {
 
 /// The session at `path` went from `old` to `new`, heard at the hub's time
 /// with it: one that moves on is no longer unseen nor owed; when it is `news`
-/// and `is_news` says so, it is told now if the tree shows it running, or
-/// owed while the tree does not show it at all.
+/// and `is_news` says so, it is told now if the tree shows it running, and
+/// otherwise owed until it does.
 fn moved(
     model: &mut Model,
     path: &Path,
@@ -1597,7 +1598,7 @@ fn moved(
     };
     if model.is_running_session(path) {
         tell(model, path, activity, time);
-    } else if model.status(path).is_none() {
+    } else {
         model.owed.insert(path.clone(), time);
     }
 }
@@ -1609,7 +1610,8 @@ const NUDGE_GAP: i64 = 30_000_000_000;
 /// News of the running session at `path` moving into `activity` at the hub's
 /// `time`: unless the user is looking at it, a done or failed is unseen, and
 /// the user is nudged at the step's end, but not again for the same session
-/// and activity within `NUDGE_GAP`.
+/// and activity within `NUDGE_GAP` after the last; one at an earlier hub
+/// time than the last, the hub's clock stepped back, is nudged.
 fn tell(model: &mut Model, path: &Path, activity: Activity, time: hub::Time) {
     if looked_at(model, path) {
         return;
@@ -1629,24 +1631,24 @@ fn tell(model: &mut Model, path: &Path, activity: Activity, time: hub::Time) {
 }
 
 /// What the statuses hold, after a change of them or of the tree: a session
-/// the tree shows not running holds no activity, nothing unseen and nothing
-/// owed, so it starts unmarked when it runs again; news owed to a session the
-/// tree now shows running is told, if it still calls the user.
+/// the tree has stopped showing running holds no activity, nothing unseen,
+/// owed or nudged, so it starts unmarked and nudges afresh when it runs
+/// again; news owed to a session the tree now shows running is told, if it
+/// still calls the user.
 fn settle_statuses(model: &mut Model) {
-    let stopped = |p: &&Path| model.status(p).is_some_and(|s| s != Status::Running);
-    let gone: Vec<Path> = (model.activities.keys())
-        .chain(&model.unseen)
-        .chain(model.owed.keys())
-        .filter(stopped)
+    let running: BTreeSet<Path> = (model.tree.processes.keys())
+        .filter(|path| model.is_running_session(path))
         .cloned()
         .collect();
-    for path in &gone {
+    let was = std::mem::replace(&mut model.running, running);
+    for path in was.difference(&model.running) {
         model.activities.remove(path);
         model.unseen.remove(path);
         model.owed.remove(path);
+        model.nudged.retain(|(p, _), _| p != path);
     }
     let due: Vec<(Path, hub::Time)> = (model.owed.iter())
-        .filter(|(path, _)| model.is_running_session(path))
+        .filter(|(path, _)| model.running.contains(*path))
         .map(|(path, time)| (path.clone(), *time))
         .collect();
     for (path, time) in due {
@@ -1658,8 +1660,9 @@ fn settle_statuses(model: &mut Model) {
 }
 
 /// The text of one nudge for the news of a step: one session as
-/// `<project>/<session>: <words>`, several as `<n> sessions need you: ` and
-/// their names; at most `NUDGE_CHARS` characters, a cut one ending in `…`.
+/// `<project>/<session>: <words>`, several as `<n> sessions: ` and each
+/// `<project>/<session> <words>`; at most `NUDGE_CHARS` characters, a cut
+/// one ending in `…`.
 fn nudge_text(model: &Model, news: &[(Path, Activity)]) -> String {
     let named = |path: &Path| {
         let session = model.label_of(path);
@@ -1671,8 +1674,10 @@ fn nudge_text(model: &Model, news: &[(Path, Activity)]) -> String {
     let text = match news {
         [(path, activity)] => format!("{}: {}", named(path), activity.words()),
         _ => {
-            let names: Vec<String> = news.iter().map(|(path, _)| named(path)).collect();
-            format!("{} sessions need you: {}", news.len(), names.join(", "))
+            let each: Vec<String> = (news.iter())
+                .map(|(path, activity)| format!("{} {}", named(path), activity.words()))
+                .collect();
+            format!("{} sessions: {}", news.len(), each.join(", "))
         }
     };
     if text.chars().count() <= NUDGE_CHARS {

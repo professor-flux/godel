@@ -455,9 +455,13 @@ pub struct Model {
     /// The last label the tree watch sent for each node, kept after the
     /// node goes, so a name is shown as its label, never its path.
     pub(crate) labels: BTreeMap<Path, String>,
-    /// The activity the hub last held for each owner of a `status`, but none
-    /// of a session the tree shows not running.
+    /// The activity the hub last held for each owner of a `status`, kept
+    /// whatever the tree shows, but dropped when the tree shows its session
+    /// stop running.
     pub(crate) activities: BTreeMap<Path, Activity>,
+    /// The sessions the tree showed running when the statuses were last
+    /// settled; one that leaves it has stopped.
+    pub(crate) running: BTreeSet<Path>,
     /// The activities a subscription is sending, each with the hub's time of
     /// it, until it is `Live`; none while it is live.
     pub(crate) hearing: Option<BTreeMap<Path, (Activity, hub::Time)>>,
@@ -466,8 +470,8 @@ pub struct Model {
     /// The sessions whose done or failed came while the user was not looking
     /// at them, until they are.
     pub(crate) unseen: BTreeSet<Path>,
-    /// News of a session the tree does not show yet, with the hub's time of
-    /// it, told once the tree shows the session running.
+    /// News of a session the tree does not show running yet, with the hub's
+    /// time of it, told once the tree shows the session running.
     pub(crate) owed: BTreeMap<Path, hub::Time>,
     /// The hub's time of each session's last nudge for each activity.
     pub(crate) nudged: BTreeMap<(Path, Activity), hub::Time>,
@@ -513,6 +517,7 @@ impl Model {
             restarted: BTreeSet::new(),
             labels: BTreeMap::new(),
             activities: BTreeMap::new(),
+            running: BTreeSet::new(),
             hearing: Some(BTreeMap::new()),
             listened: false,
             unseen: BTreeSet::new(),

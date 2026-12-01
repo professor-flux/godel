@@ -609,23 +609,33 @@ fn a_refused_status_watch_is_made_again_saying_nothing() {
 }
 
 #[test]
-fn a_hub_of_another_build_leaves_the_status_watch_off() {
-    let (model, effects) = feed(
-        two_projects(),
-        [
-            Input::Answer(Op::WatchStatus, Reply::Mismatched),
-            Input::Tick(0),
-            Input::Tick(10_000),
-        ],
-    );
+fn a_hub_of_another_build_is_watched_again_saying_nothing() {
+    let mismatched = || Input::Answer(Op::WatchStatus, Reply::Mismatched);
+    let (model, effects) = feed(two_projects(), [mismatched(), Input::Tick(0)]);
     assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::Exit(_) | Effect::Call(Op::WatchStatus))),
+        !effects.iter().any(|e| matches!(e, Effect::Exit(_))),
         "{effects:?}"
     );
+    assert!(effects.contains(&Effect::Wake(100)), "{effects:?}");
     assert_eq!(model.error(), None);
-    assert_eq!(model.activity(&p("/g/s1")), None);
+    let (model, effects) = feed(model, [Input::Tick(100)]);
+    assert!(
+        effects.contains(&Effect::Call(Op::WatchStatus)),
+        "{effects:?}"
+    );
+    // Still another build: the same back-off, twice as long.
+    let (model, effects) = feed(model, [mismatched(), Input::Tick(200)]);
+    assert!(effects.contains(&Effect::Wake(200)), "{effects:?}");
+    assert_eq!(model.error(), None);
+    // The hub back with this build: the marks come back.
+    let (model, effects) = feed(model, [Input::Tick(400)]);
+    assert!(
+        effects.contains(&Effect::Call(Op::WatchStatus)),
+        "{effects:?}"
+    );
+    let (model, _) = feed(model, [status("/g/s1", "working"), live()]);
+    assert_eq!(model.activity(&p("/g/s1")), Some(Activity::Working));
+    assert_eq!(model.error(), None);
     // Another daemon of another build still ends the frontend.
     let (_, effects) = feed(model, [Input::Answer(Op::WatchTree, Reply::Mismatched)]);
     assert!(
@@ -649,7 +659,7 @@ fn the_news_of_one_step_is_one_nudge() {
     );
     assert_eq!(
         nudges(&effects),
-        vec!["2 sessions need you: godel/s2, home/t1".to_string()]
+        vec!["2 sessions: godel/s2 done, home/t1 needs you".to_string()]
     );
 }
 
@@ -681,7 +691,8 @@ fn a_nudge_is_at_most_100_characters() {
         panic!("{effects:?}");
     };
     assert_eq!(many.chars().count(), 100, "{many}");
-    assert!(many.starts_with("2 sessions need you: "), "{many}");
+    assert!(many.starts_with("2 sessions: "), "{many}");
+    assert!(many.contains("/s2 needs you, "), "{many}");
     assert!(many.ends_with('\u{2026}'), "{many}");
 }
 
@@ -738,12 +749,50 @@ fn a_session_not_running_drops_its_activity_and_starts_unmarked() {
     );
     let (model, _) = feed(model, [Input::Lost(Held::Status), Input::Tick(0)]);
     let (model, _) = feed(model, [Input::Tick(100)]);
-    let (model, effects) = feed(
-        model,
-        [status("/h/t1", "waiting"), live(), session("/h/t1")],
-    );
+    let (model, effects) = feed(model, [status("/h/t1", "waiting"), live()]);
     assert!(nudges(&effects).is_empty(), "{effects:?}");
     assert_eq!(model.activity(&p("/h/t1")), None);
+}
+
+#[test]
+fn a_status_heard_before_the_tree_runs_its_session_is_told_once_it_does() {
+    for stopped in [Status::Saved, Status::Exited(Code::Exit(0))] {
+        let (model, _) = feed(working(), [session_with("/h/t1", stopped)]);
+        // Heard while the tree shows it stopped: kept, through other changes.
+        let (model, effects) = feed(model, [status("/h/t1", "waiting"), session("/g/s1")]);
+        assert!(nudges(&effects).is_empty(), "{effects:?}");
+        assert_eq!(model.activity(&p("/h/t1")), None);
+        assert_eq!(model.tab_activity(&p("/h")), None);
+        let (model, effects) = feed(model, [session("/h/t1")]);
+        assert_eq!(nudges(&effects), vec!["home/t1: needs you".to_string()]);
+        assert_eq!(model.activity(&p("/h/t1")), Some(Activity::Waiting));
+    }
+}
+
+#[test]
+fn a_status_heard_after_the_tree_runs_its_session_is_told_at_once() {
+    let (model, _) = feed(
+        working(),
+        [session_with("/h/t1", Status::Saved), session("/h/t1")],
+    );
+    let (model, effects) = feed(model, [status("/h/t1", "done")]);
+    assert_eq!(nudges(&effects), vec!["home/t1: done".to_string()]);
+    assert_eq!(model.activity(&p("/h/t1")), Some(Activity::Done));
+    assert!(model.is_unseen(&p("/h/t1")));
+}
+
+#[test]
+fn a_session_run_again_nudges_afresh() {
+    let (_, effects) = feed(
+        working(),
+        [
+            status_at("/h/t1", "waiting", 0),
+            session_with("/h/t1", Status::Exited(Code::Exit(0))),
+            session("/h/t1"),
+            status_at("/h/t1", "waiting", 10),
+        ],
+    );
+    assert_eq!(nudges(&effects).len(), 2, "{effects:?}");
 }
 
 #[test]
