@@ -18,17 +18,21 @@
 #                     ask: ask about each, one at a time, when you are at a
 #                     terminal, and run nothing when you are not; all: run
 #                     each without asking; none: run nothing. ask when unset
-# NO_COLOR            set, plain words in place of colour and symbols, as
-#                     when the output is not a terminal or TERM is dumb
+# NO_COLOR            set and not empty, plain words in place of colour and
+#                     symbols, as when the output is not a terminal or TERM
+#                     is unset or dumb; an error is coloured only where
+#                     standard error is a terminal too
 #
 # It installs as you, into a folder of yours, and checks the download against
 # the release's SHA256SUMS before anything is installed. It runs godel only
 # for a step you said yes to, or GODEL_SETUP=all chose, and always the godel
 # it just installed. Where another godel is in use, first on your PATH or run
 # by your daemon's service, it names it and sets nothing up unless you say yes
-# to switching, which defaults to no; GODEL_SETUP=all never switches. Each
-# step is named before it starts, and a download gives up on an address that
-# does not answer in 10 seconds and tries again. Nothing runs until the last
+# to switching, which defaults to no; GODEL_SETUP=all never switches. A
+# service that runs the godel just replaced is an upgrade, set up as ever.
+# Each step is named before it starts, and a download gives up on an address
+# that does not answer in 10 seconds and tries again; it needs curl 7.52 or
+# newer, as macOS 10.13 and Ubuntu 18.04 have. Nothing runs until the last
 # line, so a download cut short does nothing.
 
 set -eu
@@ -46,6 +50,8 @@ agents="claude pi opencode codex"
 fancy=
 # The step whose line is shown and not yet ended: what it does.
 open=
+# The background job counting a download on the step's line, while it runs.
+painter=
 
 # Sets fancy where the output is a terminal, NO_COLOR is unset and TERM is
 # neither unset nor dumb.
@@ -148,9 +154,13 @@ heading() {
 	fi
 }
 
-# An error, $1, on stderr.
+# An error, $1, on stderr: coloured only where stderr is a terminal too.
 error() {
-	printf '%s: %s\n' "$(paint 31 error)" "$1" >&2
+	if [ -t 2 ]; then
+		printf '%s: %s\n' "$(paint 31 error)" "$1" >&2
+	else
+		printf 'error: %s\n' "$1" >&2
+	fi
 }
 
 fail() {
@@ -225,27 +235,56 @@ sha256() {
 
 # Downloads $1 to $2, giving up on an address that does not answer within
 # 10 seconds for the next, and trying again on a refused or dropped
-# connection; GitHub's own releases over HTTPS only. Silent but for errors,
-# or with curl's progress bar where $3 is set.
+# connection; GitHub's own releases over HTTPS only. Silent but for errors.
 fetch() {
-	shown=-sS
-	[ -z "${3:-}" ] || shown=-#
 	if [ -n "${GODEL_DOWNLOAD_URL:-}" ]; then
 		curl --connect-timeout 10 --retry 3 --retry-delay 1 --retry-connrefused \
-			-fL "$shown" "$1" -o "$2"
+			-fsSL "$1" -o "$2"
 	else
 		curl --proto '=https' --tlsv1.2 --connect-timeout 10 --retry 3 --retry-delay 1 \
-			--retry-connrefused -fL "$shown" "$1" -o "$2"
+			--retry-connrefused -fsSL "$1" -o "$2"
 	fi
 }
 
 # Downloads $1 to $2 as the open step, or fails it saying $3, after curl's
-# own words.
+# own words, kept aside until then, so its warnings of a retry never move
+# the step's line. Where fancy, that line says it is connecting, then how
+# much has come.
 download() {
-	fetch "$1" "$2" 2>"$work/curl" && return 0
+	if [ -n "$fancy" ]; then
+		counts "$2" &
+		painter=$!
+	fi
+	if fetch "$1" "$2" 2>"$work/curl"; then
+		stop_counting
+		return 0
+	fi
+	stop_counting
 	failed
 	cat "$work/curl" >&2
 	fail "$3"
+}
+
+# Rewrites the open step's line with how much of $1 has come, until
+# stopped: one line, short enough not to wrap.
+counts() {
+	while :; do
+		if [ -s "$1" ]; then
+			got="$(size "$1")"
+		else
+			got=connecting
+		fi
+		printf '\r\033[K  %s %s… %s' "$(paint 2 "·")" "$open" "$(paint 2 "$got")"
+		sleep 0.2 2>/dev/null || sleep 1
+	done
+}
+
+# Stops the count of a download, if one runs.
+stop_counting() {
+	[ -n "$painter" ] || return 0
+	kill "$painter" 2>/dev/null || true
+	wait "$painter" 2>/dev/null || true
+	painter=
 }
 
 # The size of the file $1, in KB or MB.
@@ -338,9 +377,10 @@ version_of() {
 	esac
 }
 
-# Adds godel $1, with the comment $2, to what is left to run.
+# Adds godel $1, with the comment $2, to what is left to run, godel named
+# as $named.
 leave() {
-	left="$left$(printf '\n  %-22s # %s' "godel $1" "$2")"
+	left="$left$(printf '\n  %-22s # %s' "$named $1" "$2")"
 }
 
 # One step of the setup, godel $1: asked as $2 when $setup is ask, then run
@@ -387,7 +427,7 @@ set_up() {
 		fi
 	done
 	if [ -n "$absent" ]; then
-		note "skipped $absent: not found on your PATH; once one is installed, run godel install <agent>"
+		note "skipped $absent: not found on your PATH; once one is installed, run $named install <agent>"
 	fi
 	echo
 	if [ -n "$fancy" ]; then
@@ -398,26 +438,23 @@ set_up() {
 		say "done $(paint 2 "·") run: $(paint 1 godel)"
 	else
 		echo "next:$left"
-		echo "  godel                  # open the view"
+		printf '  %-22s # open the view\n' "$named"
 	fi
 	[ -z "$broke" ]
 }
 
-# The steps to set godel up, for one who runs them later.
+# The steps to set godel up, godel named as $named, for one who runs them
+# later.
 later() {
+	next="$(printf '%-22s # the daemon, as your user service\n%-22s # and/or: codex, opencode, pi\n%s' \
+		"$named install" "$named install claude" "$named")"
 	if [ -n "$fancy" ]; then
 		heading "to set it up"
-		printf '%s\n' "$NEXT" | sed '1,2d; s/^/  /'
+		printf '%s\n' "$next" | sed 's/^/    /'
 	else
-		printf '%s\n' "$NEXT"
+		printf '\nnext:\n%s\n' "$next" | sed '3,$s/^/  /'
 	fi
 }
-
-NEXT='
-next:
-  godel install          # the daemon, as your user service
-  godel install claude   # and/or: codex, opencode, pi
-  godel'
 
 main() {
 	setup="${GODEL_SETUP:-ask}"
@@ -456,7 +493,7 @@ main() {
 
 	work="$(mktemp -d)"
 	new=
-	trap 'rm -rf "$work" "$new"' EXIT
+	trap 'stop_counting; rm -rf "$work" "$new"' EXIT
 	trap 'exit 1' HUP INT TERM
 
 	style
@@ -487,18 +524,8 @@ main() {
 		ok "found the release" "godel $version, $platform"
 	fi
 
-	if [ -n "$fancy" ] && [ -t 2 ]; then
-		# curl's progress bar takes the line below the step's, and both
-		# give way to the step's end.
-		printf '  %s downloading %s…\n' "$(paint 2 "·")" "$archive"
-		open="downloading $archive"
-		fetch "$from/$archive" "$work/$archive" bar ||
-			fail "could not download $from/$archive"
-		printf '\033[2A\r\033[J'
-	else
-		begin "downloading $archive"
-		download "$from/$archive" "$work/$archive" "could not download $from/$archive"
-	fi
+	begin "downloading godel $version"
+	download "$from/$archive" "$work/$archive" "could not download $from/$archive"
 	ok "downloaded" "$(size "$work/$archive")"
 
 	begin "checking the checksum"
@@ -533,30 +560,65 @@ main() {
 	fi
 
 	# Another godel in use: one earlier on PATH, as cargo install's, runs
-	# in place of this one, and the daemon's service may run another.
+	# in place of this one, and the daemon's service may run another. Files
+	# are compared, not paths, so a link to the godel just installed, or a
+	# path to it through a symlink, as a service file records, is this one.
+	# test's -ef is not in POSIX, but is in every sh: dash, bash, ksh, zsh
+	# and busybox's.
 	first="$(command -v godel 2>/dev/null || true)"
-	first_dir="${first%/*}"
-	first_dir="${first_dir%/}"
-	[ "$first_dir" != "$dir" ] || first=
+	if [ -n "$first" ] && [ "$first" -ef "$dir/godel" ]; then
+		first=
+	fi
 	daemon="$(served)"
-	if [ "$daemon" = "$dir/godel" ] || [ ! -x "$daemon" ]; then
+	upgrade=
+	if [ -n "$daemon" ] && [ "$daemon" -ef "$dir/godel" ]; then
+		# The service runs the file just replaced, whose daemon answers only
+		# its old build until it restarts: an upgrade, set up as ever.
+		upgrade=1
 		daemon=
+	elif [ ! -x "$daemon" ]; then
+		# A binary gone cannot start a daemon again: none to keep.
+		daemon=
+	fi
+	# How the steps left for later name godel: in full where another comes
+	# first on PATH, so they run this one.
+	named=godel
+	fix=
+	if [ -n "$first" ]; then
+		named="$(quoted "$dir/godel")"
+		first_dir="${first%/*}"
+		uninstall=
+		case "$first_dir" in
+		*/.cargo/bin) uninstall=" (cargo uninstall godel)" ;;
+		esac
+		fix="put $(short "$dir") before $(short "$first_dir") on your PATH, or remove the old one$uninstall: until then, godel runs the old one"
 	fi
 
 	if [ "$setup" = ask ] && ! at_terminal; then
 		setup=none
 	fi
-	if [ -z "$first$daemon" ]; then
+	if [ -z "$daemon" ] && { [ -z "$first" ] || [ -n "$upgrade" ]; }; then
+		# No other godel runs the daemon or the agents to be kept.
+		if [ -n "$first" ]; then
+			echo
+			warn "$(version_of "$first") is already installed at $(short "$first") and comes first on your PATH"
+			say "$fix"
+		fi
 		if [ "$setup" = none ]; then
 			later
-			return 0
+		else
+			set_up "$dir/godel" || broke=1
 		fi
-		set_up "$dir/godel" || exit 1
+		[ -z "$fix" ] || {
+			echo
+			warn "$fix"
+		}
+		[ -z "${broke:-}" ] || exit 1
 		return 0
 	fi
 
 	echo
-	if [ -n "$first" ] && [ "$first" = "$daemon" ]; then
+	if [ -n "$first" ] && [ -n "$daemon" ] && [ "$first" -ef "$daemon" ]; then
 		warn "$(version_of "$first") is already installed at $(short "$first"), comes first on your PATH, and runs your daemon"
 	else
 		[ -z "$first" ] ||
@@ -564,15 +626,7 @@ main() {
 		[ -z "$daemon" ] ||
 			warn "$(version_of "$daemon") is already installed at $(short "$daemon") and runs your daemon"
 	fi
-	fix=
-	if [ -n "$first" ]; then
-		uninstall=
-		case "$first_dir" in
-		*/.cargo/bin) uninstall=" (cargo uninstall godel)" ;;
-		esac
-		fix="put $(short "$dir") before $(short "$first_dir") on your PATH, or remove the old one$uninstall: until then, godel runs the old one"
-		say "$fix"
-	fi
+	[ -z "$fix" ] || say "$fix"
 
 	if [ "$setup" = ask ] && asks "Switch your daemon and agents to the new godel?" n; then
 		set_up "$dir/godel" || broke=1

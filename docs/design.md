@@ -266,18 +266,27 @@ second apart, on a timeout, a refused connection or a transient HTTP error
 (408, 429, 500, 502, 503, 504), never on a missing file
 (`--connect-timeout 10 --retry 3 --retry-delay 1 --retry-connrefused`, as
 [curl(1)](https://curl.se/docs/manpage.html) gives them, each in curl since
-7.52, older than macOS's and Ubuntu 22.04's; `--retry-all-errors` is not
-used, since it needs 7.71 and would retry a missing release; guard:
-`every_download_gives_up_on_a_dead_address_and_tries_again`), so one dead
-address of a release host costs seconds, not minutes. Each step is named
-before it starts and ended with its outcome, so a slow one is never silent
-(`each_step_is_named_before_it_starts`). Where the output is a terminal,
-`NO_COLOR` is unset and `TERM` is set and not `dumb`, a step's line is
-rewritten in place with a coloured mark and curl's progress bar shows the
-archive's download; else each step is one line of plain ASCII, `<step>...
-ok` or `failed`, and a warning or an error starts `warning:` or `error:`
-(`a_terminal_gets_symbols_and_colour_unless_told_not_to`,
-`output_off_a_terminal_is_plain`). Errors go to standard error.
+7.52, so the installer needs curl 7.52 or newer: macOS 10.13 or newer,
+Ubuntu 18.04 or newer; `--retry-all-errors` is not used, since it needs 7.71
+and would retry a missing release; guards:
+`every_download_gives_up_on_a_dead_address_and_tries_again`, and
+`the_default_download_is_https_only` for GitHub's own), so one dead address
+of a release host costs seconds, not minutes. Each step is named before it
+starts and ended with its outcome, so a slow one is never silent
+(`each_step_is_named_before_it_starts`).
+
+The output is fancy where it is a terminal, `NO_COLOR` is unset or empty,
+and `TERM` is set and not `dumb`
+(`a_terminal_gets_symbols_and_colour_unless_told_not_to`): a step's line is
+rewritten in place, ending with a coloured mark, and a download's line says
+it is connecting, then how much has come. curl's own words, a retry's
+warning among them, are kept aside and shown only when the download fails,
+so nothing moves the step's line and no line is left behind
+(`a_download_at_a_colour_terminal_keeps_to_its_own_line`). Else each step is
+one line of plain ASCII, `<step>... ok` or `failed`, and a warning starts
+`warning:` (`output_off_a_terminal_is_plain`). Errors go to standard error,
+starting `error:`, coloured only where standard error is a terminal too
+(`errors_are_coloured_only_where_standard_error_is_a_terminal`).
 
 **Setting up after installing.** `install.sh` then offers the setup steps:
 `godel install`, then `godel install <agent>` for each agent `godel install`
@@ -321,27 +330,47 @@ chosen failed, and ends with what is left
 
 **Another godel in use.** A daemon answers only the binary it runs, and the
 agents' hooks name one, so the installer never moves them off another `godel`
-unasked. Another godel is in use when the first `godel` on `PATH` is not in
-the install folder, or the service file `godel install` writes (the launchd
-plist, or the systemd unit, read as text, never through the service
-manager) names an executable other than the one just installed; a service
-file naming the one just installed is an upgrade, asked as above
-(`a_service_of_the_godel_just_installed_is_an_upgrade`). Then, before any
-setup question, it names each, with its `--version`, says how to put the
-install folder first on `PATH` where the other comes first, and asks
-`Switch your daemon and agents to the new godel? [y/N]`. Only a yes runs the
+unasked. Files are compared, never how their paths are written (`test -ef`),
+so a link to the `godel` just installed, or a path to it through a symlink,
+as `godel install` records a resolved one, is that `godel`
+(`the_godel_just_installed_by_another_path_is_not_another`). Another godel
+is in use when the first `godel` on `PATH` is another file, or the service
+file `godel install` writes (the launchd plist, or the systemd unit, read as
+text, never through the service manager) names an executable other than the
+one just installed. A service file naming a path that is not an executable,
+as a binary since removed, names none in use: no daemon can start from it
+again, so there is nothing to keep
+(`a_service_naming_no_executable_names_no_godel_in_use`).
+
+A service file naming the one just installed is an upgrade: its daemon
+answers only the build it started from until `godel install` restarts it,
+so the setup is asked as above, yes by default, though another `godel`
+comes first on `PATH`, which is named, with how to put the install folder
+first, before the questions and again after them
+(`a_service_of_the_godel_just_installed_is_an_upgrade`,
+`an_upgrade_restarts_the_daemon_though_an_older_godel_comes_first`).
+
+Else, before any setup question, it names each other godel, with its
+`--version`, one line for one binary first on `PATH` and running the
+daemon, one each for two (`two_other_godels_are_each_named`), says how to
+put the install folder first on `PATH` where another comes first, and asks
+`Switch your daemon and agents to the new godel? [y/N]`
+(`another_godel_at_a_colour_terminal_is_named_short`). Only a yes runs the
 setup, asked as above, and repeats the `PATH` advice, since a `godel` the
 moved daemon does not run is refused
-(`yes_to_switching_runs_the_steps_with_the_new_godel`). Enter, no, an end of
-input, no terminal, `GODEL_SETUP=none`, and `GODEL_SETUP=all`, which says
+(`yes_to_switching_runs_the_steps_with_the_new_godel`). Enter, `n`, an end
+of input, no terminal, `GODEL_SETUP=none`, and `GODEL_SETUP=all`, which says
 so, run nothing, leave the service file and every hook as they were, and
 print the commands that switch later, the new `godel` by its full path
 (`another_godel_in_use_is_named_and_no_leaves_it_be`,
 `another_godel_in_use_at_no_terminal_sets_nothing_up`,
+`another_godel_in_use_with_setup_none_at_a_terminal_asks_nothing`,
 `setup_all_leaves_another_godels_daemon_alone`,
-`another_godel_first_on_path_is_named`). `all` has no value that switches:
-a script that means to switch runs `<new path> install` itself, after the
-installer, so moving a daemon is always a command someone wrote.
+`another_godel_first_on_path_is_named`). Wherever another `godel` comes
+first on `PATH`, the steps left for later name the new one by its full
+path, since a bare `godel` would run the other. `all` has no value that
+switches: a script that means to switch runs `<new path> install` itself,
+after the installer, so moving a daemon is always a command someone wrote.
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to

@@ -72,8 +72,10 @@ each step you say yes to with the `godel` it just installed. Set
 none; with no terminal to ask at, it runs none and prints the steps for you to
 run. Set `GODEL_VERSION=0.1.0` for another release (an older one may lack a
 step the script offers; that step fails and says so), or `GODEL_INSTALL_DIR`
-for another folder. It never asks for root. Its output is plain words, with no
-colour, when it is not a terminal or `NO_COLOR` is set.
+for another folder. It never asks for root. It needs curl 7.52 or newer
+(macOS 10.13, Ubuntu 18.04). Its output has colour and symbols only where it
+is a terminal, `NO_COLOR` is unset or empty, and `TERM` is set and not
+`dumb`; else it is plain words.
 
 If another `godel` is already in use, as an older `cargo install` left, first
 on your `PATH` or run by your daemon, the script names it and asks whether to
@@ -86,7 +88,8 @@ switch.
 
 To upgrade, run the script again, and say yes to `godel install`, which
 restarts the daemon on the new binary; until then the old daemon keeps
-running.
+running, and answers only its own build. An upgrade asks this as before,
+even where an older `godel` comes first on your `PATH`.
 
 From source, with Rust 1.95 or newer:
 
