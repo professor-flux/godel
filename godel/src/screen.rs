@@ -67,7 +67,7 @@ fn told(path: &Path, taken: Result<Option<String>, Error>) -> (u8, String, Strin
             String::new(),
             format!("screen: {path} gave no screen"),
         ),
-        Err(error) => (command::code(&error), String::new(), error.to_string()),
+        Err(error) => (command::code(&error), String::new(), command::said(&error)),
     }
 }
 

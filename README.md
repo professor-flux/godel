@@ -63,8 +63,8 @@ godel                    # open the view
 
 The script comes from the latest release and installs that release's `godel`
 for your machine: it checks the download against the release's `SHA256SUMS`
-and puts `godel` in `~/.local/bin`. Then it asks,
-one question at a time, whether to start the daemon as your user service
+and puts `godel` in `~/.local/bin`, naming each step before it starts. Then it
+asks, one question at a time, whether to start the daemon as your user service
 (`godel install`) and to hook up each agent it finds on your `PATH`
 (`godel install claude`, and likewise `codex`, `opencode` and `pi`), and runs
 each step you say yes to with the `godel` it just installed. Set
@@ -72,11 +72,21 @@ each step you say yes to with the `godel` it just installed. Set
 none; with no terminal to ask at, it runs none and prints the steps for you to
 run. Set `GODEL_VERSION=0.1.0` for another release (an older one may lack a
 step the script offers; that step fails and says so), or `GODEL_INSTALL_DIR`
-for another folder. It never asks for root. To upgrade, run it again, and say
-yes to `godel install`, which restarts the daemon on the new binary; until
-then the old daemon keeps running. If it says another `godel`
-comes first on your `PATH`, as an older `cargo install` left, remove that one
-(`cargo uninstall godel`) or put `~/.local/bin` first.
+for another folder. It never asks for root. Its output is plain words, with no
+colour, when it is not a terminal or `NO_COLOR` is set.
+
+If another `godel` is already in use, as an older `cargo install` left, first
+on your `PATH` or run by your daemon, the script names it and asks whether to
+switch your daemon and agents to the new one, `no` by default; no leaves them
+as they are and prints the commands to switch later, and `GODEL_SETUP=all`
+never switches. Once switched, put `~/.local/bin` first on your `PATH` or
+remove the old one (`cargo uninstall godel`): the daemon answers only the
+`godel` it runs, and a `godel` it refuses says which one it runs and how to
+switch.
+
+To upgrade, run the script again, and say yes to `godel install`, which
+restarts the daemon on the new binary; until then the old daemon keeps
+running.
 
 From source, with Rust 1.95 or newer:
 

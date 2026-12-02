@@ -86,7 +86,7 @@ pub async fn run(words: &[String], build: Build) -> ExitCode {
             Ok(caller) => match made(&call, caller, &build).await {
                 Ok(()) => DONE,
                 Err(error) => {
-                    eprintln!("{error}");
+                    eprintln!("{}", said(&error));
                     code(&error)
                 }
             },
@@ -171,6 +171,121 @@ fn godel_path() -> Option<Result<Path, Unmade>> {
     )
 }
 
+/// What a call that failed with `error` says: a build mismatch names this
+/// binary, the one the daemon runs where its service file says, and the fix.
+pub fn said(error: &Error) -> String {
+    match error {
+        Error::Mismatch(_) => mismatch(&this_binary(), &daemons_binary()),
+        error => error.to_string(),
+    }
+}
+
+/// A godel binary: its path, and what its `--version` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binary {
+    path: String,
+    version: Option<String>,
+}
+
+/// The binary a daemon of another build runs, as far as it can be known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Daemons {
+    /// The service runs this binary's own path: the file was replaced since
+    /// the daemon started.
+    Replaced,
+    /// The service runs another binary.
+    Other(Binary),
+    /// No service file, at this path, names a binary.
+    Unknown(String),
+}
+
+/// What a caller refused for a build mismatch is told.
+fn mismatch(this: &Binary, daemons: &Daemons) -> String {
+    let shown = |binary: &Binary| match &binary.version {
+        Some(version) => format!("{}, {version}", binary.path),
+        None => binary.path.clone(),
+    };
+    let ours = format!("  this godel:   {}\n", shown(this));
+    let install = format!("{} install", this.path);
+    match daemons {
+        Daemons::Replaced => format!(
+            "your godel daemon runs an older build of {path}, from before the file was replaced, and answers only that build\n\
+             {ours}fix: run `{install}` to restart the daemon on this one",
+            path = this.path,
+        ),
+        Daemons::Other(theirs) => format!(
+            "your godel daemon runs another godel, and answers only that one\n\
+             {ours}  your daemon:  {theirs}\n\
+             fix: run `<path> install` with the godel you want to use:\n\
+             \x20 {install}   # moves the daemon to this one; then the same with `install <agent>` for each agent\n\
+             \x20 or keep the daemon's: run {path}, its folder first on your PATH",
+            theirs = shown(theirs),
+            path = theirs.path,
+        ),
+        Daemons::Unknown(file) => format!(
+            "your godel daemon runs another build of godel, and answers only that build\n\
+             {ours}  your daemon:  not known: no service file at {file} names its godel\n\
+             fix: run `<path> install` with the godel you want to use, as `{install}` for this one",
+        ),
+    }
+}
+
+/// This binary, as its service would name it.
+fn this_binary() -> Binary {
+    Binary {
+        path: crate::install::own_exe().unwrap_or_else(|_| "godel".to_owned()),
+        version: Some(crate::version(env!("CARGO_PKG_VERSION"), crate::COMMIT)),
+    }
+}
+
+/// The binary the user's service file names, beside this one.
+fn daemons_binary() -> Daemons {
+    let os = crate::install::Os::this();
+    let Some(home) = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()) else {
+        return Daemons::Unknown("~".to_owned());
+    };
+    let Some(served) = crate::install::served(&home, os) else {
+        let file = crate::install::service_file(&home, os);
+        return Daemons::Unknown(file.display().to_string());
+    };
+    let path = served.display().to_string();
+    if path == this_binary().path {
+        return Daemons::Replaced;
+    }
+    Daemons::Other(Binary {
+        version: version_of(&served),
+        path,
+    })
+}
+
+/// What `<path> --version` prints, if it is a godel's and comes within a
+/// second.
+fn version_of(path: &std::path::Path) -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut out = String::new();
+    child.stdout.take()?.read_to_string(&mut out).ok()?;
+    let line = out.lines().next()?.trim();
+    line.starts_with("godel ").then(|| line.to_owned())
+}
+
 /// The exit code wire's design gives a call that failed with `error`.
 pub fn code(error: &Error) -> u8 {
     match error {
@@ -209,5 +324,61 @@ fn print(value: &Value, json: bool) -> std::io::Result<()> {
         Value::String(text) if !json => writeln!(out, "{text}"),
         value if json => writeln!(out, "{value}"),
         value => writeln!(out, "{value:#}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binary(path: &str, version: Option<&str>) -> Binary {
+        Binary {
+            path: path.to_owned(),
+            version: version.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_mismatch_names_both_binaries_and_the_fix() {
+        let this = binary("/h/.cargo/bin/godel", Some("godel 0.2.0 (e673a5c)"));
+        let other = binary("/h/.local/bin/godel", Some("godel 0.2.0-rc.1 (abc1234)"));
+        let said = mismatch(&this, &Daemons::Other(other));
+        assert!(
+            said.contains("this godel:   /h/.cargo/bin/godel, godel 0.2.0 (e673a5c)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("your daemon:  /h/.local/bin/godel, godel 0.2.0-rc.1 (abc1234)"),
+            "{said}"
+        );
+        assert!(
+            said.contains("run `<path> install` with the godel you want to use"),
+            "{said}"
+        );
+        assert!(said.contains("\n  /h/.cargo/bin/godel install "), "{said}");
+        assert!(said.contains("run /h/.local/bin/godel"), "{said}");
+        // A version that could not be read is left out.
+        let said = mismatch(&this, &Daemons::Other(binary("/x/godel", None)));
+        assert!(said.contains("your daemon:  /x/godel\n"), "{said}");
+    }
+
+    #[test]
+    fn a_replaced_binary_is_told_to_restart_its_daemon() {
+        let this = binary("/h/.cargo/bin/godel", Some("godel 0.2.0"));
+        let said = mismatch(&this, &Daemons::Replaced);
+        assert!(
+            said.contains("older build of /h/.cargo/bin/godel"),
+            "{said}"
+        );
+        assert!(said.contains("run `/h/.cargo/bin/godel install`"), "{said}");
+        let said = mismatch(
+            &this,
+            &Daemons::Unknown("/h/Library/LaunchAgents/godel.plist".into()),
+        );
+        assert!(
+            said.contains("no service file at /h/Library/LaunchAgents/godel.plist"),
+            "{said}"
+        );
+        assert!(said.contains("`/h/.cargo/bin/godel install`"), "{said}");
     }
 }

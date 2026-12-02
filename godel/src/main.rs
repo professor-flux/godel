@@ -120,8 +120,23 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
 
 fn view(runtime: &tokio::runtime::Runtime, name: &str, build: wire::Build) -> anyhow::Result<()> {
     runtime
-        .block_on(mux_frontend_tui::run(name.to_owned(), build))
-        .map_err(|why| anyhow!(why))
+        .block_on(mux_frontend_tui::run(name.to_owned(), build.clone()))
+        .map_err(|why| match runtime.block_on(mismatched(&build)) {
+            // The view says a daemon of another build answered; godel says
+            // which binaries, and the fix.
+            Some(error) => anyhow!(command::said(&error)),
+            None => anyhow!(why),
+        })
+}
+
+/// The mismatch the mux's daemon answers this build with, if it does.
+async fn mismatched(build: &wire::Build) -> Option<wire_rpc_socket::Error> {
+    let socket = wire_rpc_socket::socket_path("mux").ok()?;
+    let root = wire::Path::parse("/").ok()?;
+    match wire_rpc_socket::Client::connect(&socket, build, root).await {
+        Err(error @ wire_rpc_socket::Error::Mismatch(_)) => Some(error),
+        _ => None,
+    }
 }
 
 /// Installs this binary's daemon as the user's service and starts it.

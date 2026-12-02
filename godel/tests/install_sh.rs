@@ -275,7 +275,7 @@ impl Site {
             Err(_) => false,
         };
         for (asked, answer) in answers.iter().enumerate().filter(|_| waits) {
-            while shown.matches("[Y/n]").count() <= asked {
+            while questions(&shown) <= asked {
                 assert!(
                     Instant::now() < deadline,
                     "question {} never came:\n{shown}",
@@ -360,6 +360,16 @@ fn ran(godel: &Path) -> String {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// How many questions `shown` asked, defaulting to yes or to no.
+fn questions(shown: &str) -> usize {
+    shown.matches("[Y/n]").count() + shown.matches("[y/N]").count()
+}
+
+/// Whether `shown` is plain: ASCII, with no escape codes.
+fn plain(shown: &str) -> bool {
+    shown.is_ascii() && !shown.contains('\u{1b}')
 }
 
 #[test]
@@ -703,9 +713,9 @@ fn at_a_terminal_each_step_is_asked_and_yes_runs_it() {
     );
     let said = &shown.shown;
     for question in [
-        "Start the godel daemon as your user service (godel install)? [Y/n]",
-        "Hook up claude (godel install claude)? [Y/n]",
-        "Hook up codex (godel install codex)? [Y/n]",
+        "Start the godel daemon as your user service? [Y/n]",
+        "Hook up claude? [Y/n]",
+        "Hook up codex? [Y/n]",
     ] {
         assert_eq!(said.matches(question).count(), 1, "{said}");
     }
@@ -723,10 +733,14 @@ fn at_a_terminal_each_step_is_asked_and_yes_runs_it() {
             && said.contains("godel install <agent>"),
         "{said}"
     );
-    assert!(
-        said.contains("done:") && said.contains("godel install claude"),
-        "{said}"
-    );
+    // Each step is named as it runs, and ends with a word.
+    for done in [
+        "starting the daemon... ok",
+        "hooking up claude... ok",
+        "hooking up codex... ok",
+    ] {
+        assert!(said.contains(done), "{said}");
+    }
     assert!(
         said.ends_with("next:\n  godel                  # open the view\n"),
         "{said}"
@@ -889,21 +903,19 @@ fn the_installed_godel_is_the_one_run() {
     site.agents(&["claude"]);
     let dir = site.default_dir();
     let cargo = site.path("home/.cargo/bin");
-    std::fs::create_dir_all(&cargo).unwrap();
-    let other = site.path("other");
-    executable(
-        &cargo.join("godel"),
-        &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", other.display()),
-    );
+    site.old_godel(&cargo, "godel 0.0.9");
+    // Another godel comes first on PATH; switched to the new one, each
+    // step runs the new one.
     let path = site.search_path(&[&cargo, &dir]);
-    let out = site.install(&[("GODEL_SETUP", "all"), ("PATH", &path)]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(site.runs(), ["install", "install claude"]);
-    assert!(!other.exists());
-    let shown = site.install_at_terminal(&[("PATH", &path)], &["y", "y"]);
+    let shown = site.install_at_terminal(&[("PATH", &path)], &["y", "y", "y"]);
     assert_eq!(shown.code, Some(0), "{}", shown.shown);
-    assert_eq!(site.runs().len(), 4, "{}", shown.shown);
-    assert!(!other.exists());
+    assert_eq!(
+        site.runs(),
+        ["install", "install claude"],
+        "{}",
+        shown.shown
+    );
+    assert!(!site.path("other").exists(), "{}", shown.shown);
 }
 
 #[test]
@@ -1131,7 +1143,7 @@ fn a_path_entry_is_matched_literally() {
             "{written}: {said}"
         );
         assert!(
-            said.contains(&format!("installed {}/godel", absolute.display())),
+            said.contains(&format!("installing... ok: {}/godel", absolute.display())),
             "{written}: {said}"
         );
     }
@@ -1323,4 +1335,323 @@ fn a_checksums_line_for_the_installer_is_passed_over() {
         ran(&site.default_dir().join("godel")),
         "godel 0.1.0 aarch64-unknown-linux-gnu"
     );
+}
+
+impl Site {
+    /// A godel installed another way, in `folder`: `--version` says
+    /// `version`, and any other run is noted in `other`.
+    fn old_godel(&self, folder: &Path, version: &str) -> PathBuf {
+        std::fs::create_dir_all(folder).unwrap();
+        let godel = folder.join("godel");
+        executable(
+            &godel,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '{version}'; exit 0; fi\n\
+                 echo \"$*\" >> '{}'\n",
+                self.path("other").display()
+            ),
+        );
+        godel
+    }
+
+    /// The service file `godel install` writes on `os`, in this home,
+    /// naming `exe`, from godel's own templates.
+    fn service(&self, os: &str, exe: &Path) -> PathBuf {
+        let home = self.path("home");
+        let (file, template) = match os {
+            "Darwin" => (
+                "Library/LaunchAgents/godel.plist",
+                include_str!("../godel.plist"),
+            ),
+            _ => (
+                ".config/systemd/user/godel.service",
+                include_str!("../godel.service"),
+            ),
+        };
+        let file = home.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let exe = exe.display().to_string();
+        let bin = exe.rsplit_once('/').unwrap().0.to_owned();
+        std::fs::write(
+            &file,
+            template
+                .replace("@GODEL@", &exe)
+                .replace("@BIN@", &bin)
+                .replace("@HOME@", &home.display().to_string()),
+        )
+        .unwrap();
+        file
+    }
+
+    /// A curl that notes its words in `curl`, says on standard output that
+    /// it started, waits a little, then fetches a `file://` URL as curl
+    /// would.
+    fn slow_curl(&self) {
+        self.stub(
+            "curl",
+            &format!(
+                "echo \"$*\" >> '{}'\nout=\nurl=\nwhile [ $# -gt 0 ]; do\n\
+                 case \"$1\" in -o) out=\"$2\"; shift ;; file://*) url=\"$1\" ;; esac\n\
+                 shift\ndone\necho \"<<curl ${{url##*/}}>>\"\nsleep 0.3\n\
+                 [ -e \"${{url#file://}}\" ] || exit 22\ncp \"${{url#file://}}\" \"$out\"",
+                self.path("curl").display()
+            ),
+        );
+    }
+}
+
+/// The new question, and the hint at how to switch later.
+const SWITCH: &str = "Switch your daemon and agents to the new godel? [y/N]";
+
+#[test]
+fn another_godel_in_use_is_named_and_no_leaves_it_be() {
+    for (os, on_path, in_service) in [
+        ("Darwin", true, true),
+        ("Linux", true, true),
+        ("Darwin", false, true),
+        ("Linux", true, false),
+    ] {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform(os, if os == "Darwin" { "arm64" } else { "x86_64" }, false);
+        site.agents(&["claude"]);
+        let dir = site.default_dir();
+        let cargo = site.path("home/.cargo/bin");
+        let old = site.old_godel(&cargo, "godel 0.0.9 (abc1234)");
+        let service = in_service.then(|| site.service(os, &old));
+        let before = service.as_ref().map(|file| std::fs::read(file).unwrap());
+        let path = if on_path {
+            site.search_path(&[&cargo, &dir])
+        } else {
+            site.search_path(&[&dir])
+        };
+        // Enter takes the default, no; then an end of input, a no too.
+        for answer in ["", "\u{4}"] {
+            let shown = site.install_at_terminal(&[("PATH", &path)], &[answer]);
+            let said = &shown.shown;
+            let case = format!("{os} path {on_path} service {in_service} {answer:?}");
+            assert_eq!(shown.code, Some(0), "{case}: {said}");
+            assert!(
+                said.contains(&format!(
+                    "godel 0.0.9 (abc1234) is already installed at {}",
+                    old.display()
+                )),
+                "{case}: {said}"
+            );
+            assert_eq!(said.matches(SWITCH).count(), 1, "{case}: {said}");
+            assert_eq!(questions(said), 1, "{case}: {said}");
+            assert!(site.runs().is_empty(), "{case}: {said}");
+            assert!(!site.path("other").exists(), "{case}: {said}");
+            assert_eq!(
+                service.as_ref().map(|file| std::fs::read(file).unwrap()),
+                before,
+                "{case}"
+            );
+            // How to switch later, with the new godel by its full path.
+            let new = dir.join("godel").display().to_string();
+            assert!(
+                said.contains(&format!("'{new}' install "))
+                    && said.contains(&format!("'{new}' install <agent>")),
+                "{case}: {said}"
+            );
+            // And how to fix PATH, when the old one comes first.
+            assert_eq!(
+                said.contains(&format!("put {} before {}", dir.display(), cargo.display())),
+                on_path,
+                "{case}: {said}"
+            );
+        }
+    }
+}
+
+#[test]
+fn another_godel_in_use_at_no_terminal_sets_nothing_up() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    let dir = site.default_dir();
+    let old = site.old_godel(&site.path("home/.cargo/bin"), "godel 0.0.9");
+    site.service("Linux", &old);
+    for setup in ["ask", "none"] {
+        let out = site.install(&[("GODEL_SETUP", setup), ("PATH", &site.search_path(&[&dir]))]);
+        let said = text(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{setup}: {}", text(&out.stderr));
+        assert!(said.contains("runs your daemon"), "{setup}: {said}");
+        assert!(site.runs().is_empty() && !site.path("other").exists());
+        assert!(
+            said.contains(&format!("'{}' install ", dir.join("godel").display())),
+            "{setup}: {said}"
+        );
+    }
+}
+
+#[test]
+fn yes_to_switching_runs_the_steps_with_the_new_godel() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Darwin", "arm64", false);
+    site.agents(&["claude"]);
+    let dir = site.default_dir();
+    let cargo = site.path("home/.cargo/bin");
+    let old = site.old_godel(&cargo, "godel 0.0.9 (abc1234)");
+    site.service("Darwin", &old);
+    let path = site.search_path(&[&cargo, &dir]);
+    let shown = site.install_at_terminal(&[("PATH", &path)], &["y", "y", "y"]);
+    let said = &shown.shown;
+    assert_eq!(shown.code, Some(0), "{said}");
+    assert_eq!(site.runs(), ["install", "install claude"], "{said}");
+    assert!(!site.path("other").exists(), "{said}");
+    assert_eq!(questions(said), 3, "{said}");
+    // `godel` would run the old one, which the moved daemon refuses.
+    let after = said.split(SWITCH).nth(1).unwrap_or_default();
+    assert!(
+        after.contains(&format!("put {} before {}", dir.display(), cargo.display())),
+        "{said}"
+    );
+}
+
+#[test]
+fn setup_all_leaves_another_godels_daemon_alone() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    let dir = site.default_dir();
+    let old = site.old_godel(&site.path("home/.cargo/bin"), "godel 0.0.9");
+    let service = site.service("Linux", &old);
+    let before = std::fs::read(&service).unwrap();
+    let out = site.install(&[("GODEL_SETUP", "all"), ("PATH", &site.search_path(&[&dir]))]);
+    let said = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(site.runs().is_empty(), "{said}");
+    assert!(!site.path("other").exists(), "{said}");
+    assert_eq!(std::fs::read(&service).unwrap(), before);
+    assert!(
+        said.contains("GODEL_SETUP=all") && said.contains("nothing was set up"),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!("'{}' install ", dir.join("godel").display())),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_service_of_the_godel_just_installed_is_an_upgrade() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    let dir = site.default_dir();
+    site.service("Linux", &dir.join("godel"));
+    let path = site.search_path(&[&dir]);
+    let shown = site.install_at_terminal(&[("PATH", &path)], &["y", "y"]);
+    let said = &shown.shown;
+    assert_eq!(shown.code, Some(0), "{said}");
+    assert!(
+        !said.contains("[y/N]") && !said.contains("already installed"),
+        "{said}"
+    );
+    assert_eq!(site.runs(), ["install", "install claude"], "{said}");
+}
+
+#[test]
+fn output_off_a_terminal_is_plain() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    let out = site.install(&[("GODEL_SETUP", "all"), ("TERM", "xterm-256color")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert!(plain(&said), "{said}");
+    // One line a step, each ended with a plain word.
+    for step in [
+        "finding the release... ok",
+        "checking the checksum... ok",
+        "starting the daemon... ok",
+        "hooking up claude... ok",
+    ] {
+        assert_eq!(said.matches(step).count(), 1, "{step}: {said}");
+    }
+    // A failure says so in words too.
+    site.fails("install");
+    let out = site.install(&[("GODEL_SETUP", "all")]);
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        plain(&said) && said.contains("starting the daemon... failed"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_terminal_gets_symbols_and_colour_unless_told_not_to() {
+    for (vars, fancy) in [
+        (&[("TERM", "xterm-256color")][..], true),
+        (&[("TERM", "xterm-256color"), ("NO_COLOR", "1")][..], false),
+        (&[("TERM", "dumb")][..], false),
+        (&[][..], false),
+    ] {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform("Linux", "x86_64", false);
+        site.agents(&["claude"]);
+        let shown = site.install_at_terminal(vars, &["y", "y"]);
+        let said = &shown.shown;
+        assert_eq!(shown.code, Some(0), "{vars:?}: {said}");
+        assert_eq!(site.runs(), ["install", "install claude"], "{vars:?}");
+        assert_eq!(!plain(said), fancy, "{vars:?}: {said}");
+        assert_eq!(said.contains('✓'), fancy, "{vars:?}: {said}");
+        assert!(said.contains("godel installer"), "{vars:?}: {said}");
+    }
+}
+
+#[test]
+fn each_step_is_named_before_it_starts() {
+    for vars in [&[][..], &[("TERM", "xterm-256color")][..]] {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform("Linux", "x86_64", false);
+        site.slow_curl();
+        let shown = site.install_at_terminal(vars, &["n"]);
+        let said = &shown.shown;
+        assert_eq!(shown.code, Some(0), "{vars:?}: {said}");
+        let at = |what: &str| {
+            said.find(what)
+                .unwrap_or_else(|| panic!("{what} not shown: {said}"))
+        };
+        assert!(
+            at("finding the release") < at("<<curl SHA256SUMS>>"),
+            "{said}"
+        );
+        assert!(
+            at("downloading") < at("<<curl godel-0.1.0-x86_64-unknown-linux-gnu.tar.gz>>"),
+            "{said}"
+        );
+        assert!(at("<<curl SHA256SUMS>>") < at("downloading"), "{said}");
+    }
+}
+
+#[test]
+fn every_download_gives_up_on_a_dead_address_and_tries_again() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.slow_curl();
+    let out = site.install(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let asked = std::fs::read_to_string(site.path("curl")).unwrap();
+    assert_eq!(asked.lines().count(), 2, "{asked}");
+    for line in asked.lines() {
+        for flag in [
+            "--connect-timeout 10",
+            "--retry 3",
+            "--retry-delay 1",
+            "--retry-connrefused",
+        ] {
+            assert!(line.contains(flag), "{flag}: {line}");
+        }
+    }
 }

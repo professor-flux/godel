@@ -478,6 +478,134 @@ fn a_caller_of_another_build_makes_no_call() {
 }
 
 #[test]
+fn a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch() {
+    let mut home = Home::new();
+    home.start();
+    let other = home.dir.path().join("godel");
+    std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
+    let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
+    let ours = other.display().to_string();
+    let theirs = env!("CARGO_BIN_EXE_godel");
+    let version = format!("godel {}", env!("CARGO_PKG_VERSION"));
+    let refused = |home: &Home| {
+        let out = home
+            .command_of(&other)
+            .args(["mux", "view", "main"])
+            .output()
+            .unwrap();
+        assert_eq!(code(&out), Some(3), "{out:?}");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    // No service file names the daemon's binary: this one is named, and
+    // the fix.
+    let said = refused(&home);
+    assert!(said.contains(&ours) && said.contains(&version), "{said}");
+    assert!(said.contains(&format!("{ours} install")), "{said}");
+    assert!(said.contains("no service file"), "{said}");
+    // The service file names another binary: both are named, each with its
+    // version.
+    let (file, text) = if cfg!(target_os = "macos") {
+        (
+            "home/Library/LaunchAgents/godel.plist",
+            include_str!("../godel.plist"),
+        )
+    } else {
+        (
+            "home/.config/systemd/user/godel.service",
+            include_str!("../godel.service"),
+        )
+    };
+    let file = home.dir.path().join(file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let names = |exe: &str| {
+        let home_dir = home.dir.path().join("home");
+        std::fs::write(
+            &file,
+            text.replace("@GODEL@", exe)
+                .replace("@BIN@", "/bin")
+                .replace("@HOME@", &home_dir.display().to_string()),
+        )
+        .unwrap();
+    };
+    names(theirs);
+    let said = refused(&home);
+    assert!(said.contains(&ours) && said.contains(theirs), "{said}");
+    assert_eq!(said.matches(&version).count(), 2, "{said}");
+    assert!(
+        said.contains("run `<path> install` with the godel you want to use")
+            && said.contains(&format!("{ours} install")),
+        "{said}"
+    );
+    // It names this very file, replaced since the daemon started.
+    names(&ours);
+    let said = refused(&home);
+    assert!(
+        said.contains("older build") && said.contains(&format!("{ours} install")),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_view_of_another_build_says_which_godel_and_the_fix() {
+    use std::io::Read;
+    let mut home = Home::new();
+    home.start();
+    let other = home.dir.path().join("godel");
+    std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
+    let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&other)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
+    // The view needs a terminal before it reaches the daemon.
+    let (pty, pts) = pty_process::blocking::open().unwrap();
+    pty.resize(pty_process::Size::new(24, 200)).unwrap();
+    let mut child = pty_process::blocking::Command::new(&other)
+        .env("XDG_RUNTIME_DIR", home.run_dir())
+        .env("HOME", home.dir.path().join("home"))
+        .env("TERM", "xterm-256color")
+        .env_remove("GODEL_PATH")
+        .current_dir(home.dir.path())
+        .spawn(pts)
+        .unwrap();
+    let mut pty = std::fs::File::from(std::os::fd::OwnedFd::from(pty));
+    let (sender, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut shown = Vec::new();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = pty.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            shown.extend_from_slice(&buf[..n]);
+            let _ = sender.send(String::from_utf8_lossy(&shown).into_owned());
+        }
+    });
+    let deadline = Instant::now() + WAIT;
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the view never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut shown = String::new();
+    while let Ok(more) = read.recv_timeout(Duration::from_millis(500)) {
+        shown = more;
+    }
+    let ours = other.display().to_string();
+    assert!(
+        shown.contains(&format!("{ours} install")) && shown.contains("this godel:"),
+        "{shown}"
+    );
+}
+
+#[test]
 fn only_the_user_reads_the_store() {
     let mut home = Home::new();
     home.start();
