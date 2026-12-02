@@ -223,9 +223,12 @@ a release's copy is stamped with the release's version, its one line
 `release=` given that value by `scripts/stamp-install.sh`, which writes nothing
 and fails if the stamp does not take; the repository's copy is unstamped
 (`a_stamped_copy_installs_its_own_release`, `a_stamp_that_does_not_take_fails`).
+`GODEL_VERSION` lifts that: it picks another release's binary, while the
+setup steps offered stay this script's, so a step an older binary lacks fails
+and is reported as any failed step is.
 A release folder is `<base>/download/v<version>/` for `GODEL_VERSION`, or else
-for the stamped release, and `<base>/latest/download/` for an unstamped copy
-with no `GODEL_VERSION`, where `<base>` is GitHub's releases, fetched
+for the stamped release, and `<base>/latest/download/` for `GODEL_VERSION=latest`
+or an unstamped copy with no `GODEL_VERSION`, where `<base>` is GitHub's releases, fetched
 over HTTPS only, or `GODEL_DOWNLOAD_URL`, fetched with any scheme curl takes
 (`the_default_download_is_https_only`). Its `SHA256SUMS` line for this
 machine's target names the archive and its checksum; a name that is not
@@ -261,23 +264,30 @@ on `PATH`, as one `cargo install` left (`another_godel_first_on_path_is_named`).
 **Setting up after installing.** `install.sh` then offers the setup steps:
 `godel install`, then `godel install <agent>` for each agent `godel install`
 takes whose program, of the agent's name, is on `PATH`
-(`the_installer_offers_every_agent_godel_installs_into`); the agents not found
+(`the_installer_offers_every_agent_godel_installs_into`), as `command -v`
+finds it, so an agent reached only through a shell alias is not found; the agents not found
 are named on one line with how to add them later. `GODEL_SETUP` decides, and
 any value but these is refused before anything is downloaded
 (`an_unknown_setup_is_refused_before_any_download`):
 
 ```
 GODEL_SETUP = ask   (when unset) at a terminal, asks each step in turn, [Y/n],
-                    yes by default; at none, as none
+                    yes by default; at no terminal, as none
             | all   runs every step, asking nothing
             | none  runs nothing and prints the steps to run
 ```
 
 A person is at a terminal when the installer's output goes to one and
-`/dev/tty` opens; the answers are read from `/dev/tty`, never standard input,
-which holds the script under `curl … | sh`. So it runs nothing unless a person
-at a terminal said yes, or `GODEL_SETUP=all` asked for it (guards:
-`the_installer_does_not_run_godel_install`,
+`/dev/tty` opens: output to a pipe asks nothing though `/dev/tty` opens
+(`output_off_the_terminal_asks_nothing`), and output to a terminal asks
+nothing when there is no controlling terminal for `/dev/tty` to open
+(`no_terminal_to_open_asks_nothing`). The answers are read from `/dev/tty`,
+never standard input, which holds the script under `curl … | sh`, and each
+step gets an empty standard input, never the script's
+(`the_script_on_standard_input_is_never_a_steps_input`). An end of input at
+a question (Ctrl-D) is a no (`an_end_of_input_at_a_question_is_a_no`). So it
+runs nothing unless a person at a terminal said yes, or `GODEL_SETUP=all`
+asked for it (guards: `nothing_runs_at_no_terminal_or_with_setup_none`,
 `at_a_terminal_each_step_is_asked_and_yes_runs_it`,
 `no_to_the_daemon_still_asks_for_the_agents`,
 `an_answer_that_is_neither_is_asked_again`,
@@ -285,9 +295,10 @@ at a terminal said yes, or `GODEL_SETUP=all` asked for it (guards:
 just installed, by its full path, never another first on `PATH`, so the service
 `godel install` writes runs the new binary
 (`the_installed_godel_is_the_one_run`). A step that fails leaves its own error,
-then the command to run it again, and the next step is still asked; the
-installer exits 1 if any step chosen failed, and ends with what was done and
-what is left (`a_failing_step_names_its_retry_and_the_rest_still_run`).
+then the command to run it again, its path quoted so it pastes into a shell
+whole, and the next step is still asked; the installer exits 1 if any step
+chosen failed, and ends with what was done and what is left
+(`a_failing_step_names_its_retry_and_the_rest_still_run`).
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to

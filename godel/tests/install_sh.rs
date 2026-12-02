@@ -49,15 +49,19 @@ impl Site {
             let pack = self.path(&format!("pack-{version}-{target}"));
             std::fs::create_dir(&pack).unwrap();
             // It notes every run, so a test can tell which the installer
-            // ran, and fails a run whose words are a line of `fail`.
+            // ran, notes a run given a pipe as its standard input, as the
+            // script's own under `curl | sh`, and fails a run whose words
+            // are a line of `fail`.
             executable(
                 &pack.join("godel"),
                 &format!(
                     "#!/bin/sh\necho \"$*\" >> '{runs}'\n\
+                     if [ -p /dev/stdin ]; then echo \"$*\" >> '{piped}'; fi\n\
                      if [ -e '{fail}' ] && grep -qxF -- \"$*\" '{fail}'; then\n\
                      echo \"godel $*: it broke\" >&2\nexit 2\nfi\n\
                      echo \"godel {version} {target}\"\n",
                     runs = self.path("runs").display(),
+                    piped = self.path("piped").display(),
                     fail = self.path("fail").display(),
                 ),
             );
@@ -161,25 +165,94 @@ impl Site {
     }
 
     /// Runs the installer at a terminal of its own, its standard input
-    /// empty as when piped into `sh`, typing each of `answers` once one
-    /// more question is on the screen. What the terminal showed, and the
-    /// exit code.
+    /// empty, typing each of `answers` once one more question is on the
+    /// screen. What the terminal showed, and the exit code.
     fn install_at_terminal(&self, vars: &[(&str, &str)], answers: &[&str]) -> Terminal {
+        self.install_seated(Seat::Terminal, vars, answers)
+    }
+
+    /// Runs the installer seated as `seat`, its terminal a pty of its own.
+    /// At `Terminal` and `Piped`, each of `answers` is typed once one more
+    /// question is on the screen; else all are typed at once, before any
+    /// is asked. An answer of Ctrl-D is typed alone, any other with Enter.
+    fn install_seated(&self, seat: Seat, vars: &[(&str, &str)], answers: &[&str]) -> Terminal {
         use std::io::{Read, Write};
+        use std::process::Stdio;
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
 
         let (pty, pts) = pty_process::blocking::open().unwrap();
         pty.resize(pty_process::Size::new(40, 200)).unwrap();
-        let mut child = pty_process::blocking::Command::new("/bin/sh")
-            .arg(script())
-            .current_dir(self.path("home"))
-            .env_clear()
-            .envs(self.vars(vars))
-            .stdin(std::process::Stdio::null())
-            .spawn(pts)
-            .unwrap();
+        let mut child = if seat == Seat::Uncontrolled {
+            // A new session, with no controlling terminal, so `/dev/tty`
+            // does not open, though its output is a terminal.
+            let terminal = {
+                use std::os::fd::AsFd;
+                std::fs::File::from(pts.as_fd().try_clone_to_owned().unwrap())
+            };
+            drop(pts);
+            Command::new("/usr/bin/perl")
+                .args([
+                    "-MPOSIX",
+                    "-e",
+                    "POSIX::setsid() or die qq(setsid: $!); exec @ARGV or die qq(exec: $!)",
+                    "/bin/sh",
+                ])
+                .arg(script())
+                .current_dir(self.path("home"))
+                .env_clear()
+                .envs(self.vars(vars))
+                .stdin(Stdio::null())
+                .stdout(terminal.try_clone().unwrap())
+                .stderr(terminal)
+                .spawn()
+                .unwrap()
+        } else {
+            let mut command = pty_process::blocking::Command::new("/bin/sh");
+            // Piped, the script comes on standard input, as from curl.
+            if seat != Seat::Piped {
+                command = command.arg(script());
+            }
+            command = command
+                .current_dir(self.path("home"))
+                .env_clear()
+                .envs(self.vars(vars));
+            command = if seat == Seat::Piped {
+                command.stdin(Stdio::piped())
+            } else {
+                command.stdin(Stdio::null())
+            };
+            if seat == Seat::OutputElsewhere {
+                command = command.stdout(Stdio::piped());
+            }
+            command.spawn(pts).unwrap()
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let text = std::fs::read(script()).unwrap();
+            std::thread::spawn(move || stdin.write_all(&text));
+        }
+        let elsewhere = child.stdout.take().map(|mut stdout| {
+            std::thread::spawn(move || {
+                let mut out = String::new();
+                stdout.read_to_string(&mut out).unwrap();
+                out
+            })
+        });
         let mut pty = std::fs::File::from(std::os::fd::OwnedFd::from(pty));
+        let typed = |pty: &mut std::fs::File, answer: &str| {
+            let keys = if answer == "\u{4}" {
+                answer.to_owned()
+            } else {
+                format!("{answer}\n")
+            };
+            pty.write_all(keys.as_bytes()).unwrap();
+        };
+        let waits = matches!(seat, Seat::Terminal | Seat::Piped);
+        if !waits {
+            for answer in answers {
+                typed(&mut pty, answer);
+            }
+        }
         let mut reader = pty.try_clone().unwrap();
         let (sender, chunks) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
@@ -201,7 +274,7 @@ impl Site {
             }
             Err(_) => false,
         };
-        for (asked, answer) in answers.iter().enumerate() {
+        for (asked, answer) in answers.iter().enumerate().filter(|_| waits) {
             while shown.matches("[Y/n]").count() <= asked {
                 assert!(
                     Instant::now() < deadline,
@@ -210,7 +283,7 @@ impl Site {
                 );
                 take(&mut shown, Duration::from_millis(100));
             }
-            pty.write_all(format!("{answer}\n").as_bytes()).unwrap();
+            typed(&mut pty, answer);
         }
         let code = loop {
             if let Some(status) = child.try_wait().unwrap() {
@@ -223,7 +296,14 @@ impl Site {
             take(&mut shown, Duration::from_millis(50));
         };
         while take(&mut shown, Duration::from_millis(500)) {}
-        Terminal { code, shown }
+        let elsewhere = elsewhere
+            .map(|reading| reading.join().unwrap())
+            .unwrap_or_default();
+        Terminal {
+            code,
+            shown,
+            elsewhere,
+        }
     }
 
     /// The stubs, then `first`, then the system's own folders.
@@ -242,10 +322,29 @@ impl Site {
     }
 }
 
-/// An installer run at a terminal: what it showed there, and how it ended.
+/// How an installer run meets its terminal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seat {
+    /// The terminal is its controlling one, its output and its error; the
+    /// script is named as an argument and standard input is empty.
+    Terminal,
+    /// As `Terminal`, but the script comes on standard input, a pipe, as
+    /// under `curl … | sh`.
+    Piped,
+    /// The terminal is its controlling one and its error, but its output
+    /// goes to a pipe.
+    OutputElsewhere,
+    /// The terminal is its output and its error, but it has no controlling
+    /// terminal, so `/dev/tty` does not open.
+    Uncontrolled,
+}
+
+/// An installer run at a terminal: what it showed there, what it wrote to
+/// a pipe (`Seat::OutputElsewhere`), and how it ended.
 struct Terminal {
     code: Option<i32>,
     shown: String,
+    elsewhere: String,
 }
 
 fn executable(path: &Path, text: &str) {
@@ -446,7 +545,7 @@ fn the_installer_never_asks_for_root() {
 }
 
 #[test]
-fn the_installer_does_not_run_godel_install() {
+fn nothing_runs_at_no_terminal_or_with_setup_none() {
     let site = Site::new();
     site.release("latest/download", "0.1.0");
     site.platform("Linux", "x86_64", false);
@@ -471,6 +570,86 @@ fn the_installer_does_not_run_godel_install() {
         shown.shown
     );
     assert!(!site.path("runs").exists());
+}
+
+#[test]
+fn output_off_the_terminal_asks_nothing() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    // `/dev/tty` opens, and holds a yes for each step, but what the
+    // installer prints goes to a pipe, where no one reads a question.
+    let shown = site.install_seated(Seat::OutputElsewhere, &[], &["y", "y"]);
+    assert_eq!(shown.code, Some(0), "{}{}", shown.shown, shown.elsewhere);
+    assert!(site.runs().is_empty(), "{}", shown.elsewhere);
+    assert!(shown.elsewhere.contains(NEXT), "{}", shown.elsewhere);
+    assert!(
+        !shown.elsewhere.contains("[Y/n]") && !shown.shown.contains("[Y/n]"),
+        "{}{}",
+        shown.shown,
+        shown.elsewhere
+    );
+}
+
+#[test]
+fn no_terminal_to_open_asks_nothing() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    // What the installer prints is shown on a terminal, but it has no
+    // controlling terminal, so `/dev/tty`, where answers come from, does
+    // not open.
+    let shown = site.install_seated(Seat::Uncontrolled, &[], &["y", "y"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert!(site.runs().is_empty(), "{}", shown.shown);
+    assert!(
+        shown.shown.contains(NEXT) && !shown.shown.contains("[Y/n]"),
+        "{}",
+        shown.shown
+    );
+}
+
+#[test]
+fn the_script_on_standard_input_is_never_a_steps_input() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    // As under `curl … | sh`: the script comes on standard input, and the
+    // answers from the terminal.
+    let shown = site.install_seated(Seat::Piped, &[], &["y", "y"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert_eq!(
+        site.runs(),
+        ["install", "install claude"],
+        "{}",
+        shown.shown
+    );
+    // Neither step was given the pipe the script came down.
+    assert!(!site.path("piped").exists(), "{}", shown.shown);
+    assert!(
+        shown
+            .shown
+            .ends_with("next:\n  godel                  # open the view\n"),
+        "{}",
+        shown.shown
+    );
+}
+
+#[test]
+fn an_end_of_input_at_a_question_is_a_no() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    // Ctrl-D at the first question, then yes at the next.
+    let shown = site.install_at_terminal(&[], &["\u{4}", "y"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert_eq!(site.runs(), ["install claude"], "{}", shown.shown);
+    let next = shown.shown.split("next:\n").nth(1).unwrap_or_default();
+    assert!(next.contains("godel install "), "{}", shown.shown);
 }
 
 /// The steps the installer prints when it sets nothing up.
@@ -611,20 +790,37 @@ fn a_failing_step_names_its_retry_and_the_rest_still_run() {
     site.agents(&["claude", "codex"]);
     site.fails("install");
     site.fails("install claude");
-    let godel = site.default_dir().join("godel");
-    let out = site.install(&[("GODEL_SETUP", "all")]);
+    // A folder whose name a shell would split, or end a quote at.
+    let dir = site.path("home/it's mine/bin");
+    let out = site.install(&[
+        ("GODEL_SETUP", "all"),
+        ("GODEL_INSTALL_DIR", dir.to_str().unwrap()),
+    ]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
     assert_eq!(site.runs(), ["install", "install claude", "install codex"]);
     let err = text(&out.stderr);
+    let mut again = Vec::new();
     for words in ["install", "install claude"] {
         // godel's own error, then how to run the step again.
         assert!(err.contains(&format!("godel {words}: it broke")), "{err}");
-        assert!(
-            err.contains(&format!("run it again: {} {words}\n", godel.display())),
-            "{err}"
-        );
+        let retry = err
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(&format!("error: godel {words} failed; run it again: "))
+            })
+            .unwrap_or_else(|| panic!("no retry for {words}: {err}"));
+        again.push(retry.to_owned());
     }
     assert!(!err.contains("install codex"), "{err}");
+    // Each retry, pasted into a shell, runs that step with that godel.
+    std::fs::remove_file(site.path("runs")).unwrap();
+    for retry in &again {
+        Command::new("/bin/sh")
+            .args(["-c", retry])
+            .status()
+            .unwrap();
+    }
+    assert_eq!(site.runs(), ["install", "install claude"], "{again:?}");
     let said = text(&out.stdout);
     let next = said.split("next:\n").nth(1).unwrap_or_default();
     assert!(
@@ -632,6 +828,7 @@ fn a_failing_step_names_its_retry_and_the_rest_still_run() {
         "{said}"
     );
     assert!(!next.contains("codex"), "{said}");
+    assert!(dir.join("godel").exists());
 
     // At a terminal the same, every chosen step tried.
     std::fs::remove_file(site.path("runs")).unwrap();
@@ -1039,7 +1236,12 @@ fn a_stamped_copy_installs_its_own_release() {
     let stamped = site.path("stamped.sh");
     let out = stamp(&stamper(), &["v0.2.0-rc.1", stamped.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    for (asked, got) in [(None, "0.2.0-rc.1"), (Some("0.1.0"), "0.1.0")] {
+    // Its own release by default; another named; the latest asked for.
+    for (asked, got) in [
+        (None, "0.2.0-rc.1"),
+        (Some("0.1.0"), "0.1.0"),
+        (Some("latest"), "0.3.0"),
+    ] {
         let vars: Vec<(&str, &str)> = asked.map(|v| ("GODEL_VERSION", v)).into_iter().collect();
         let out = site.run(&stamped, &site.path("home"), &vars);
         assert_eq!(
@@ -1050,10 +1252,14 @@ fn a_stamped_copy_installs_its_own_release() {
         );
         assert_eq!(ran(&godel), format!("godel {got} x86_64-unknown-linux-gnu"));
     }
-    // The repository's own copy, unstamped, installs the latest.
-    let out = site.install(&[]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(ran(&godel), "godel 0.3.0 x86_64-unknown-linux-gnu");
+    // The repository's own copy, unstamped, installs the latest, by
+    // default or asked for by name.
+    for vars in [&[][..], &[("GODEL_VERSION", "latest")][..]] {
+        std::fs::remove_file(&godel).unwrap();
+        let out = site.install(vars);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(ran(&godel), "godel 0.3.0 x86_64-unknown-linux-gnu");
+    }
     // The stamp changed that one line and nothing else.
     let ours = std::fs::read_to_string(script()).unwrap();
     let theirs = std::fs::read_to_string(&stamped).unwrap();

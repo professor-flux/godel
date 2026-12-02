@@ -3,8 +3,11 @@
 #
 #   curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh
 #
-# GODEL_VERSION       a release, as 0.1.0 or v0.1.0; when unset, the release
-#                     this copy came with, or the latest for the repository's
+# GODEL_VERSION       a release, as 0.1.0 or v0.1.0, or latest; when unset,
+#                     the release this copy came with, or the latest for the
+#                     repository's own copy. Another release's godel may lack
+#                     a setup step this copy offers; such a step fails, and
+#                     is reported as failed
 # GODEL_INSTALL_DIR   where godel goes; ~/.local/bin when unset
 # GODEL_DOWNLOAD_URL  the releases' base URL, holding latest/download/ and
 #                     download/v<version>/; GitHub's, over HTTPS only, when
@@ -145,6 +148,11 @@ yes_to() {
 	done
 }
 
+# $1 quoted for a shell, so a path with spaces or quotes pastes whole.
+quoted() {
+	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 # Adds godel $1, with the comment $2, to what is left to run.
 leave() {
 	left="$left$(printf '\n  %-22s # %s' "godel $1" "$2")"
@@ -161,7 +169,7 @@ step() {
 	if "$godel" $1 </dev/null; then
 		done_steps="$done_steps$(printf '\n  godel %s' "$1")"
 	else
-		echo "error: godel $1 failed; run it again: $godel $1" >&2
+		echo "error: godel $1 failed; run it again: $(quoted "$godel") $1" >&2
 		failed=1
 		leave "$1" "failed; see above"
 	fi
@@ -177,17 +185,17 @@ set_up() {
 	echo
 	step install "Start the godel daemon as your user service (godel install)?" \
 		"the daemon, as your user service"
-	missing=
+	absent=
 	for agent in $agents; do
 		if command -v "$agent" >/dev/null 2>&1; then
 			step "install $agent" "Hook up $agent (godel install $agent)?" \
 				"hook up $agent"
 		else
-			missing="$missing${missing:+, }$agent"
+			absent="$absent${absent:+, }$agent"
 		fi
 	done
-	if [ -n "$missing" ]; then
-		echo "skipped $missing: not found on your PATH; once one is installed, run godel install <agent>"
+	if [ -n "$absent" ]; then
+		echo "skipped $absent: not found on your PATH; once one is installed, run godel install <agent>"
 	fi
 	if [ -n "$done_steps" ]; then
 		echo
@@ -224,7 +232,7 @@ main() {
 	esac
 
 	asked="${GODEL_VERSION:-$release}"
-	if [ -n "$asked" ]; then
+	if [ -n "$asked" ] && [ "$asked" != latest ]; then
 		from="$base/download/v${asked#v}"
 		which="release v${asked#v}"
 		missing=""
