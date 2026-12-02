@@ -106,8 +106,8 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
                 None => runtime.block_on(bridge::status_line(args, build)),
             });
         }
-        [] => view(&runtime, MAIN, build)?,
-        [word, name] if word == "view" => view(&runtime, name, build)?,
+        [] => return view(&runtime, MAIN, build),
+        [word, name] if word == "view" => return view(&runtime, name, build),
         _ => {
             eprintln!(
                 "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel screen <path> | godel <part> <call> | godel bridge <verb>; try --help"
@@ -118,23 +118,35 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn view(runtime: &tokio::runtime::Runtime, name: &str, build: wire::Build) -> anyhow::Result<()> {
-    runtime
-        .block_on(mux_frontend_tui::run(name.to_owned(), build.clone()))
-        .map_err(|why| match runtime.block_on(mismatched(&build)) {
-            // The view says a daemon of another build answered; godel says
-            // which binaries, and the fix.
-            Some(error) => anyhow!(command::said(&error)),
-            None => anyhow!(why),
-        })
+/// Opens the view; a view refused for a build mismatch says which binaries
+/// and the fix, and exits as a call refused so does.
+fn view(
+    runtime: &tokio::runtime::Runtime,
+    name: &str,
+    build: wire::Build,
+) -> anyhow::Result<ExitCode> {
+    match runtime.block_on(mux_frontend_tui::run(name.to_owned(), build.clone())) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        // The view says a daemon of another build answered; godel says
+        // which binaries, and the fix.
+        Err(why) => match runtime.block_on(mismatched(&build)) {
+            Some(error) => {
+                eprintln!("{}", command::said(&error));
+                Ok(ExitCode::from(command::code(&error)))
+            }
+            None => Err(anyhow!(why)),
+        },
+    }
 }
 
-/// The mismatch the mux's daemon answers this build with, if it does.
+/// The mismatch the mux's daemon answers this build with, if it does
+/// within a second.
 async fn mismatched(build: &wire::Build) -> Option<wire_rpc_socket::Error> {
     let socket = wire_rpc_socket::socket_path("mux").ok()?;
     let root = wire::Path::parse("/").ok()?;
-    match wire_rpc_socket::Client::connect(&socket, build, root).await {
-        Err(error @ wire_rpc_socket::Error::Mismatch(_)) => Some(error),
+    let connect = wire_rpc_socket::Client::connect(&socket, build, root);
+    match tokio::time::timeout(std::time::Duration::from_secs(1), connect).await {
+        Ok(Err(error @ wire_rpc_socket::Error::Mismatch(_))) => Some(error),
         _ => None,
     }
 }

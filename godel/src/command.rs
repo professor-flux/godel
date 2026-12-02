@@ -175,7 +175,7 @@ fn godel_path() -> Option<Result<Path, Unmade>> {
 /// binary, the one the daemon runs where its service file says, and the fix.
 pub fn said(error: &Error) -> String {
     match error {
-        Error::Mismatch(_) => mismatch(&this_binary(), &daemons_binary()),
+        Error::Mismatch(theirs) => mismatch(&this_binary(), &daemons_binary(theirs)),
         error => error.to_string(),
     }
 }
@@ -190,11 +190,12 @@ pub struct Binary {
 /// The binary a daemon of another build runs, as far as it can be known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Daemons {
-    /// The service runs this binary's own path: the file was replaced since
-    /// the daemon started.
-    Replaced,
-    /// The service runs another binary.
+    /// The service runs another binary, the very file the daemon started
+    /// from.
     Other(Binary),
+    /// The service's binary at `path` was replaced, or removed, since the
+    /// daemon started from it; `ours` where that file is this binary.
+    Replaced { path: String, ours: bool },
     /// No service file, at this path, names a binary.
     Unknown(String),
 }
@@ -208,10 +209,17 @@ fn mismatch(this: &Binary, daemons: &Daemons) -> String {
     let ours = format!("  this godel:   {}\n", shown(this));
     let install = format!("{} install", this.path);
     match daemons {
-        Daemons::Replaced => format!(
+        Daemons::Replaced { ours: true, .. } => format!(
             "your godel daemon runs an older build of {path}, from before the file was replaced, and answers only that build\n\
              {ours}fix: run `{install}` to restart the daemon on this one",
             path = this.path,
+        ),
+        Daemons::Replaced { path, ours: false } => format!(
+            "your godel daemon runs an older build of {path}, from before that file was replaced or removed, and answers only that build\n\
+             {ours}  your daemon:  {path}, as it was when the daemon started\n\
+             fix: run `<path> install` with the godel you want to use:\n\
+             \x20 {path} install   # restarts the daemon on that file as it is now\n\
+             \x20 {install}   # moves the daemon to this one; then the same with `install <agent>` for each agent",
         ),
         Daemons::Other(theirs) => format!(
             "your godel daemon runs another godel, and answers only that one\n\
@@ -238,32 +246,55 @@ fn this_binary() -> Binary {
     }
 }
 
-/// The binary the user's service file names, beside this one.
-fn daemons_binary() -> Daemons {
+/// The binary the user's service file names, for a daemon of build `theirs`.
+fn daemons_binary(theirs: &Build) -> Daemons {
     let os = crate::install::Os::this();
     let Some(home) = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()) else {
         return Daemons::Unknown("~".to_owned());
     };
-    let Some(served) = crate::install::served(&home, os) else {
-        let file = crate::install::service_file(&home, os);
+    let this = std::env::current_exe().unwrap_or_default();
+    daemons(
+        crate::install::served(&home, os).as_deref(),
+        &crate::install::service_file(&home, os),
+        theirs,
+        &this,
+    )
+}
+
+/// What the service file at `file`, naming `served`, says of a daemon of
+/// build `theirs`, to the binary at `this`. The served file is the one the
+/// daemon runs only while its build is still `theirs`; files are compared
+/// by identity, not by how their paths are written.
+fn daemons(
+    served: Option<&std::path::Path>,
+    file: &std::path::Path,
+    theirs: &Build,
+    this: &std::path::Path,
+) -> Daemons {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(served) = served else {
         return Daemons::Unknown(file.display().to_string());
     };
     let path = served.display().to_string();
-    if path == this_binary().path {
-        return Daemons::Replaced;
+    if crate::build::of(served).ok().as_ref() == Some(theirs) {
+        return Daemons::Other(Binary {
+            version: version_of(served, std::time::Duration::from_secs(1)),
+            path,
+        });
     }
-    Daemons::Other(Binary {
-        version: version_of(&served),
-        path,
-    })
+    let ours = match (std::fs::metadata(served), std::fs::metadata(this)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    };
+    Daemons::Replaced { path, ours }
 }
 
-/// What `<path> --version` prints, if it is a godel's and comes within a
-/// second.
-fn version_of(path: &std::path::Path) -> Option<String> {
-    use std::io::Read as _;
+/// The first line `<path> --version` prints, if it is a godel's and comes
+/// within `bound`. The output is read on a thread of its own, so a run that
+/// leaves its output open, or never ends, costs `bound` at most.
+fn version_of(path: &std::path::Path, bound: std::time::Duration) -> Option<String> {
+    use std::io::BufRead as _;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
     let mut child = Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
@@ -271,18 +302,19 @@ fn version_of(path: &std::path::Path) -> Option<String> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    let line = out.lines().next()?.trim();
+    let stdout = child.stdout.take()?;
+    let (sender, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = sender.send(line);
+    });
+    let line = read.recv_timeout(bound);
+    // Its answer is in, or its time is up: it is not waited for further.
+    let _ = child.kill();
+    let _ = child.wait();
+    let line = line.ok()?;
+    let line = line.trim();
     line.starts_with("godel ").then(|| line.to_owned())
 }
 
@@ -365,12 +397,30 @@ mod tests {
     #[test]
     fn a_replaced_binary_is_told_to_restart_its_daemon() {
         let this = binary("/h/.cargo/bin/godel", Some("godel 0.2.0"));
-        let said = mismatch(&this, &Daemons::Replaced);
+        let replaced = |path: &str, ours| Daemons::Replaced {
+            path: path.to_owned(),
+            ours,
+        };
+        let said = mismatch(&this, &replaced("/h/.cargo/bin/godel", true));
         assert!(
             said.contains("older build of /h/.cargo/bin/godel"),
             "{said}"
         );
         assert!(said.contains("run `/h/.cargo/bin/godel install`"), "{said}");
+        // Another binary's file, replaced: its file now is not what the
+        // daemon runs, so no version is given for it, and either install
+        // is the fix.
+        let said = mismatch(&this, &replaced("/h/.local/bin/godel", false));
+        assert!(
+            said.contains("older build of /h/.local/bin/godel, from before that file was replaced"),
+            "{said}"
+        );
+        assert!(
+            said.contains("\n  /h/.local/bin/godel install ")
+                && said.contains("\n  /h/.cargo/bin/godel install "),
+            "{said}"
+        );
+        assert!(!said.contains("keep the daemon's"), "{said}");
         let said = mismatch(
             &this,
             &Daemons::Unknown("/h/Library/LaunchAgents/godel.plist".into()),
@@ -380,5 +430,89 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("`/h/.cargo/bin/godel install`"), "{said}");
+    }
+
+    #[test]
+    fn the_daemons_binary_is_known_by_its_build_and_its_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("godel.service");
+        let served = dir.path().join("served");
+        let this = dir.path().join("this");
+        std::fs::write(&served, "served").unwrap();
+        std::fs::write(&this, "this one").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&this, &link).unwrap();
+        let build = crate::build::of(&served).unwrap();
+        let other = Build("1-2.3".into());
+        let replaced = |path: &std::path::Path, ours| Daemons::Replaced {
+            path: path.display().to_string(),
+            ours,
+        };
+        // No service file names one.
+        assert_eq!(
+            daemons(None, &file, &build, &this),
+            Daemons::Unknown(file.display().to_string())
+        );
+        // The served file is still the daemon's build: another binary.
+        assert_eq!(
+            daemons(Some(&served), &file, &build, &this),
+            Daemons::Other(binary(&served.display().to_string(), None))
+        );
+        // It is not: that file was replaced since the daemon started.
+        assert_eq!(
+            daemons(Some(&served), &file, &other, &this),
+            replaced(&served, false)
+        );
+        // This binary's own file, however its path is written.
+        assert_eq!(
+            daemons(Some(&link), &file, &other, &this),
+            replaced(&link, true)
+        );
+        // Removed.
+        let gone = dir.path().join("gone");
+        assert_eq!(
+            daemons(Some(&gone), &file, &other, &this),
+            replaced(&gone, false)
+        );
+    }
+
+    #[test]
+    fn a_version_is_waited_for_a_second_at_most() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        // One that answers, then leaves its output open behind it: its
+        // line is taken without waiting for the output to close. (A new
+        // file's first run can take a while on macOS, so the bound here is
+        // generous, and far below the sleep.)
+        let held = script("held", "echo 'godel 9.9 (abc)'\nsleep 10 &");
+        let started = Instant::now();
+        assert_eq!(
+            version_of(&held, Duration::from_secs(4)),
+            Some("godel 9.9 (abc)".to_owned())
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        // One that never answers costs the bound.
+        let hangs = script("hangs", "sleep 10");
+        let started = Instant::now();
+        assert_eq!(version_of(&hangs, Duration::from_secs(1)), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let bound = Duration::from_secs(4);
+        let other = script("other", "echo 'not godel'");
+        assert_eq!(version_of(&other, bound), None);
     }
 }

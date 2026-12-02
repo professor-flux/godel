@@ -493,14 +493,22 @@ fn a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch() {
     let ours = other.display().to_string();
     let theirs = env!("CARGO_BIN_EXE_godel");
     let version = format!("godel {}", env!("CARGO_PKG_VERSION"));
+    // A call and `godel screen` are refused alike: exit 3, and the same
+    // facts. What a call says is returned.
     let refused = |home: &Home| {
-        let out = home
-            .command_of(&other)
-            .args(["mux", "view", "main"])
-            .output()
-            .unwrap();
-        assert_eq!(code(&out), Some(3), "{out:?}");
-        String::from_utf8_lossy(&out.stderr).into_owned()
+        let mut said = Vec::new();
+        for words in [&["mux", "view", "main"][..], &["screen", "/x"][..]] {
+            let out = home.command_of(&other).args(words).output().unwrap();
+            assert_eq!(code(&out), Some(3), "{words:?}: {out:?}");
+            let text = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(
+                text.contains(&format!("this godel:   {ours}, {version}"))
+                    && text.contains("fix: run"),
+                "{words:?}: {text}"
+            );
+            said.push(text);
+        }
+        said.remove(0)
     };
     // No service file names the daemon's binary: this one is named, and
     // the fix.
@@ -540,6 +548,31 @@ fn a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch() {
     assert!(
         said.contains("run `<path> install` with the godel you want to use")
             && said.contains(&format!("{ours} install")),
+        "{said}"
+    );
+    // It names another binary whose file was replaced since the daemon
+    // started: that file's version now is not the daemon's, so none is
+    // given for it, and its own install restarts the daemon on it.
+    let replaced = home.dir.path().join("replaced");
+    std::fs::copy(theirs, &replaced).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&replaced)
+        .unwrap()
+        .set_modified(then - Duration::from_secs(3600))
+        .unwrap();
+    let replaced = replaced.display().to_string();
+    names(&replaced);
+    let said = refused(&home);
+    assert!(
+        said.contains(&format!(
+            "older build of {replaced}, from before that file was replaced"
+        )),
+        "{said}"
+    );
+    assert_eq!(said.matches(&version).count(), 1, "{said}");
+    assert!(
+        said.contains(&format!("{replaced} install")) && said.contains(&format!("{ours} install")),
         "{said}"
     );
     // It names this very file, replaced since the daemon started.
@@ -603,6 +636,8 @@ fn a_view_of_another_build_says_which_godel_and_the_fix() {
         shown.contains(&format!("{ours} install")) && shown.contains("this godel:"),
         "{shown}"
     );
+    // Refused as a call is: no daemon it can use.
+    assert_eq!(child.wait().unwrap().code(), Some(3), "{shown}");
 }
 
 #[test]

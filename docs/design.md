@@ -394,18 +394,26 @@ restarts the daemon on the new binary; the build is the binary file's size and
 time, and holders keep every process running across it
 (invariant 1). Every connection starts by comparing builds, and a caller and
 a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`).
-A call, `godel screen` or the view refused so, exiting 3 as a call that
-finds no daemon, names this binary's path and `--version`, the binary the
-service file names with its `--version`, read from the file as the installer
-reads it, or that no service file names one, and the fix: run `<path>
-install` with the godel to keep; where the service file names this binary's
-own path, the file was replaced since the daemon started, and the fix is
-its `install` (guards: `a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch`,
+A call, `godel screen` or the view refused so exits 3, as a call that finds
+no daemon does, and names this binary's path and `--version`, the binary the
+service file names, read from the file as the installer reads it, or that no
+service file names one, and the fix: run `<path> install` with the godel to
+keep. The daemon's answer carries its build, and the served file is the one
+it runs only while that file's build is still the daemon's: then it is
+named with its `--version`; else the file was replaced, or removed, since
+the daemon started, its version now is not the daemon's and is not given,
+and the fix is that file's `install`, which restarts the daemon on it, or
+this one's, files compared by identity, not by path
+(guards: `a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch`,
 `a_view_of_another_build_says_which_godel_and_the_fix`, and the unit tests
 `a_mismatch_names_both_binaries_and_the_fix`,
 `a_replaced_binary_is_told_to_restart_its_daemon`,
+`the_daemons_binary_is_known_by_its_build_and_its_file`,
+`a_version_is_waited_for_a_second_at_most`,
 `a_service_file_names_the_binary_it_runs`,
-`the_served_binary_is_read_from_the_home_it_was_written_in`). The daemon's
+`the_served_binary_is_read_from_the_home_it_was_written_in`). The view asks
+the mux's daemon for its build only once it has failed, and waits a second
+for the answer at most. The daemon's
 answer carries only its build, so the call format is unchanged. A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an
 upgrade stays reachable while those calls, and what a daemon finds it by, are
@@ -704,7 +712,8 @@ The rules that span parts, each guarded in the part that keeps it:
   daemon started by hand, or a service file reshaped by hand, is not seen,
   and the caller then says no service file names one. Both run the other
   binary with `--version`, which every release answers at once; a caller
-  waits a second for it at most, the installer does not bound it.
+  waits a second for its first line at most, the installer does not bound
+  it, since POSIX sh has no portable timeout.
 
 - **One process holds every part,** so a fault in one restarts the others and
   drops every frontend's streams, which are made again; only an upgrade makes a
