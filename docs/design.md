@@ -247,8 +247,37 @@ each folder as written, the install folder first made absolute and rid of
 (`the_next_steps_are_printed_and_a_folder_off_path_is_named`,
 `a_path_entry_is_matched_literally`), and another `godel` that comes first
 on `PATH`, as one `cargo install` left (`another_godel_first_on_path_is_named`).
-It prints the next steps and does not run `godel install` itself, which is the
-user's to run (`the_installer_does_not_run_godel_install`).
+
+**Setting up after installing.** `install.sh` then offers the setup steps:
+`godel install`, then `godel install <agent>` for each agent `godel install`
+takes whose program, of the agent's name, is on `PATH`
+(`the_installer_offers_every_agent_godel_installs_into`); the agents not found
+are named on one line with how to add them later. `GODEL_SETUP` decides, and
+any value but these is refused before anything is downloaded
+(`an_unknown_setup_is_refused_before_any_download`):
+
+```
+GODEL_SETUP = ask   (when unset) at a terminal, asks each step in turn, [Y/n],
+                    yes by default; at none, as none
+            | all   runs every step, asking nothing
+            | none  runs nothing and prints the steps to run
+```
+
+A person is at a terminal when the installer's output goes to one and
+`/dev/tty` opens; the answers are read from `/dev/tty`, never standard input,
+which holds the script under `curl … | sh`. So it runs nothing unless a person
+at a terminal said yes, or `GODEL_SETUP=all` asked for it (guards:
+`the_installer_does_not_run_godel_install`,
+`at_a_terminal_each_step_is_asked_and_yes_runs_it`,
+`no_to_the_daemon_still_asks_for_the_agents`,
+`an_answer_that_is_neither_is_asked_again`,
+`setup_all_runs_every_step_without_a_terminal`). Each step runs the `godel`
+just installed, by its full path, never another first on `PATH`, so the service
+`godel install` writes runs the new binary
+(`the_installed_godel_is_the_one_run`). A step that fails leaves its own error,
+then the command to run it again, and the next step is still asked; the
+installer exits 1 if any step chosen failed, and ends with what was done and
+what is left (`a_failing_step_names_its_retry_and_the_rest_still_run`).
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to
@@ -296,7 +325,7 @@ did not write is never replaced or removed, and each write is whole or none; any
 other agent exits 64 (`an_agent_godel_does_not_know_is_a_usage_error`).
 
 **Upgrading.** The user builds the new `godel` or runs `install.sh` again,
-and runs `godel install`, which restarts the daemon; the build is the binary
+and runs `godel install`, or says yes when `install.sh` offers it, which restarts the daemon; the build is the binary
 file's size and time, and holders keep every process running across it
 (invariant 1). Every connection starts by comparing builds, and a caller and
 a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the

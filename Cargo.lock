@@ -643,6 +643,7 @@ dependencies = [
  "mux-frontend-tui",
  "mux-rpc-socket",
  "mux-views-hub",
+ "pty-process",
  "serde_json",
  "tempfile",
  "tokio",

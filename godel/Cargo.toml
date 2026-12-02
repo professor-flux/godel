@@ -42,6 +42,7 @@ workspaces-scope-systemd.workspace = true
 workspaces-scope-macos.workspace = true
 
 [dev-dependencies]
+pty-process.workspace = true
 tempfile.workspace = true
 
 [lints]

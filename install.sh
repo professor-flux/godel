@@ -8,14 +8,25 @@
 # GODEL_DOWNLOAD_URL  the releases' base URL, holding latest/download/ and
 #                     download/v<version>/; GitHub's, over HTTPS only, when
 #                     unset; one you set is fetched with any scheme curl takes
+# GODEL_SETUP         what to set up once godel is installed: godel install
+#                     (the daemon, as your user service), then godel install
+#                     <agent> for each agent whose program is on your PATH.
+#                     ask: ask about each, one at a time, when you are at a
+#                     terminal, and run nothing when you are not; all: run
+#                     each without asking; none: run nothing. ask when unset
 #
 # It installs as you, into a folder of yours, and checks the download against
-# the release's SHA256SUMS before anything is installed. Nothing runs until the
-# last line, so a download cut short does nothing.
+# the release's SHA256SUMS before anything is installed. It runs godel only
+# for a step you said yes to, or GODEL_SETUP=all chose, and always the godel
+# it just installed. Nothing runs until the last line, so a download cut short
+# does nothing.
 
 set -eu
 
 from_source="cargo install --locked --git https://github.com/professor-flux/godel godel"
+
+# The agents godel install takes, each run by the program of its name.
+agents="claude pi opencode codex"
 
 fail() {
 	echo "error: $*" >&2
@@ -107,7 +118,89 @@ on_path() {
 	return 1
 }
 
+# Whether a person is at a terminal: what this prints is shown on one, and
+# answers can be read from it, though the script itself came down a pipe.
+at_terminal() {
+	[ -t 1 ] && (: </dev/tty) 2>/dev/null
+}
+
+# Asks $1 at the terminal until it is answered; true for yes, the default.
+yes_to() {
+	while :; do
+		printf '%s [Y/n] ' "$1"
+		answer=
+		read -r answer </dev/tty || {
+			echo
+			return 1
+		}
+		case "$answer" in
+		'' | [Yy] | [Yy][Ee][Ss]) return 0 ;;
+		[Nn] | [Nn][Oo]) return 1 ;;
+		esac
+	done
+}
+
+# Adds godel $1, with the comment $2, to what is left to run.
+leave() {
+	left="$left$(printf '\n  %-22s # %s' "godel $1" "$2")"
+}
+
+# One step of the setup, godel $1: asked as $2 when $setup is ask, then run
+# with the godel just installed; $3 says what it is, should it be left.
+step() {
+	if [ "$setup" = ask ] && ! yes_to "$2"; then
+		leave "$1" "$3"
+		return 0
+	fi
+	# shellcheck disable=SC2086 # the words are the script's own, split on purpose
+	if "$godel" $1 </dev/null; then
+		done_steps="$done_steps$(printf '\n  godel %s' "$1")"
+	else
+		echo "error: godel $1 failed; run it again: $godel $1" >&2
+		failed=1
+		leave "$1" "failed; see above"
+	fi
+}
+
+# Sets godel up as $setup says, with the godel at $1; false if a step chosen
+# failed.
+set_up() {
+	godel="$1"
+	done_steps=
+	left=
+	failed=
+	echo
+	step install "Start the godel daemon as your user service (godel install)?" \
+		"the daemon, as your user service"
+	missing=
+	for agent in $agents; do
+		if command -v "$agent" >/dev/null 2>&1; then
+			step "install $agent" "Hook up $agent (godel install $agent)?" \
+				"hook up $agent"
+		else
+			missing="$missing${missing:+, }$agent"
+		fi
+	done
+	if [ -n "$missing" ]; then
+		echo "skipped $missing: not found on your PATH; once one is installed, run godel install <agent>"
+	fi
+	if [ -n "$done_steps" ]; then
+		echo
+		echo "done:$done_steps"
+	fi
+	echo
+	echo "next:$left"
+	echo "  godel                  # open the view"
+	[ -z "$failed" ]
+}
+
 main() {
+	setup="${GODEL_SETUP:-ask}"
+	case "$setup" in
+	ask | all | none) ;;
+	*) fail "GODEL_SETUP is '$setup'; it takes ask, all or none" ;;
+	esac
+
 	base="${GODEL_DOWNLOAD_URL:-https://github.com/professor-flux/godel/releases}"
 	dir="${GODEL_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}"
 	case "$dir" in
@@ -193,13 +286,20 @@ main() {
 		echo "Put $dir before $found_dir on your PATH, or remove the old one (cargo uninstall godel)."
 	fi
 
-	cat <<'EOF'
+	if [ "$setup" = ask ] && ! at_terminal; then
+		setup=none
+	fi
+	if [ "$setup" = none ]; then
+		cat <<'EOF'
 
 next:
   godel install          # the daemon, as your user service
   godel install claude   # and/or: codex, opencode, pi
   godel
 EOF
+		return 0
+	fi
+	set_up "$dir/godel" || exit 1
 }
 
 main "$@"

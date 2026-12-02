@@ -48,12 +48,17 @@ impl Site {
         for target in TARGETS {
             let pack = self.path(&format!("pack-{version}-{target}"));
             std::fs::create_dir(&pack).unwrap();
-            // It notes every run, so a test can tell the installer ran none.
+            // It notes every run, so a test can tell which the installer
+            // ran, and fails a run whose words are a line of `fail`.
             executable(
                 &pack.join("godel"),
                 &format!(
-                    "#!/bin/sh\necho \"$*\" >> '{}'\necho \"godel {version} {target}\"\n",
-                    self.path("runs").display()
+                    "#!/bin/sh\necho \"$*\" >> '{runs}'\n\
+                     if [ -e '{fail}' ] && grep -qxF -- \"$*\" '{fail}'; then\n\
+                     echo \"godel $*: it broke\" >&2\nexit 2\nfi\n\
+                     echo \"godel {version} {target}\"\n",
+                    runs = self.path("runs").display(),
+                    fail = self.path("fail").display(),
                 ),
             );
             std::fs::write(pack.join("LICENSE"), "the licence\n").unwrap();
@@ -122,24 +127,103 @@ impl Site {
         self.run(&script(), &self.path("home"), vars)
     }
 
-    /// Runs `script` as the installer, in `cwd`.
+    /// Runs `script` as the installer, in `cwd`, its output read through
+    /// pipes, so at no terminal.
     fn run(&self, script: &Path, cwd: &Path, vars: &[(&str, &str)]) -> Output {
         let mut command = Command::new("/bin/sh");
         command
             .arg(script)
             .current_dir(cwd)
             .env_clear()
-            .env("HOME", self.path("home"))
-            .env("PATH", self.search_path(&[]))
-            .env("GODEL_LIB_DIR", self.path("lib"))
-            .env(
-                "GODEL_DOWNLOAD_URL",
-                format!("file://{}", self.path("site").display()),
-            );
-        for (name, value) in vars {
-            command.env(name, value);
-        }
+            .envs(self.vars(vars));
         command.output().unwrap()
+    }
+
+    /// The installer's environment: the test's defaults, then `vars`.
+    fn vars(&self, vars: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut all = vec![
+            ("HOME".to_owned(), self.path("home").display().to_string()),
+            ("PATH".to_owned(), self.search_path(&[])),
+            (
+                "GODEL_LIB_DIR".to_owned(),
+                self.path("lib").display().to_string(),
+            ),
+            (
+                "GODEL_DOWNLOAD_URL".to_owned(),
+                format!("file://{}", self.path("site").display()),
+            ),
+        ];
+        all.extend(
+            vars.iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+        );
+        all
+    }
+
+    /// Runs the installer at a terminal of its own, its standard input
+    /// empty as when piped into `sh`, typing each of `answers` once one
+    /// more question is on the screen. What the terminal showed, and the
+    /// exit code.
+    fn install_at_terminal(&self, vars: &[(&str, &str)], answers: &[&str]) -> Terminal {
+        use std::io::{Read, Write};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let (pty, pts) = pty_process::blocking::open().unwrap();
+        pty.resize(pty_process::Size::new(40, 200)).unwrap();
+        let mut child = pty_process::blocking::Command::new("/bin/sh")
+            .arg(script())
+            .current_dir(self.path("home"))
+            .env_clear()
+            .envs(self.vars(vars))
+            .stdin(std::process::Stdio::null())
+            .spawn(pts)
+            .unwrap();
+        let mut pty = std::fs::File::from(std::os::fd::OwnedFd::from(pty));
+        let mut reader = pty.try_clone().unwrap();
+        let (sender, chunks) = mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            // The terminal ends with an error, or nothing, once the
+            // installer and its children have closed it.
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || sender.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut shown = String::new();
+        let take = |shown: &mut String, wait: Duration| match chunks.recv_timeout(wait) {
+            Ok(chunk) => {
+                shown.push_str(&String::from_utf8_lossy(&chunk).replace('\r', ""));
+                true
+            }
+            Err(_) => false,
+        };
+        for (asked, answer) in answers.iter().enumerate() {
+            while shown.matches("[Y/n]").count() <= asked {
+                assert!(
+                    Instant::now() < deadline,
+                    "question {} never came:\n{shown}",
+                    asked + 1
+                );
+                take(&mut shown, Duration::from_millis(100));
+            }
+            pty.write_all(format!("{answer}\n").as_bytes()).unwrap();
+        }
+        let code = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status.code();
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!("the installer never ended:\n{shown}");
+            }
+            take(&mut shown, Duration::from_millis(50));
+        };
+        while take(&mut shown, Duration::from_millis(500)) {}
+        Terminal { code, shown }
     }
 
     /// The stubs, then `first`, then the system's own folders.
@@ -156,6 +240,12 @@ impl Site {
     fn default_dir(&self) -> PathBuf {
         self.path("home/.local/bin")
     }
+}
+
+/// An installer run at a terminal: what it showed there, and how it ended.
+struct Terminal {
+    code: Option<i32>,
+    shown: String,
 }
 
 fn executable(path: &Path, text: &str) {
@@ -360,11 +450,289 @@ fn the_installer_does_not_run_godel_install() {
     let site = Site::new();
     site.release("latest/download", "0.1.0");
     site.platform("Linux", "x86_64", false);
+    site.agents(&["claude", "codex"]);
     let dir = site.default_dir();
-    let out = site.install(&[("PATH", &site.search_path(&[&dir]))]);
-    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    // The fake godel notes every run; the installer ran it never.
+    // At no terminal, by default and as asked, and at one when told none.
+    for setup in [None, Some("ask"), Some("none")] {
+        let path = site.search_path(&[&dir]);
+        let mut vars = vec![("PATH", path.as_str())];
+        vars.extend(setup.map(|setup| ("GODEL_SETUP", setup)));
+        let out = site.install(&vars);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert!(text(&out.stdout).contains(NEXT), "{}", text(&out.stdout));
+        // The fake godel notes every run; the installer ran it never.
+        assert!(!site.path("runs").exists(), "{setup:?}");
+    }
+    let shown = site.install_at_terminal(&[("GODEL_SETUP", "none")], &[]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert!(
+        shown.shown.contains(NEXT) && !shown.shown.contains("[Y/n]"),
+        "{}",
+        shown.shown
+    );
     assert!(!site.path("runs").exists());
+}
+
+/// The steps the installer prints when it sets nothing up.
+const NEXT: &str = "
+next:
+  godel install          # the daemon, as your user service
+  godel install claude   # and/or: codex, opencode, pi
+  godel
+";
+
+impl Site {
+    /// Stub programs, first on `PATH`, for these agents.
+    fn agents(&self, names: &[&str]) {
+        for name in names {
+            self.stub(name, "exit 0");
+        }
+    }
+
+    /// Makes the fake godel fail when run with these words.
+    fn fails(&self, words: &str) {
+        let mut fail = std::fs::read_to_string(self.path("fail")).unwrap_or_default();
+        fail.push_str(words);
+        fail.push('\n');
+        std::fs::write(self.path("fail"), fail).unwrap();
+    }
+
+    /// Each run of the fake godel, its words.
+    fn runs(&self) -> Vec<String> {
+        std::fs::read_to_string(self.path("runs"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[test]
+fn at_a_terminal_each_step_is_asked_and_yes_runs_it() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude", "codex"]);
+    // Enter takes the default, yes.
+    let shown = site.install_at_terminal(&[], &["", "y", "yes"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert_eq!(
+        site.runs(),
+        ["install", "install claude", "install codex"],
+        "{}",
+        shown.shown
+    );
+    let said = &shown.shown;
+    for question in [
+        "Start the godel daemon as your user service (godel install)? [Y/n]",
+        "Hook up claude (godel install claude)? [Y/n]",
+        "Hook up codex (godel install codex)? [Y/n]",
+    ] {
+        assert_eq!(said.matches(question).count(), 1, "{said}");
+    }
+    assert_eq!(said.matches("[Y/n]").count(), 3, "{said}");
+    // The agents not found are named once, with how to add them.
+    assert_eq!(
+        said.lines()
+            .filter(|line| line.contains("opencode"))
+            .count(),
+        1,
+        "{said}"
+    );
+    assert!(
+        said.contains("skipped pi, opencode: not found on your PATH")
+            && said.contains("godel install <agent>"),
+        "{said}"
+    );
+    assert!(
+        said.contains("done:") && said.contains("godel install claude"),
+        "{said}"
+    );
+    assert!(
+        said.ends_with("next:\n  godel                  # open the view\n"),
+        "{said}"
+    );
+}
+
+#[test]
+fn no_to_the_daemon_still_asks_for_the_agents() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Darwin", "arm64", false);
+    site.agents(&["claude", "codex", "opencode", "pi"]);
+    let shown = site.install_at_terminal(&[], &["n", "y", "no", "Y", "N"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert_eq!(
+        site.runs(),
+        ["install claude", "install opencode"],
+        "{}",
+        shown.shown
+    );
+    let said = &shown.shown;
+    assert!(!said.contains("skipped"), "{said}");
+    // What was said no to is left for later.
+    let next = said.split("next:\n").nth(1).unwrap_or_default();
+    for left in [
+        "godel install ",
+        "godel install pi",
+        "godel install codex",
+        "godel ",
+    ] {
+        assert!(next.contains(left), "{said}");
+    }
+    assert!(
+        !next.contains("claude") && !next.contains("opencode"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_answer_that_is_neither_is_asked_again() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let shown = site.install_at_terminal(&[], &["maybe", "n"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert!(site.runs().is_empty(), "{}", shown.shown);
+    assert!(
+        shown
+            .shown
+            .contains("skipped claude, pi, opencode, codex: not found on your PATH"),
+        "{}",
+        shown.shown
+    );
+}
+
+#[test]
+fn a_failing_step_names_its_retry_and_the_rest_still_run() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude", "codex"]);
+    site.fails("install");
+    site.fails("install claude");
+    let godel = site.default_dir().join("godel");
+    let out = site.install(&[("GODEL_SETUP", "all")]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert_eq!(site.runs(), ["install", "install claude", "install codex"]);
+    let err = text(&out.stderr);
+    for words in ["install", "install claude"] {
+        // godel's own error, then how to run the step again.
+        assert!(err.contains(&format!("godel {words}: it broke")), "{err}");
+        assert!(
+            err.contains(&format!("run it again: {} {words}\n", godel.display())),
+            "{err}"
+        );
+    }
+    assert!(!err.contains("install codex"), "{err}");
+    let said = text(&out.stdout);
+    let next = said.split("next:\n").nth(1).unwrap_or_default();
+    assert!(
+        next.contains("godel install ") && next.contains("godel install claude"),
+        "{said}"
+    );
+    assert!(!next.contains("codex"), "{said}");
+
+    // At a terminal the same, every chosen step tried.
+    std::fs::remove_file(site.path("runs")).unwrap();
+    let shown = site.install_at_terminal(&[], &["y", "y", "n"]);
+    assert_eq!(shown.code, Some(1), "{}", shown.shown);
+    assert_eq!(
+        site.runs(),
+        ["install", "install claude"],
+        "{}",
+        shown.shown
+    );
+}
+
+#[test]
+fn setup_all_runs_every_step_without_a_terminal() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["pi", "codex"]);
+    let out = site.install(&[("GODEL_SETUP", "all")]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(site.runs(), ["install", "install pi", "install codex"]);
+    let said = text(&out.stdout);
+    assert!(!said.contains("[Y/n]"), "{said}");
+    assert!(
+        said.contains("skipped claude, opencode: not found on your PATH"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_unknown_setup_is_refused_before_any_download() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.stub(
+        "curl",
+        &format!("echo \"$*\" >> '{}'\nexit 22", site.path("curl").display()),
+    );
+    for setup in ["yes", "ALL", "ask "] {
+        let out = site.install(&[("GODEL_SETUP", setup)]);
+        assert_eq!(out.status.code(), Some(1), "{setup:?}");
+        let err = text(&out.stderr);
+        assert!(
+            err.contains(&format!("GODEL_SETUP is '{setup}'")) && err.contains("ask, all or none"),
+            "{err}"
+        );
+        assert!(!site.path("curl").exists(), "{setup:?}");
+        assert!(!site.default_dir().exists());
+    }
+}
+
+#[test]
+fn the_installed_godel_is_the_one_run() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    let dir = site.default_dir();
+    let cargo = site.path("home/.cargo/bin");
+    std::fs::create_dir_all(&cargo).unwrap();
+    let other = site.path("other");
+    executable(
+        &cargo.join("godel"),
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\n", other.display()),
+    );
+    let path = site.search_path(&[&cargo, &dir]);
+    let out = site.install(&[("GODEL_SETUP", "all"), ("PATH", &path)]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(site.runs(), ["install", "install claude"]);
+    assert!(!other.exists());
+    let shown = site.install_at_terminal(&[("PATH", &path)], &["y", "y"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    assert_eq!(site.runs().len(), 4, "{}", shown.shown);
+    assert!(!other.exists());
+}
+
+#[test]
+fn the_installer_offers_every_agent_godel_installs_into() {
+    // godel's own help names each agent `godel install` takes.
+    let help = Command::new(env!("CARGO_BIN_EXE_godel"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = text(&help.stdout);
+    let mut godels: Vec<&str> = help
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("godel install "))
+        .filter_map(|rest| rest.strip_suffix(" [--remove]"))
+        .collect();
+    assert!(!godels.is_empty(), "{help}");
+    let script = std::fs::read_to_string(script()).unwrap();
+    let line = script
+        .lines()
+        .find_map(|line| line.strip_prefix("agents=\""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap();
+    let mut offered: Vec<&str> = line.split(' ').collect();
+    godels.sort_unstable();
+    offered.sort_unstable();
+    assert_eq!(offered, godels);
 }
 
 #[test]
