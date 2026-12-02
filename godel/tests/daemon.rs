@@ -200,6 +200,28 @@ impl Drop for Home {
     }
 }
 
+/// A copy of the godel at `from` at `to`, its time set to `when`, so a
+/// build of its own. It is run once before it is returned: on Linux, a file
+/// that a test running alongside may still hold open for writing, as a
+/// fork between its copy and its exec holds it, will not run ("text file
+/// busy") until that handle is gone.
+fn copy_of(from: impl AsRef<Path>, to: &Path, when: std::time::SystemTime) {
+    std::fs::copy(from, to).unwrap();
+    std::fs::File::open(to).unwrap().set_modified(when).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match Command::new(to).arg("--version").output() {
+            Err(error) if error.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ran => {
+                ran.unwrap();
+                return;
+            }
+        }
+    }
+}
+
 fn code(output: &Output) -> Option<i32> {
     output.status.code()
 }
@@ -459,16 +481,10 @@ fn a_caller_of_another_build_makes_no_call() {
     let mut home = Home::new();
     home.start();
     let other = home.dir.path().join("godel");
-    std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
     // A build is its file's size and time, and a copy on macOS keeps the
     // time.
     let then = std::time::SystemTime::now() - Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&other)
-        .unwrap()
-        .set_modified(then)
-        .unwrap();
+    copy_of(env!("CARGO_BIN_EXE_godel"), &other, then);
     let answered = home
         .command_of(&other)
         .args(["mux", "view", "main"])
@@ -482,14 +498,8 @@ fn a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch() {
     let mut home = Home::new();
     home.start();
     let other = home.dir.path().join("godel");
-    std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
     let then = std::time::SystemTime::now() - Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&other)
-        .unwrap()
-        .set_modified(then)
-        .unwrap();
+    copy_of(env!("CARGO_BIN_EXE_godel"), &other, then);
     let ours = other.display().to_string();
     let theirs = env!("CARGO_BIN_EXE_godel");
     let version = format!("godel {}", env!("CARGO_PKG_VERSION"));
@@ -554,13 +564,7 @@ fn a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch() {
     // started: that file's version now is not the daemon's, so none is
     // given for it, and its own install restarts the daemon on it.
     let replaced = home.dir.path().join("replaced");
-    std::fs::copy(theirs, &replaced).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(&replaced)
-        .unwrap()
-        .set_modified(then - Duration::from_secs(3600))
-        .unwrap();
+    copy_of(theirs, &replaced, then - Duration::from_secs(3600));
     let replaced = replaced.display().to_string();
     names(&replaced);
     let said = refused(&home);
@@ -590,14 +594,8 @@ fn a_view_of_another_build_says_which_godel_and_the_fix() {
     let mut home = Home::new();
     home.start();
     let other = home.dir.path().join("godel");
-    std::fs::copy(env!("CARGO_BIN_EXE_godel"), &other).unwrap();
     let then = std::time::SystemTime::now() - Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&other)
-        .unwrap()
-        .set_modified(then)
-        .unwrap();
+    copy_of(env!("CARGO_BIN_EXE_godel"), &other, then);
     // The view needs a terminal before it reaches the daemon.
     let (pty, pts) = pty_process::blocking::open().unwrap();
     pty.resize(pty_process::Size::new(24, 200)).unwrap();
