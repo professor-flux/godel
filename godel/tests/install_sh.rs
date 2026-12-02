@@ -176,13 +176,24 @@ impl Site {
     /// question is on the screen; else all are typed at once, before any
     /// is asked. An answer of Ctrl-D is typed alone, any other with Enter.
     fn install_seated(&self, seat: Seat, vars: &[(&str, &str)], answers: &[&str]) -> Terminal {
+        self.install_sized(seat, 200, vars, answers)
+    }
+
+    /// As `install_seated`, at a terminal `columns` wide.
+    fn install_sized(
+        &self,
+        seat: Seat,
+        columns: u16,
+        vars: &[(&str, &str)],
+        answers: &[&str],
+    ) -> Terminal {
         use std::io::{Read, Write};
         use std::process::Stdio;
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
 
         let (pty, pts) = pty_process::blocking::open().unwrap();
-        pty.resize(pty_process::Size::new(40, 200)).unwrap();
+        pty.resize(pty_process::Size::new(40, columns)).unwrap();
         let mut child = if seat == Seat::Uncontrolled {
             // A new session, with no controlling terminal, so `/dev/tty`
             // does not open, though its output is a terminal.
@@ -274,10 +285,11 @@ impl Site {
             }
         });
         let deadline = Instant::now() + Duration::from_secs(30);
+        // As the terminal got it, carriage returns and all.
         let mut shown = String::new();
         let take = |shown: &mut String, wait: Duration| match chunks.recv_timeout(wait) {
             Ok(chunk) => {
-                shown.push_str(&String::from_utf8_lossy(&chunk).replace('\r', ""));
+                shown.push_str(&String::from_utf8_lossy(&chunk));
                 true
             }
             Err(_) => false,
@@ -309,7 +321,8 @@ impl Site {
             .unwrap_or_default();
         Terminal {
             code,
-            shown,
+            shown: shown.replace('\r', ""),
+            raw: shown,
             elsewhere,
         }
     }
@@ -356,6 +369,8 @@ enum Seat {
 struct Terminal {
     code: Option<i32>,
     shown: String,
+    /// What it showed, carriage returns kept.
+    raw: String,
     elsewhere: String,
 }
 
@@ -1946,4 +1961,129 @@ fn a_download_at_a_colour_terminal_keeps_to_its_own_line() {
     let shown = site.install_at_terminal(&[("TERM", "xterm-256color")], &[]);
     assert_eq!(shown.code, Some(1), "{}", shown.shown);
     assert!(shown.shown.contains("Will retry"), "{}", shown.shown);
+}
+
+#[test]
+fn a_colour_ending_names_the_new_godel_where_another_comes_first() {
+    // The service runs `old`, or the godel just installed; `old` comes
+    // first on PATH where `first`. Typed `answers`, the ending says to run
+    // `godel` as it should be named.
+    let ending = |runs_old: bool, first: bool, answers: &[&str]| {
+        let site = Site::new();
+        site.release("latest/download", "0.1.0");
+        site.platform("Darwin", "arm64", false);
+        site.agents(&["claude"]);
+        let dir = site.default_dir();
+        let cargo = site.path("home/.cargo/bin");
+        let old = site.old_godel(&cargo, "godel 0.0.9 (abc1234)");
+        site.service("Darwin", &if runs_old { old } else { dir.join("godel") });
+        let path = if first {
+            site.search_path(&[&cargo, &dir])
+        } else {
+            site.search_path(&[&dir])
+        };
+        let shown =
+            site.install_at_terminal(&[("PATH", &path), ("TERM", "xterm-256color")], answers);
+        assert_eq!(shown.code, Some(0), "{}", shown.shown);
+        (format!("'{}'", dir.join("godel").display()), shown.shown)
+    };
+    // An upgrade, an older godel first on PATH: `godel` would run that one.
+    let (new, said) = ending(false, true, &["", ""]);
+    assert!(said.contains(&format!("run: \u{1b}[1m{new}")), "{said}");
+    // So too a yes to switching from another godel's daemon.
+    let (new, said) = ending(true, true, &["y", "y", "y"]);
+    assert!(said.contains(&format!("run: \u{1b}[1m{new}")), "{said}");
+    // With none first on PATH, `godel` is the new one.
+    let (_, said) = ending(false, false, &["", ""]);
+    assert!(said.contains("run: \u{1b}[1mgodel\u{1b}[0m"), "{said}");
+}
+
+#[test]
+fn an_upgrade_set_up_later_says_the_daemon_runs_the_old_build() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.agents(&["claude"]);
+    let dir = site.default_dir();
+    site.service("Linux", &dir.join("godel"));
+    let path = site.search_path(&[&dir]);
+    let line = format!(
+        "your daemon still runs the old build until you run '{}' install",
+        dir.join("godel").display()
+    );
+    // No terminal, or none asked for.
+    for setup in ["ask", "none"] {
+        let out = site.install(&[("GODEL_SETUP", setup), ("PATH", &path)]);
+        let said = text(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{setup}: {}", text(&out.stderr));
+        assert_eq!(said.matches(&line).count(), 1, "{setup}: {said}");
+        assert!(site.runs().is_empty(), "{setup}: {said}");
+    }
+    let shown = site.install_at_terminal(&[("GODEL_SETUP", "none"), ("PATH", &path)], &[]);
+    assert!(shown.shown.contains(&line), "{}", shown.shown);
+    // A first install has no daemon to name.
+    std::fs::remove_dir_all(site.path("home/.config")).unwrap();
+    let out = site.install(&[("GODEL_SETUP", "none"), ("PATH", &path)]);
+    assert!(
+        !text(&out.stdout).contains("still runs"),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+/// `shown` without its escape codes.
+fn unescaped(shown: &str) -> String {
+    let mut out = String::new();
+    let mut chars = shown.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // A CSI sequence ends at its first letter.
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_download_line_is_cut_to_the_terminals_width() {
+    let site = Site::new();
+    site.release("latest/download", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    site.stub(
+        "curl",
+        "out=\nurl=\nwhile [ $# -gt 0 ]; do\n\
+         case \"$1\" in -o) out=\"$2\"; shift ;; file://*) url=\"$1\" ;; esac\n\
+         shift\ndone\nsleep 0.5\ncp \"${url#file://}\" \"$out\"",
+    );
+    let columns = 30;
+    let shown = site.install_sized(
+        Seat::Terminal,
+        columns,
+        &[("TERM", "xterm-256color"), ("GODEL_SETUP", "none")],
+        &[],
+    );
+    assert_eq!(shown.code, Some(0), "{}", shown.shown);
+    // Each rewrite of a step's line while it downloads.
+    let counted: Vec<String> = shown
+        .raw
+        .split(['\r', '\n'])
+        .filter(|line| line.starts_with("\u{1b}[K") && line.contains('·') && !line.contains('✓'))
+        .map(unescaped)
+        .collect();
+    assert!(
+        counted.iter().any(|line| line.contains("downloading")),
+        "{counted:?}"
+    );
+    for line in &counted {
+        assert!(
+            line.chars().count() < usize::from(columns),
+            "{line:?} of {counted:?}"
+        );
+    }
 }

@@ -29,7 +29,8 @@
 # it just installed. Where another godel is in use, first on your PATH or run
 # by your daemon's service, it names it and sets nothing up unless you say yes
 # to switching, which defaults to no; GODEL_SETUP=all never switches. A
-# service that runs the godel just replaced is an upgrade, set up as ever.
+# service that runs the godel just replaced is an upgrade, set up as ever;
+# where nothing is asked, it says the daemon still runs the old build.
 # Each step is named before it starts, and a download gives up on an address
 # that does not answer in 10 seconds and tries again; it needs curl 7.52 or
 # newer, as macOS 10.13 and Ubuntu 18.04 have. Nothing runs until the last
@@ -252,7 +253,8 @@ fetch() {
 # much has come.
 download() {
 	if [ -n "$fancy" ]; then
-		counts "$2" &
+		columns
+		counts "$2" "$width" &
 		painter=$!
 	fi
 	if fetch "$1" "$2" 2>"$work/curl"; then
@@ -266,17 +268,41 @@ download() {
 }
 
 # Rewrites the open step's line with how much of $1 has come, until
-# stopped: one line, short enough not to wrap.
+# stopped: one line, cut to fit $2 columns, so it never wraps.
 counts() {
+	# The line is "  · <step>… <got>": 4 columns, the step, 2, then got.
+	room=$(($2 - 1 - 4))
 	while :; do
 		if [ -s "$1" ]; then
 			got="$(size "$1")"
 		else
 			got=connecting
 		fi
-		printf '\r\033[K  %s %s… %s' "$(paint 2 "·")" "$open" "$(paint 2 "$got")"
+		# Each is ASCII, so its length is its width; the step is cut first.
+		step=$((room - 2 - ${#got}))
+		if [ "$step" -ge 1 ]; then
+			printf '\r\033[K  %s %s… %s' "$(paint 2 "·")" \
+				"$(printf '%s' "$open" | cut -c "1-$step")" "$(paint 2 "$got")"
+		elif [ "$room" -ge 1 ]; then
+			printf '\r\033[K  %s %s' "$(paint 2 "·")" \
+				"$(paint 2 "$(printf '%s' "$got" | cut -c "1-$room")")"
+		fi
 		sleep 0.2 2>/dev/null || sleep 1
 	done
+}
+
+# Sets width to the output terminal's columns, as stty or COLUMNS says;
+# else 40, as short a line as a step's needs.
+columns() {
+	{ width="$(stty size <&3 2>/dev/null || true)"; } 3>&1
+	width="${width#* }"
+	case "$width" in
+	'' | *[!0-9]*) width="${COLUMNS:-}" ;;
+	esac
+	case "$width" in
+	'' | *[!0-9]* | 0) width=40 ;;
+	esac
+	printf '%s' "$width"
 }
 
 # Stops the count of a download, if one runs.
@@ -435,7 +461,7 @@ set_up() {
 			say "left for later:"
 			printf '%s\n' "$left" | sed '1d; s/^/  /'
 		fi
-		say "done $(paint 2 "·") run: $(paint 1 godel)"
+		say "done $(paint 2 "·") run: $(paint 1 "$named")"
 	else
 		echo "next:$left"
 		printf '  %-22s # open the view\n' "$named"
@@ -563,8 +589,8 @@ main() {
 	# in place of this one, and the daemon's service may run another. Files
 	# are compared, not paths, so a link to the godel just installed, or a
 	# path to it through a symlink, as a service file records, is this one.
-	# test's -ef is not in POSIX, but is in every sh: dash, bash, ksh, zsh
-	# and busybox's.
+	# test's -ef is in POSIX.1-2024, and in every sh before it: dash, bash,
+	# ksh, zsh and busybox's.
 	first="$(command -v godel 2>/dev/null || true)"
 	if [ -n "$first" ] && [ "$first" -ef "$dir/godel" ]; then
 		first=
@@ -605,6 +631,10 @@ main() {
 			say "$fix"
 		fi
 		if [ "$setup" = none ]; then
+			if [ -n "$upgrade" ]; then
+				echo
+				warn "your daemon still runs the old build until you run $(quoted "$dir/godel") install"
+			fi
 			later
 		else
 			set_up "$dir/godel" || broke=1

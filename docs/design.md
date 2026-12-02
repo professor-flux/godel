@@ -279,7 +279,9 @@ The output is fancy where it is a terminal, `NO_COLOR` is unset or empty,
 and `TERM` is set and not `dumb`
 (`a_terminal_gets_symbols_and_colour_unless_told_not_to`): a step's line is
 rewritten in place, ending with a coloured mark, and a download's line says
-it is connecting, then how much has come. curl's own words, a retry's
+it is connecting, then how much has come, cut to the terminal's width, as
+`stty` or `COLUMNS` gives it, or to 40 columns where neither does, so it
+never wraps (`a_download_line_is_cut_to_the_terminals_width`). curl's own words, a retry's
 warning among them, are kept aside and shown only when the download fails,
 so nothing moves the step's line and no line is left behind
 (`a_download_at_a_colour_terminal_keeps_to_its_own_line`). Else each step is
@@ -348,7 +350,10 @@ so the setup is asked as above, yes by default, though another `godel`
 comes first on `PATH`, which is named, with how to put the install folder
 first, before the questions and again after them
 (`a_service_of_the_godel_just_installed_is_an_upgrade`,
-`an_upgrade_restarts_the_daemon_though_an_older_godel_comes_first`).
+`an_upgrade_restarts_the_daemon_though_an_older_godel_comes_first`). Where
+nothing is asked, at no terminal or with `GODEL_SETUP=none`, one line says
+the daemon still runs the old build until `'<path>' install` is run
+(`an_upgrade_set_up_later_says_the_daemon_runs_the_old_build`).
 
 Else, before any setup question, it names each other godel, with its
 `--version`, one line for one binary first on `PATH` and running the
@@ -367,8 +372,9 @@ print the commands that switch later, the new `godel` by its full path
 `another_godel_in_use_with_setup_none_at_a_terminal_asks_nothing`,
 `setup_all_leaves_another_godels_daemon_alone`,
 `another_godel_first_on_path_is_named`). Wherever another `godel` comes
-first on `PATH`, the steps left for later name the new one by its full
-path, since a bare `godel` would run the other. `all` has no value that
+first on `PATH`, the steps left for later and the closing `run:` name the
+new one by its full path, since a bare `godel` would run the other
+(`a_colour_ending_names_the_new_godel_where_another_comes_first`). `all` has no value that
 switches: a script that means to switch runs `<new path> install` itself,
 after the installer, so moving a daemon is always a command someone wrote.
 
@@ -432,13 +438,17 @@ it runs only while that file's build is still the daemon's: then it is
 named with its `--version`; else the file was replaced, or removed, since
 the daemon started, its version now is not the daemon's and is not given,
 and the fix is that file's `install`, which restarts the daemon on it, or
-this one's, files compared by identity, not by path
+this one's. Where the served file is this binary's own and the daemon runs
+it as it is now, this process is the older, its file replaced while it ran,
+and the fix is to run that file again. Files are compared by identity, not
+by path, and a path Linux names ` (deleted)` is its file's
 (guards: `a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch`,
 `a_view_of_another_build_says_which_godel_and_the_fix`, and the unit tests
 `a_mismatch_names_both_binaries_and_the_fix`,
 `a_replaced_binary_is_told_to_restart_its_daemon`,
 `the_daemons_binary_is_known_by_its_build_and_its_file`,
 `a_version_is_waited_for_a_second_at_most`,
+`a_binary_replaced_while_it_runs_is_known_by_its_path`,
 `a_service_file_names_the_binary_it_runs`,
 `the_served_binary_is_read_from_the_home_it_was_written_in`). The view asks
 the mux's daemon for its build only once it has failed, and waits a second
