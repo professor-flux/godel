@@ -323,6 +323,14 @@ size() {
 	fi
 }
 
+# Whether $1 and $2 are one file, through any link. test's -ef is in
+# POSIX.1-2024 and in every sh before it (dash, bash, ksh, zsh, busybox's);
+# older shellchecks predate it.
+same() {
+	# shellcheck disable=SC3013
+	[ "$1" -ef "$2" ]
+}
+
 # Whether the folder $1 is, literally, one of PATH's.
 on_path() {
 	rest="${PATH:-}:"
@@ -588,15 +596,13 @@ main() {
 	# in place of this one, and the daemon's service may run another. Files
 	# are compared, not paths, so a link to the godel just installed, or a
 	# path to it through a symlink, as a service file records, is this one.
-	# test's -ef is in POSIX.1-2024, and in every sh before it: dash, bash,
-	# ksh, zsh and busybox's.
 	first="$(command -v godel 2>/dev/null || true)"
-	if [ -n "$first" ] && [ "$first" -ef "$dir/godel" ]; then
+	if [ -n "$first" ] && same "$first" "$dir/godel"; then
 		first=
 	fi
 	daemon="$(served)"
 	upgrade=
-	if [ -n "$daemon" ] && [ "$daemon" -ef "$dir/godel" ]; then
+	if [ -n "$daemon" ] && same "$daemon" "$dir/godel"; then
 		# The service runs the file just replaced, whose daemon answers only
 		# its old build until it restarts: an upgrade, set up as ever.
 		upgrade=1
@@ -647,7 +653,7 @@ main() {
 	fi
 
 	echo
-	if [ -n "$first" ] && [ -n "$daemon" ] && [ "$first" -ef "$daemon" ]; then
+	if [ -n "$first" ] && [ -n "$daemon" ] && same "$first" "$daemon"; then
 		warn "$(version_of "$first") is already installed at $(short "$first"), comes first on your PATH, and runs your daemon"
 	else
 		[ -z "$first" ] ||
