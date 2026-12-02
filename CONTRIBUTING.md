@@ -50,8 +50,9 @@ features, a patch (0.2.1) for one with fixes only.
 
 **Steps**, for version `X.Y.Z`:
 
-- [ ] Bump `version` in `godel/Cargo.toml`, run `cargo build` so `Cargo.lock`
-      follows, and merge that as a pull request.
+- [ ] Bump `version` in `godel/Cargo.toml` and run `cargo build` so
+      `Cargo.lock` follows, in the batch's last pull request or in one of its
+      own, and merge it.
 - [ ] Tag a release candidate on the merged commit of `main` and push it:
       `git tag vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1`.
 - [ ] Once its release is published, install it with the candidate's own
