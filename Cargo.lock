@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "godel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -643,6 +643,7 @@ dependencies = [
  "mux-frontend-tui",
  "mux-rpc-socket",
  "mux-views-hub",
+ "pty-process",
  "serde_json",
  "tempfile",
  "tokio",

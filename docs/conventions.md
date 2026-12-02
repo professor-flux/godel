@@ -99,19 +99,36 @@ godel/                        binary: wires cores to adapters; every OS process 
   (`.github/workflows/check.yml`), on Linux as the job `check` and on macOS as
   `check-macos`. Why: one command means everyone passes the same bar, on both
   systems godel runs on.
-- **A release is a pushed tag `v<godel's version>` on a commit of `main`;**
+- **A release is a pushed tag `v<godel's version>`, or a release candidate
+  `v<godel's version>-rc.<n>`, on a commit of `main`;**
   `.github/workflows/release.yml` builds `godel` for aarch64 and x86_64 macOS
   (both on an Apple-silicon runner, x86_64 cross-compiled) and x86_64 and
   aarch64 Linux (on Ubuntu 22.04 runners, so glibc 2.35 is the floor), packs
-  each as `godel-<version>-<target>.tar.gz` with `godel` and `LICENSE` at its
-  top, and publishes them with `SHA256SUMS` and the commit subjects since the
-  last tag as notes; a tag with a `-` is a pre-release, and a run over a
-  release that exists uploads its files again and publishes it if it is a
-  draft. Only its publishing job may write to the repository; every action is
-  pinned by commit, as in every workflow. These are held by the workflow's own
-  steps and permissions, not by a test. Why: a user installs without Rust, a checksum proves the
-  download, and a tag that disagrees with the version or is not on `main` is
-  refused before anything is built.
+  each as `godel-<tag's version>-<target>.tar.gz` with `godel` and `LICENSE`
+  at its top, stamps `install.sh` with the tag's version
+  (`scripts/stamp-install.sh`, which fails the run if the stamp does not take),
+  and publishes them with a `SHA256SUMS` of all of them and, as notes, the
+  commit subjects since the release before (`scripts/release-notes.sh`: a
+  release's since the last release, past its candidates; a candidate's since
+  the last tag of either kind); a tag with a `-` is a pre-release, and a run
+  over a release that exists uploads its files again and publishes it if it
+  is a draft. Only its publishing job may write to the repository; every
+  action is pinned by commit, as in every workflow. Tests hold these: the
+  stamp script (`a_stamped_copy_installs_its_own_release`,
+  `a_stamp_that_does_not_take_fails`); that the workflow runs it on
+  `dist/install.sh` before `SHA256SUMS` is written, sums `install.sh` with
+  the archives, and uploads `dist/*`
+  (`the_release_stamps_its_installer_and_sums_it`); the notes script
+  (`a_releases_notes_run_from_the_last_release_and_a_candidates_from_any_tag`,
+  `a_first_release_after_candidates_is_a_first_release`) and that the
+  workflow writes the notes with it
+  (`the_release_notes_come_from_the_notes_script`). The rest, the tag checks,
+  the builds, the targets, pre-releases, re-runs and permissions, is held by
+  the workflow's own steps, not by a test. The steps a maintainer follows are
+  CONTRIBUTING's release checklist. Why: a
+  user installs without Rust, a checksum proves the download, the installer
+  comes from the release whose binary it installs, and a tag that disagrees
+  with the version or is not on `main` is refused before anything is built.
 - **Formatting is `rustfmt` with no config file.** Why: the default is what every
   Rust reader expects; nothing to argue about.
 - **`cargo deny` checks advisories and licences.** Why: a known-vulnerable or

@@ -57,19 +57,26 @@ and arm64. The Linux builds need glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
 or later).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/professor-flux/godel/main/install.sh | sh
-godel install            # the daemon, as your user service
-godel install claude     # and/or: codex, opencode, pi
+curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh
 godel                    # open the view
 ```
 
-The script downloads the latest release for your machine, checks it against
-the release's `SHA256SUMS`, and puts `godel` in `~/.local/bin`. Set
-`GODEL_VERSION=0.1.0` for another release, or `GODEL_INSTALL_DIR` for another
-folder. It never asks for root. To upgrade, run it again, then
-`godel install`. If it says another `godel` comes first on your `PATH`, as an
-older `cargo install` left, remove that one (`cargo uninstall godel`) or put
-`~/.local/bin` first.
+The script comes from the latest release and installs that release's `godel`
+for your machine: it checks the download against the release's `SHA256SUMS`
+and puts `godel` in `~/.local/bin`. Then it asks,
+one question at a time, whether to start the daemon as your user service
+(`godel install`) and to hook up each agent it finds on your `PATH`
+(`godel install claude`, and likewise `codex`, `opencode` and `pi`), and runs
+each step you say yes to with the `godel` it just installed. Set
+`GODEL_SETUP=all` to run them all without asking, or `GODEL_SETUP=none` to run
+none; with no terminal to ask at, it runs none and prints the steps for you to
+run. Set `GODEL_VERSION=0.1.0` for another release (an older one may lack a
+step the script offers; that step fails and says so), or `GODEL_INSTALL_DIR`
+for another folder. It never asks for root. To upgrade, run it again, and say
+yes to `godel install`, which restarts the daemon on the new binary; until
+then the old daemon keeps running. If it says another `godel`
+comes first on your `PATH`, as an older `cargo install` left, remove that one
+(`cargo uninstall godel`) or put `~/.local/bin` first.
 
 From source, with Rust 1.95 or newer:
 

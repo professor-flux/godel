@@ -40,22 +40,48 @@ request.
 
 ## Releasing
 
-The maintainer releases from `main`:
+The maintainer releases from `main`, following this checklist.
 
-1. Bump `version` in `godel/Cargo.toml`, run `cargo build` so `Cargo.lock`
-   follows, and merge that as a pull request.
-2. Tag the merged commit and push the tag:
-   `git tag v0.2.0 && git push origin v0.2.0`.
+**Versions** are 0.x SemVer: a minor bump (0.2.0) for a release with
+features, a patch (0.2.1) for one with fixes only.
 
-The tag starts `.github/workflows/release.yml`, which refuses a tag that is
-not `v` and godel's version or whose commit is not on `main`, builds the
-binaries for macOS and Linux, on Apple silicon, Intel and arm64, and publishes
-them as a GitHub release with a `SHA256SUMS` file and notes listing the commits
-since the last tag (the first release's notes say only that, with the install
-line). A tag with a `-`, as `v0.2.0-rc.1`, is published as a pre-release, so
-`install.sh` does not take it as the latest. If the workflow fails, re-run it:
-over a release that already exists it uploads the files again and publishes
-it, should the failed run have left it a draft.
+**When:** on demand, once a batch of user-visible changes has landed on
+`main`.
+
+**Steps**, for version `X.Y.Z`:
+
+- [ ] Bump `version` in `godel/Cargo.toml` and run `cargo build` so
+      `Cargo.lock` follows, in the batch's last pull request or in one of its
+      own, and merge it.
+- [ ] Tag a release candidate on the merged commit of `main` and push it:
+      `git tag vX.Y.Z-rc.1 && git push origin vX.Y.Z-rc.1`.
+- [ ] Once its release is published, install it with the candidate's own
+      installer, which is stamped with the candidate, so the stamp is what
+      is tried:
+      `curl -fsSL https://github.com/professor-flux/godel/releases/download/vX.Y.Z-rc.1/install.sh | sh`.
+      It says `installing godel X.Y.Z-rc.1`; `godel --version` shows
+      `godel X.Y.Z (<commit>)`, where `<commit>` is the start of the tagged
+      commit's hash (`git rev-parse vX.Y.Z-rc.1`). Then try `godel install` and
+      open the view (`godel`). A fix means a new candidate, `-rc.2`, on the
+      fixed commit.
+- [ ] Tag the same commit `vX.Y.Z` and push it.
+
+A tag starts `.github/workflows/release.yml`, which refuses a tag that is
+not `v` and godel's version, or a candidate `v<version>-rc.<n>` of it, or whose
+commit is not on `main`. It builds the binaries for macOS and Linux, on Apple
+silicon, Intel and arm64, stamps a copy of `install.sh` with the tag's version
+(failing the run if the stamp does not take), and publishes them as a GitHub
+release with a `SHA256SUMS` file listing all of them and notes listing the
+commits since the release before, written by `scripts/release-notes.sh`: a
+release's since the last release, past its candidates, and a candidate's since
+the last tag of either kind (the first release's notes say only that, with the
+install line). The users' install line,
+`curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh`,
+fetches the latest release's installer, which installs that release. A tag with
+a `-`, as `vX.Y.Z-rc.1`, is published as a pre-release, so it is never the
+latest. If the workflow fails, re-run it: over a release that already exists it
+uploads the files again and publishes it, should the failed run have left it a
+draft.
 
 ## Licence
 

@@ -210,19 +210,32 @@ socket that answers and takes over one that does not (guards:
 its agent's harness reports, and once for each `godel guide`, and is not in the
 daemon.
 
-**Getting the binary.** `install.sh`, at the repository's root and run as
-`curl -fsSL …/install.sh | sh`, puts a release's `godel` in
+**Getting the binary.** `install.sh`, at the repository's root, is served
+from each release and run as
+`curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh`;
+it puts a release's `godel` in
 `$GODEL_INSTALL_DIR` or `~/.local/bin`, as the user, never as root (guard:
 `the_installer_never_asks_for_root`). Its body is one function called on its
 last line, so a download cut short runs nothing
-(`a_script_cut_short_does_nothing`). A release folder is
-`<base>/latest/download/` or, for `GODEL_VERSION`,
-`<base>/download/v<version>/`, where `<base>` is GitHub's releases, fetched
+(`a_script_cut_short_does_nothing`). The installer and the binary it installs
+come from the same release, so a script never offers a step its binary lacks:
+a release's copy is stamped with the release's version, its one line
+`release=` given that value by `scripts/stamp-install.sh`, which writes nothing
+and fails if the stamp does not take; the repository's copy is unstamped
+(`a_stamped_copy_installs_its_own_release`, `a_stamp_that_does_not_take_fails`).
+`GODEL_VERSION` lifts that: it picks another release's binary, while the
+setup steps offered stay this script's, so a step an older binary lacks fails
+and is reported as any failed step is.
+A release folder is `<base>/download/v<version>/` for `GODEL_VERSION`, or else
+for the stamped release, and `<base>/latest/download/` for `GODEL_VERSION=latest`
+or an unstamped copy with no `GODEL_VERSION`, where `<base>` is GitHub's releases, fetched
 over HTTPS only, or `GODEL_DOWNLOAD_URL`, fetched with any scheme curl takes
 (`the_default_download_is_https_only`). Its `SHA256SUMS` line for this
 machine's target names the archive and its checksum; a name that is not
 `godel-<version>-<target>.tar.gz`, a plain file name, is refused
-(`an_archive_name_that_leaves_its_folder_is_refused`). With no latest release
+(`an_archive_name_that_leaves_its_folder_is_refused`), and the release's own
+`install.sh` line is passed over
+(`a_checksums_line_for_the_installer_is_passed_over`). With no latest release
 to read, the error points at building from source
 (`no_latest_release_points_at_building_from_source`). It picks the target from
 `uname`, the arm64 build for an Intel shell under Rosetta, and refuses any
@@ -247,8 +260,45 @@ each folder as written, the install folder first made absolute and rid of
 (`the_next_steps_are_printed_and_a_folder_off_path_is_named`,
 `a_path_entry_is_matched_literally`), and another `godel` that comes first
 on `PATH`, as one `cargo install` left (`another_godel_first_on_path_is_named`).
-It prints the next steps and does not run `godel install` itself, which is the
-user's to run (`the_installer_does_not_run_godel_install`).
+
+**Setting up after installing.** `install.sh` then offers the setup steps:
+`godel install`, then `godel install <agent>` for each agent `godel install`
+takes whose program, of the agent's name, is on `PATH`
+(`the_installer_offers_every_agent_godel_installs_into`), as `command -v`
+finds it, so an agent reached only through a shell alias is not found; the agents not found
+are named on one line with how to add them later. `GODEL_SETUP` decides, and
+any value but these is refused before anything is downloaded
+(`an_unknown_setup_is_refused_before_any_download`):
+
+```
+GODEL_SETUP = ask   (when unset) at a terminal, asks each step in turn, [Y/n],
+                    yes by default; at no terminal, as none
+            | all   runs every step, asking nothing
+            | none  runs nothing and prints the steps to run
+```
+
+A person is at a terminal when the installer's output goes to one and
+`/dev/tty` opens: output to a pipe asks nothing though `/dev/tty` opens
+(`output_off_the_terminal_asks_nothing`), and output to a terminal asks
+nothing when there is no controlling terminal for `/dev/tty` to open
+(`no_terminal_to_open_asks_nothing`). The answers are read from `/dev/tty`,
+never standard input, which holds the script under `curl … | sh`, and each
+step gets an empty standard input, never the script's
+(`the_script_on_standard_input_is_never_a_steps_input`). An end of input at
+a question (Ctrl-D) is a no (`an_end_of_input_at_a_question_is_a_no`). So it
+runs nothing unless a person at a terminal said yes, or `GODEL_SETUP=all`
+asked for it (guards: `nothing_runs_at_no_terminal_or_with_setup_none`,
+`at_a_terminal_each_step_is_asked_and_yes_runs_it`,
+`no_to_the_daemon_still_asks_for_the_agents`,
+`an_answer_that_is_neither_is_asked_again`,
+`setup_all_runs_every_step_without_a_terminal`). Each step runs the `godel`
+just installed, by its full path, never another first on `PATH`, so the service
+`godel install` writes runs the new binary
+(`the_installed_godel_is_the_one_run`). A step that fails leaves its own error,
+then the command to run it again, its path quoted so it pastes into a shell
+whole, and the next step is still asked; the installer exits 1 if any step
+chosen failed, and ends with what was done and what is left
+(`a_failing_step_names_its_retry_and_the_rest_still_run`).
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to
@@ -296,8 +346,9 @@ did not write is never replaced or removed, and each write is whole or none; any
 other agent exits 64 (`an_agent_godel_does_not_know_is_a_usage_error`).
 
 **Upgrading.** The user builds the new `godel` or runs `install.sh` again,
-and runs `godel install`, which restarts the daemon; the build is the binary
-file's size and time, and holders keep every process running across it
+and runs `godel install`, or says yes when `install.sh` offers it, which
+restarts the daemon on the new binary; the build is the binary file's size and
+time, and holders keep every process running across it
 (invariant 1). Every connection starts by comparing builds, and a caller and
 a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an
