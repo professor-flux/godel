@@ -59,8 +59,8 @@ features, a patch (0.2.1) for one with fixes only.
       is tried:
       `curl -fsSL https://github.com/professor-flux/godel/releases/download/vX.Y.Z-rc.1/install.sh | sh`.
       It says `installing godel X.Y.Z-rc.1`; `godel --version` shows
-      `godel X.Y.Z (<commit>)`, the tagged commit
-      (`git rev-parse --short vX.Y.Z-rc.1`). Then try `godel install` and
+      `godel X.Y.Z (<commit>)`, where `<commit>` is the start of the tagged
+      commit's hash (`git rev-parse vX.Y.Z-rc.1`). Then try `godel install` and
       open the view (`godel`). A fix means a new candidate, `-rc.2`, on the
       fixed commit.
 - [ ] Tag the same commit `vX.Y.Z` and push it.
