@@ -196,6 +196,10 @@ pub enum Daemons {
     /// The service's binary at `path` was replaced, or removed, since the
     /// daemon started from it; `ours` where that file is this binary.
     Replaced { path: String, ours: bool },
+    /// The service runs this binary's own file, at this path, as it is now,
+    /// and the daemon runs it: this process is the older, its file
+    /// replaced while it ran.
+    Behind(String),
     /// No service file, at this path, names a binary.
     Unknown(String),
 }
@@ -220,6 +224,10 @@ fn mismatch(this: &Binary, daemons: &Daemons) -> String {
              fix: run `<path> install` with the godel you want to use:\n\
              \x20 {path} install   # restarts the daemon on that file as it is now\n\
              \x20 {install}   # moves the daemon to this one; then the same with `install <agent>` for each agent",
+        ),
+        Daemons::Behind(path) => format!(
+            "this godel is an older build of {path}, from before that file was replaced while it ran, and your godel daemon runs that file as it is now\n\
+             {ours}fix: run {path} again",
         ),
         Daemons::Other(theirs) => format!(
             "your godel daemon runs another godel, and answers only that one\n\
@@ -252,7 +260,9 @@ fn daemons_binary(theirs: &Build) -> Daemons {
     let Some(home) = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned()) else {
         return Daemons::Unknown("~".to_owned());
     };
-    let this = std::env::current_exe().unwrap_or_default();
+    let this = std::env::current_exe()
+        .map(started_from)
+        .unwrap_or_default();
     daemons(
         crate::install::served(&home, os).as_deref(),
         &crate::install::service_file(&home, os),
@@ -276,17 +286,34 @@ fn daemons(
         return Daemons::Unknown(file.display().to_string());
     };
     let path = served.display().to_string();
-    if crate::build::of(served).ok().as_ref() == Some(theirs) {
-        return Daemons::Other(Binary {
-            version: version_of(served, std::time::Duration::from_secs(1)),
-            path,
-        });
-    }
     let ours = match (std::fs::metadata(served), std::fs::metadata(this)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
     };
-    Daemons::Replaced { path, ours }
+    match (crate::build::of(served).ok().as_ref() == Some(theirs), ours) {
+        (true, true) => Daemons::Behind(path),
+        (true, false) => Daemons::Other(Binary {
+            version: version_of(served, std::time::Duration::from_secs(1)),
+            path,
+        }),
+        (false, ours) => Daemons::Replaced { path, ours },
+    }
+}
+
+/// The path of the file this binary started from, given `exe`, its
+/// current_exe: Linux names a file replaced while it runs with
+/// " (deleted)" after its path.
+fn started_from(exe: std::path::PathBuf) -> std::path::PathBuf {
+    if exe.exists() {
+        return exe;
+    }
+    match exe
+        .to_str()
+        .and_then(|text| text.strip_suffix(" (deleted)"))
+    {
+        Some(path) => std::path::PathBuf::from(path),
+        None => exe,
+    }
 }
 
 /// The first line `<path> --version` prints, if it is a godel's and comes
@@ -421,6 +448,17 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("keep the daemon's"), "{said}");
+        // This one is the older: run again, it is the daemon's build.
+        let said = mismatch(&this, &Daemons::Behind("/h/.cargo/bin/godel".into()));
+        assert!(
+            said.contains("this godel is an older build of /h/.cargo/bin/godel, from before that file was replaced while it ran"),
+            "{said}"
+        );
+        assert!(
+            said.contains("fix: run /h/.cargo/bin/godel again"),
+            "{said}"
+        );
+        assert!(!said.contains(" install"), "{said}");
         let said = mismatch(
             &this,
             &Daemons::Unknown("/h/Library/LaunchAgents/godel.plist".into()),
@@ -468,12 +506,32 @@ mod tests {
             daemons(Some(&link), &file, &other, &this),
             replaced(&link, true)
         );
+        // This binary's own file, as the daemon runs it now: this process
+        // is the older, its file replaced while it ran.
+        let now = crate::build::of(&this).unwrap();
+        assert_eq!(
+            daemons(Some(&link), &file, &now, &this),
+            Daemons::Behind(link.display().to_string())
+        );
         // Removed.
         let gone = dir.path().join("gone");
         assert_eq!(
             daemons(Some(&gone), &file, &other, &this),
             replaced(&gone, false)
         );
+    }
+
+    #[test]
+    fn a_binary_replaced_while_it_runs_is_known_by_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("godel");
+        std::fs::write(&file, "now").unwrap();
+        // As Linux names it once replaced.
+        let deleted = dir.path().join("godel (deleted)");
+        assert_eq!(started_from(deleted), file);
+        assert_eq!(started_from(file.clone()), file);
+        let gone = dir.path().join("gone");
+        assert_eq!(started_from(gone.clone()), gone);
     }
 
     #[test]
