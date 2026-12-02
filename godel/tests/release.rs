@@ -72,6 +72,13 @@ impl Repo {
 
     fn command(&self, program: &Path) -> Command {
         let mut command = Command::new(program);
+        // A git hook, as pre-push running check.sh, exports GIT_DIR and its
+        // kin; inherited, they would point these calls at the real repo.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(&name);
+            }
+        }
         command
             .current_dir(self.dir.path())
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
