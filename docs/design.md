@@ -258,8 +258,37 @@ in whole over the old one, so a running daemon keeps its own file
 each folder as written, the install folder first made absolute and rid of
 `./`, `../` and a trailing `/`, its symlinks kept
 (`the_next_steps_are_printed_and_a_folder_off_path_is_named`,
-`a_path_entry_is_matched_literally`), and another `godel` that comes first
-on `PATH`, as one `cargo install` left (`another_godel_first_on_path_is_named`).
+`a_path_entry_is_matched_literally`).
+
+Every download gives up on an address that does not answer within 10
+seconds, so curl tries the host's next one, and tries again three times, a
+second apart, on a timeout, a refused connection or a transient HTTP error
+(408, 429, 500, 502, 503, 504), never on a missing file
+(`--connect-timeout 10 --retry 3 --retry-delay 1 --retry-connrefused`, as
+[curl(1)](https://curl.se/docs/manpage.html) gives them, each in curl since
+7.52, so the installer needs curl 7.52 or newer: macOS 10.13 or newer,
+Ubuntu 18.04 or newer; `--retry-all-errors` is not used, since it needs 7.71
+and would retry a missing release; guards:
+`every_download_gives_up_on_a_dead_address_and_tries_again`, and
+`the_default_download_is_https_only` for GitHub's own), so one dead address
+of a release host costs seconds, not minutes. Each step is named before it
+starts and ended with its outcome, so a slow one is never silent
+(`each_step_is_named_before_it_starts`).
+
+The output is fancy where it is a terminal, `NO_COLOR` is unset or empty,
+and `TERM` is set and not `dumb`
+(`a_terminal_gets_symbols_and_colour_unless_told_not_to`): a step's line is
+rewritten in place, ending with a coloured mark, and a download's line says
+it is connecting, then how much has come, cut to the terminal's width, as
+`stty` or `COLUMNS` gives it, or to 40 columns where neither does, so it
+never wraps (`a_download_line_is_cut_to_the_terminals_width`). curl's own words, a retry's
+warning among them, are kept aside and shown only when the download fails,
+so nothing moves the step's line and no line is left behind
+(`a_download_at_a_colour_terminal_keeps_to_its_own_line`). Else each step is
+one line of plain ASCII, `<step>... ok` or `failed`, and a warning starts
+`warning:` (`output_off_a_terminal_is_plain`). Errors go to standard error,
+starting `error:`, coloured only where standard error is a terminal too
+(`errors_are_coloured_only_where_standard_error_is_a_terminal`).
 
 **Setting up after installing.** `install.sh` then offers the setup steps:
 `godel install`, then `godel install <agent>` for each agent `godel install`
@@ -273,7 +302,8 @@ any value but these is refused before anything is downloaded
 ```
 GODEL_SETUP = ask   (when unset) at a terminal, asks each step in turn, [Y/n],
                     yes by default; at no terminal, as none
-            | all   runs every step, asking nothing
+            | all   runs every step, asking nothing, where no other godel is
+                    in use; else as none
             | none  runs nothing and prints the steps to run
 ```
 
@@ -297,8 +327,56 @@ just installed, by its full path, never another first on `PATH`, so the service
 (`the_installed_godel_is_the_one_run`). A step that fails leaves its own error,
 then the command to run it again, its path quoted so it pastes into a shell
 whole, and the next step is still asked; the installer exits 1 if any step
-chosen failed, and ends with what was done and what is left
+chosen failed, and ends with what is left
 (`a_failing_step_names_its_retry_and_the_rest_still_run`).
+
+**Another godel in use.** A daemon answers only the binary it runs, and the
+agents' hooks name one, so the installer never moves them off another `godel`
+unasked. Files are compared, never how their paths are written (`test -ef`),
+so a link to the `godel` just installed, or a path to it through a symlink,
+as `godel install` records a resolved one, is that `godel`
+(`the_godel_just_installed_by_another_path_is_not_another`). Another godel
+is in use when the first `godel` on `PATH` is another file, or the service
+file `godel install` writes (the launchd plist, or the systemd unit, read as
+text, never through the service manager) names an executable other than the
+one just installed. A service file naming a path that is not an executable,
+as a binary since removed, names none in use: no daemon can start from it
+again, so there is nothing to keep
+(`a_service_naming_no_executable_names_no_godel_in_use`).
+
+A service file naming the one just installed is an upgrade: its daemon
+answers only the build it started from until `godel install` restarts it,
+so the setup is asked as above, yes by default, though another `godel`
+comes first on `PATH`, which is named, with how to put the install folder
+first, before the questions and again after them
+(`a_service_of_the_godel_just_installed_is_an_upgrade`,
+`an_upgrade_restarts_the_daemon_though_an_older_godel_comes_first`). Where
+nothing is asked, at no terminal or with `GODEL_SETUP=none`, one line says
+the daemon still runs the old build until `'<path>' install` is run
+(`an_upgrade_set_up_later_says_the_daemon_runs_the_old_build`).
+
+Else, before any setup question, it names each other godel, with its
+`--version`, one line for one binary first on `PATH` and running the
+daemon, one each for two (`two_other_godels_are_each_named`), says how to
+put the install folder first on `PATH` where another comes first, and asks
+`Switch your daemon and agents to the new godel? [y/N]`
+(`another_godel_at_a_colour_terminal_is_named_short`). Only a yes runs the
+setup, asked as above, and repeats the `PATH` advice, since a `godel` the
+moved daemon does not run is refused
+(`yes_to_switching_runs_the_steps_with_the_new_godel`). Enter, `n`, an end
+of input, no terminal, `GODEL_SETUP=none`, and `GODEL_SETUP=all`, which says
+so, run nothing, leave the service file and every hook as they were, and
+print the commands that switch later, the new `godel` by its full path
+(`another_godel_in_use_is_named_and_no_leaves_it_be`,
+`another_godel_in_use_at_no_terminal_sets_nothing_up`,
+`another_godel_in_use_with_setup_none_at_a_terminal_asks_nothing`,
+`setup_all_leaves_another_godels_daemon_alone`,
+`another_godel_first_on_path_is_named`). Wherever another `godel` comes
+first on `PATH`, the steps left for later and the closing `run:` name the
+new one by its full path, since a bare `godel` would run the other
+(`a_colour_ending_names_the_new_godel_where_another_comes_first`). `all` has no value that
+switches: a script that means to switch runs `<new path> install` itself,
+after the installer, so moving a daemon is always a command someone wrote.
 
 **Installing.** `godel install` writes the service file from the template the
 binary carries (`godel/godel.plist` on macOS, to
@@ -350,7 +428,32 @@ and runs `godel install`, or says yes when `install.sh` offers it, which
 restarts the daemon on the new binary; the build is the binary file's size and
 time, and holders keep every process running across it
 (invariant 1). Every connection starts by comparing builds, and a caller and
-a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
+a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`).
+A call, `godel screen` or the view refused so exits 3, as a call that finds
+no daemon does, and names this binary's path and `--version`, the binary the
+service file names, read from the file as the installer reads it, or that no
+service file names one, and the fix: run `<path> install` with the godel to
+keep. The daemon's answer carries its build, and the served file is the one
+it runs only while that file's build is still the daemon's: then it is
+named with its `--version`; else the file was replaced, or removed, since
+the daemon started, its version now is not the daemon's and is not given,
+and the fix is that file's `install`, which restarts the daemon on it, or
+this one's. Where the served file is this binary's own and the daemon runs
+it as it is now, this process is the older, its file replaced while it ran,
+and the fix is to run that file again. Files are compared by identity, not
+by path, and a path Linux names ` (deleted)` is its file's
+(guards: `a_refused_caller_is_told_which_godel_the_daemon_runs_and_how_to_switch`,
+`a_view_of_another_build_says_which_godel_and_the_fix`, and the unit tests
+`a_mismatch_names_both_binaries_and_the_fix`,
+`a_replaced_binary_is_told_to_restart_its_daemon`,
+`the_daemons_binary_is_known_by_its_build_and_its_file`,
+`a_version_is_waited_for_a_second_at_most`,
+`a_binary_replaced_while_it_runs_is_known_by_its_path`,
+`a_service_file_names_the_binary_it_runs`,
+`the_served_binary_is_read_from_the_home_it_was_written_in`). The view asks
+the mux's daemon for its build only once it has failed, and waits a second
+for the answer at most. The daemon's
+answer carries only its build, so the call format is unchanged. A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an
 upgrade stays reachable while those calls, and what a daemon finds it by, are
 unchanged (workspaces tests `holder_calls_match_their_version`,
@@ -642,6 +745,14 @@ The rules that span parts, each guarded in the part that keeps it:
 | every bridge `status` reads as the mux's activity | godel test `every_bridge_status_reads_as_its_activity` |
 
 ## Open assumptions
+
+- **Which godel the daemon runs is read from its service file,** by the
+  installer and by a refused caller alike, as `godel install` writes it: a
+  daemon started by hand, or a service file reshaped by hand, is not seen,
+  and the caller then says no service file names one. Both run the other
+  binary with `--version`, which every release answers at once; a caller
+  waits a second for its first line at most, the installer does not bound
+  it, since POSIX sh has no portable timeout.
 
 - **One process holds every part,** so a fault in one restarts the others and
   drops every frontend's streams, which are made again; only an upgrade makes a

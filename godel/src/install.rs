@@ -248,7 +248,7 @@ fn failed(why: String, stopped: bool) -> Outcome {
 }
 
 fn macos(host: &mut impl Host, facts: &Facts, uid: &str) -> Restarted {
-    let plist = facts.home.join("Library/LaunchAgents/godel.plist");
+    let plist = service_file(&facts.home, Os::Macos);
     let new = plist.with_extension("plist.new");
     let text = render(PLIST, &facts.exe, &facts.home, Escape::Xml);
     host.write(&new, &text).map_err(|e| failed(e, false))?;
@@ -304,7 +304,7 @@ fn macos(host: &mut impl Host, facts: &Facts, uid: &str) -> Restarted {
 }
 
 fn linux(host: &mut impl Host, facts: &Facts, user: &str) -> Restarted {
-    let unit = facts.home.join(".config/systemd/user/godel.service");
+    let unit = service_file(&facts.home, Os::Linux);
     let text = render(UNIT, &facts.exe, &facts.home, Escape::Systemd);
     host.write(&unit, &text).map_err(|e| failed(e, false))?;
     for (args, stops) in [
@@ -366,6 +366,60 @@ fn render(template: &str, exe: &Path, home: &Path, how: Escape) -> String {
         .replace("@GODEL@", &escape(&path(exe), how))
         .replace("@BIN@", &escape(&path(bin), how))
         .replace("@HOME@", &escape(&path(home), how))
+}
+
+/// The service file `godel install` writes in `home` on `os`, and how its
+/// values are written.
+pub fn service_file(home: &Path, os: Os) -> PathBuf {
+    match os {
+        Os::Macos => home.join("Library/LaunchAgents/godel.plist"),
+        Os::Linux => home.join(".config/systemd/user/godel.service"),
+    }
+}
+
+/// The binary the service in `home` runs, read back from the file `godel
+/// install` wrote there; none where there is no such file or it names none.
+pub fn served(home: &Path, os: Os) -> Option<PathBuf> {
+    let how = match os {
+        Os::Macos => Escape::Xml,
+        Os::Linux => Escape::Systemd,
+    };
+    read_exe(&std::fs::read_to_string(service_file(home, os)).ok()?, how)
+}
+
+/// The binary's path in a filled template, `render` undone.
+fn read_exe(text: &str, how: Escape) -> Option<PathBuf> {
+    let raw = match how {
+        Escape::Xml => {
+            let (_, args) = text.split_once("<key>ProgramArguments</key>")?;
+            let (_, first) = args.split_once("<string>")?;
+            let (value, _) = first.split_once("</string>")?;
+            value
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        }
+        Escape::Systemd => {
+            let line = text
+                .lines()
+                .find_map(|line| line.strip_prefix("ExecStart=\""))?;
+            let mut value = String::new();
+            let mut chars = line.chars();
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => value.push(chars.next()?),
+                    '%' => {
+                        chars.next().filter(|c| *c == '%')?;
+                        value.push('%');
+                    }
+                    c => value.push(c),
+                }
+            }
+            value
+        }
+    };
+    (!raw.is_empty()).then(|| PathBuf::from(raw))
 }
 
 /// The path the service runs for a binary run as `exe`: without `.` and
@@ -1064,6 +1118,52 @@ mod tests {
         assert_eq!(strays(table, Some(77)), [90, 91, 92, 93]);
         assert_eq!(strays(table, None), [77, 90, 91, 92, 93]);
         assert!(strays("", None).is_empty());
+    }
+
+    #[test]
+    fn a_service_file_names_the_binary_it_runs() {
+        for exe in [
+            "/h/.cargo/bin/godel",
+            "/Users/a & b/100%/$x/<odd>/godel",
+            "/p/\"quoted\"/back\\slash/godel",
+        ] {
+            for (template, how) in [(PLIST, Escape::Xml), (UNIT, Escape::Systemd)] {
+                let text = render(template, Path::new(exe), Path::new("/h"), how);
+                assert_eq!(read_exe(&text, how), Some(PathBuf::from(exe)), "{text}");
+            }
+        }
+        for how in [Escape::Xml, Escape::Systemd] {
+            assert_eq!(read_exe("", how), None);
+            assert_eq!(read_exe("not a service file", how), None);
+        }
+    }
+
+    #[test]
+    fn the_served_binary_is_read_from_the_home_it_was_written_in() {
+        let home = tempfile::tempdir().unwrap();
+        for os in [Os::Macos, Os::Linux] {
+            assert_eq!(served(home.path(), os), None);
+        }
+        let exe = Path::new("/h/.cargo/bin/godel");
+        for (os, file, template, how) in [
+            (
+                Os::Macos,
+                "Library/LaunchAgents/godel.plist",
+                PLIST,
+                Escape::Xml,
+            ),
+            (
+                Os::Linux,
+                ".config/systemd/user/godel.service",
+                UNIT,
+                Escape::Systemd,
+            ),
+        ] {
+            let at = home.path().join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(&at, render(template, exe, home.path(), how)).unwrap();
+            assert_eq!(served(home.path(), os), Some(exe.to_owned()));
+        }
     }
 
     #[test]

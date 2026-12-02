@@ -9,12 +9,18 @@ use wire::Build;
 /// upgrade has replaced the file; on macOS the binary's path is read, so a
 /// binary replaced before this runs reports the new file's build.
 pub fn own() -> std::io::Result<Build> {
-    let exe = std::fs::metadata(exe()?)?;
+    of(&exe()?)
+}
+
+/// The build of the binary file at `path`, as its own [`own`] would say, so
+/// a daemon's build tells whether a file is the one it runs.
+pub fn of(path: &std::path::Path) -> std::io::Result<Build> {
+    let file = std::fs::metadata(path)?;
     Ok(Build(format!(
         "{}-{}.{}",
-        exe.size(),
-        exe.mtime(),
-        exe.mtime_nsec()
+        file.size(),
+        file.mtime(),
+        file.mtime_nsec()
     )))
 }
 
