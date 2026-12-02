@@ -17,4 +17,4 @@ if ! command -v shellcheck >/dev/null; then
   echo "shellcheck is missing: brew install shellcheck, or your package manager's" >&2
   exit 1
 fi
-shellcheck install.sh scripts/check.sh scripts/stamp-install.sh .githooks/*
+shellcheck install.sh scripts/check.sh scripts/stamp-install.sh scripts/release-notes.sh .githooks/*

@@ -109,19 +109,10 @@ jobs:
         run: |
           sha256sum godel-*.tar.gz install.sh > SHA256SUMS
           cat SHA256SUMS
-      - name: Notes, from the commits since the last tag
+      # A release's run from the last release, a candidate's from any tag.
+      - name: Notes, from the commits since the release before
         run: |
-          if previous="$(git describe --tags --abbrev=0 --match 'v*' "$TAG^" 2>/dev/null)"; then
-            git log --format='- %s' "$previous..$TAG" > notes.md
-          else
-            {
-              echo "First release."
-              echo
-              echo '```sh'
-              echo 'curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh'
-              echo '```'
-            } > notes.md
-          fi
+          scripts/release-notes.sh "$TAG" > notes.md
           cat notes.md
       # Run again, it uploads the files over a release the last run made,
       # and publishes it if that run left it a draft.
