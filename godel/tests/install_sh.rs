@@ -2086,4 +2086,10 @@ fn a_download_line_is_cut_to_the_terminals_width() {
             "{line:?} of {counted:?}"
         );
     }
+    // Finding the width prints nothing of its own.
+    assert!(
+        !shown.raw.contains(&format!("…{columns}")),
+        "{:?}",
+        shown.raw
+    );
 }

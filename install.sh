@@ -302,7 +302,6 @@ columns() {
 	case "$width" in
 	'' | *[!0-9]* | 0) width=40 ;;
 	esac
-	printf '%s' "$width"
 }
 
 # Stops the count of a download, if one runs.

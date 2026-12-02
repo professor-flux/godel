@@ -249,7 +249,9 @@ fn mismatch(this: &Binary, daemons: &Daemons) -> String {
 /// This binary, as its service would name it.
 fn this_binary() -> Binary {
     Binary {
-        path: crate::install::own_exe().unwrap_or_else(|_| "godel".to_owned()),
+        path: crate::install::own_exe()
+            .map(|exe| started_from(exe.into()).to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "godel".to_owned()),
         version: Some(crate::version(env!("CARGO_PKG_VERSION"), crate::COMMIT)),
     }
 }
