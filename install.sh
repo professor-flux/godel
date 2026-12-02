@@ -1,9 +1,10 @@
 #!/bin/sh
 # Installs godel's prebuilt binary for this machine, from its GitHub releases.
 #
-#   curl -fsSL https://raw.githubusercontent.com/professor-flux/godel/main/install.sh | sh
+#   curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh
 #
-# GODEL_VERSION       a release, as 0.1.0 or v0.1.0; the latest when unset
+# GODEL_VERSION       a release, as 0.1.0 or v0.1.0; when unset, the release
+#                     this copy came with, or the latest for the repository's
 # GODEL_INSTALL_DIR   where godel goes; ~/.local/bin when unset
 # GODEL_DOWNLOAD_URL  the releases' base URL, holding latest/download/ and
 #                     download/v<version>/; GitHub's, over HTTPS only, when
@@ -24,6 +25,10 @@
 set -eu
 
 from_source="cargo install --locked --git https://github.com/professor-flux/godel godel"
+
+# The release this copy came with: a release's own install.sh has its version
+# here, stamped by scripts/stamp-install.sh; the repository's is empty.
+release=
 
 # The agents godel install takes, each run by the program of its name.
 agents="claude pi opencode codex"
@@ -218,9 +223,10 @@ main() {
 	*-linux-gnu) linux_runs_gnu ;;
 	esac
 
-	if [ -n "${GODEL_VERSION:-}" ]; then
-		from="$base/download/v${GODEL_VERSION#v}"
-		which="release v${GODEL_VERSION#v}"
+	asked="${GODEL_VERSION:-$release}"
+	if [ -n "$asked" ]; then
+		from="$base/download/v${asked#v}"
+		which="release v${asked#v}"
 		missing=""
 	else
 		from="$base/latest/download"

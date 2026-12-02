@@ -1013,3 +1013,108 @@ fn a_glibc_as_new_as_the_builds_installs_even_beside_musl() {
         );
     }
 }
+
+/// The script that stamps a release's copy of the installer.
+fn stamper() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/stamp-install.sh")
+}
+
+/// Runs `stamper` with `args`.
+fn stamp(stamper: &Path, args: &[&str]) -> Output {
+    Command::new("/bin/sh")
+        .arg(stamper)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_stamped_copy_installs_its_own_release() {
+    let site = Site::new();
+    site.release("latest/download", "0.3.0");
+    site.release("download/v0.2.0-rc.1", "0.2.0-rc.1");
+    site.release("download/v0.1.0", "0.1.0");
+    site.platform("Linux", "x86_64", false);
+    let godel = site.default_dir().join("godel");
+    let stamped = site.path("stamped.sh");
+    let out = stamp(&stamper(), &["v0.2.0-rc.1", stamped.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    for (asked, got) in [(None, "0.2.0-rc.1"), (Some("0.1.0"), "0.1.0")] {
+        let vars: Vec<(&str, &str)> = asked.map(|v| ("GODEL_VERSION", v)).into_iter().collect();
+        let out = site.run(&stamped, &site.path("home"), &vars);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{asked:?}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(ran(&godel), format!("godel {got} x86_64-unknown-linux-gnu"));
+    }
+    // The repository's own copy, unstamped, installs the latest.
+    let out = site.install(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(ran(&godel), "godel 0.3.0 x86_64-unknown-linux-gnu");
+    // The stamp changed that one line and nothing else.
+    let ours = std::fs::read_to_string(script()).unwrap();
+    let theirs = std::fs::read_to_string(&stamped).unwrap();
+    let changed: Vec<(&str, &str)> = ours
+        .lines()
+        .zip(theirs.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(changed, [("release=", "release=0.2.0-rc.1")]);
+    assert_eq!(ours.lines().count(), theirs.lines().count());
+}
+
+#[test]
+fn a_stamp_that_does_not_take_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("scripts")).unwrap();
+    let copy = dir.path().join("scripts/stamp-install.sh");
+    std::fs::copy(stamper(), &copy).unwrap();
+    let out_file = dir.path().join("out.sh");
+    let out_arg = out_file.to_str().unwrap();
+    // An installer with no line to stamp.
+    let whole = std::fs::read_to_string(script()).unwrap();
+    let without: String = whole
+        .lines()
+        .filter(|line| *line != "release=")
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(dir.path().join("install.sh"), without).unwrap();
+    let out = stamp(&copy, &["0.2.0", out_arg]);
+    assert_ne!(out.status.code(), Some(0));
+    assert!(
+        text(&out.stderr).contains("did not take"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!out_file.exists());
+    // A version that is not one.
+    for bad in ["", "latest", "0.2", "0.2.0/../x", "0.2.0 rm"] {
+        let out = stamp(&stamper(), &[bad, out_arg]);
+        assert_ne!(out.status.code(), Some(0), "{bad:?}");
+        assert!(!out_file.exists(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_checksums_line_for_the_installer_is_passed_over() {
+    let site = Site::new();
+    let at = site.release("latest/download", "0.1.0");
+    site.platform("Linux", "aarch64", false);
+    // A release lists its install.sh too, first as sorted.
+    std::fs::write(at.join("install.sh"), "#!/bin/sh\n").unwrap();
+    let sums = std::fs::read_to_string(at.join("SHA256SUMS")).unwrap();
+    std::fs::write(
+        at.join("SHA256SUMS"),
+        format!("{}  install.sh\n{sums}", "a".repeat(64)),
+    )
+    .unwrap();
+    let out = site.install(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        ran(&site.default_dir().join("godel")),
+        "godel 0.1.0 aarch64-unknown-linux-gnu"
+    );
+}

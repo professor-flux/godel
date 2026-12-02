@@ -210,19 +210,29 @@ socket that answers and takes over one that does not (guards:
 its agent's harness reports, and once for each `godel guide`, and is not in the
 daemon.
 
-**Getting the binary.** `install.sh`, at the repository's root and run as
-`curl -fsSL …/install.sh | sh`, puts a release's `godel` in
+**Getting the binary.** `install.sh`, at the repository's root, is served
+from each release and run as
+`curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh`;
+it puts a release's `godel` in
 `$GODEL_INSTALL_DIR` or `~/.local/bin`, as the user, never as root (guard:
 `the_installer_never_asks_for_root`). Its body is one function called on its
 last line, so a download cut short runs nothing
-(`a_script_cut_short_does_nothing`). A release folder is
-`<base>/latest/download/` or, for `GODEL_VERSION`,
-`<base>/download/v<version>/`, where `<base>` is GitHub's releases, fetched
+(`a_script_cut_short_does_nothing`). The installer and the binary it installs
+come from the same release, so a script never offers a step its binary lacks:
+a release's copy is stamped with the release's version, its one line
+`release=` given that value by `scripts/stamp-install.sh`, which writes nothing
+and fails if the stamp does not take; the repository's copy is unstamped
+(`a_stamped_copy_installs_its_own_release`, `a_stamp_that_does_not_take_fails`).
+A release folder is `<base>/download/v<version>/` for `GODEL_VERSION`, or else
+for the stamped release, and `<base>/latest/download/` for an unstamped copy
+with no `GODEL_VERSION`, where `<base>` is GitHub's releases, fetched
 over HTTPS only, or `GODEL_DOWNLOAD_URL`, fetched with any scheme curl takes
 (`the_default_download_is_https_only`). Its `SHA256SUMS` line for this
 machine's target names the archive and its checksum; a name that is not
 `godel-<version>-<target>.tar.gz`, a plain file name, is refused
-(`an_archive_name_that_leaves_its_folder_is_refused`). With no latest release
+(`an_archive_name_that_leaves_its_folder_is_refused`), and the release's own
+`install.sh` line is passed over
+(`a_checksums_line_for_the_installer_is_passed_over`). With no latest release
 to read, the error points at building from source
 (`no_latest_release_points_at_building_from_source`). It picks the target from
 `uname`, the arm64 build for an Intel shell under Rosetta, and refuses any
@@ -325,8 +335,9 @@ did not write is never replaced or removed, and each write is whole or none; any
 other agent exits 64 (`an_agent_godel_does_not_know_is_a_usage_error`).
 
 **Upgrading.** The user builds the new `godel` or runs `install.sh` again,
-and runs `godel install`, or says yes when `install.sh` offers it, which restarts the daemon; the build is the binary
-file's size and time, and holders keep every process running across it
+and runs `godel install`, or says yes when `install.sh` offers it, which
+restarts the daemon on the new binary; the build is the binary file's size and
+time, and holders keep every process running across it
 (invariant 1). Every connection starts by comparing builds, and a caller and
 a daemon of different builds make no call rather than misread one (guard: `a_caller_of_another_build_makes_no_call`). A holder is the one exception: it is reached by the
 version of its own calls in place of the build, so a holder started before an

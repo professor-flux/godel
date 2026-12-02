@@ -24,12 +24,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: The tag is v and godel's version
+      # A release candidate, v<version>-rc.<n>, is tried before v<version>.
+      - name: The tag is v and godel's version, or a release candidate of it
         id: version
         run: |
           version="$(sed -n 's/^version = "\(.*\)"$/\1/p' godel/Cargo.toml | head -n 1)"
-          [ "$TAG" = "v$version" ] || { echo "::error::tag $TAG is not v$version, godel's version"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          [[ "$TAG" =~ ^v${version//./\\.}(-rc\.[0-9]+)?$ ]] ||
+            { echo "::error::tag $TAG is not v$version, godel's version, or v$version-rc.<n>"; exit 1; }
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
       # fetch-depth 0 fetched every branch, main among them.
       - name: The tag's commit is on main
         run: |
@@ -99,10 +101,13 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # The release's installer installs this release unless told another.
+      - name: install.sh, stamped with the release
+        run: scripts/stamp-install.sh "$TAG" dist/install.sh
       - name: Checksums
         working-directory: dist
         run: |
-          sha256sum godel-*.tar.gz > SHA256SUMS
+          sha256sum godel-*.tar.gz install.sh > SHA256SUMS
           cat SHA256SUMS
       - name: Notes, from the commits since the last tag
         run: |
@@ -113,7 +118,7 @@ jobs:
               echo "First release."
               echo
               echo '```sh'
-              echo 'curl -fsSL https://raw.githubusercontent.com/professor-flux/godel/main/install.sh | sh'
+              echo 'curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh'
               echo '```'
             } > notes.md
           fi

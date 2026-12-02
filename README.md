@@ -57,12 +57,13 @@ and arm64. The Linux builds need glibc 2.35 or newer (Ubuntu 22.04, Debian 12,
 or later).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/professor-flux/godel/main/install.sh | sh
+curl -fsSL https://github.com/professor-flux/godel/releases/latest/download/install.sh | sh
 godel                    # open the view
 ```
 
-The script downloads the latest release for your machine, checks it against
-the release's `SHA256SUMS`, and puts `godel` in `~/.local/bin`. Then it asks,
+The script comes from the latest release and installs that release's `godel`
+for your machine: it checks the download against the release's `SHA256SUMS`
+and puts `godel` in `~/.local/bin`. Then it asks,
 one question at a time, whether to start the daemon as your user service
 (`godel install`) and to hook up each agent it finds on your `PATH`
 (`godel install claude`, and likewise `codex`, `opencode` and `pi`), and runs
