@@ -381,6 +381,15 @@ fn a_palette_pick_that_goes_jumps_nowhere() {
     while model.palette().expect("open").picked != Some(place("/r/lr")) {
         model = feed(model, [code(KeyCode::Down)]).0;
     }
+    // The list changes under the pick: a row comes above it, and it stays.
+    let before = picked_row(&model, model.palette().expect("open"));
+    let (model, _) = feed(
+        model,
+        [session("/g/new", "new"), status("/g/new", "working")],
+    );
+    let open = model.palette().expect("open");
+    assert_eq!(open.picked, Some(place("/r/lr")), "the pick is what it is");
+    assert_ne!(picked_row(&model, open), before, "its row moved");
     let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/r/lr")))]);
     let open = model.palette().expect("open");
     assert_eq!(picked_row(&model, open), None, "nothing lit in its place");

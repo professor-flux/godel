@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use mux::View;
 use mux_frontend_tui::logic::chrome::{
-    COMMANDS, Press, Spot, command_of, foot, guide_items, spot, tabs,
+    COMMANDS, Press, Spot, command_of, foot, guide_items, palette_rect, spot, tabs,
 };
 use mux_frontend_tui::{
     Effect, Field, FormField, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw, encode_mouse,
@@ -661,6 +661,45 @@ fn the_cursor_shows_only_where_keys_go() {
     let resize = feed(arrange, [code(KeyCode::Char('r'))]);
     assert_eq!(*resize.mode(), Mode::Resize);
     assert!(!cursor(&resize).0);
+    let go_to = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Key(PREFIX),
+            code(KeyCode::Char(' ')),
+            code(KeyCode::Char('x')),
+            code(KeyCode::Char('y')),
+        ],
+    );
+    let filter = palette_rect(&go_to);
+    let end = Position::new(filter.x + 2 + 2, filter.y + 1);
+    assert_eq!(cursor(&go_to), (true, end), "at the end of the filter");
+    let sheet = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Key(PREFIX),
+            code(KeyCode::Char('?')),
+        ],
+    );
+    assert!(!cursor(&sheet).0, "none in the sheet");
+    let menu = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column: LEFT + 1,
+                row: TOP,
+                modifiers: KeyModifiers::NONE,
+            }),
+        ],
+    );
+    assert!(
+        menu.menu_open().is_some(),
+        "a right click opens the pane's menu"
+    );
+    assert!(!cursor(&menu).0, "none in a menu");
 }
 
 /// The form's foot names its keys, each pressed as the key: Tab moves to
