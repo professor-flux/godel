@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use std::os::unix::fs::PermissionsExt as _;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -268,6 +269,47 @@ fn the_intake_runs_only_as_a_godel_process_with_its_config() {
     let missing = home.as_path("/a1b2c3d4", &words);
     assert_eq!(code(&missing), Some(1), "{missing:?}");
     assert!(err(&missing).contains("no config file"), "{missing:?}");
+    // A config that allows no chat would drop every message: it is refused.
+    std::fs::write(config, r#"{"token": "1:a", "chats": []}"#).unwrap();
+    std::fs::set_permissions(config, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let none = home.as_path("/a1b2c3d4", &words);
+    assert_eq!(code(&none), Some(1), "{none:?}");
+    assert!(
+        err(&none).contains("no chat is allowed: run godel inbox setup telegram"),
+        "{none:?}"
+    );
+}
+
+#[test]
+fn setup_refuses_while_an_intake_exists() {
+    let mut home = Home::started();
+    let started = home.godel(&[
+        "workspaces",
+        "start",
+        "/",
+        "inbox",
+        r#"{"argv":["sleep","300"],"env":[]}"#,
+        r#""Plain""#,
+        "--json",
+    ]);
+    assert_eq!(code(&started), Some(0), "{started:?}");
+    let process: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    let path = process["path"].as_str().unwrap().to_owned();
+    home.made.push(path.clone());
+    let config = home.dir.path().join("home/.config/godel/telegram.json");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, r#"{"token":"1:a","chats":[77]}"#).unwrap();
+
+    let setup = home.godel(&["inbox", "setup", "telegram"]);
+    assert_eq!(code(&setup), Some(1), "{setup:?}");
+    assert!(
+        err(&setup).contains(&format!("end it first: godel workspaces end {path}")),
+        "{setup:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        r#"{"token":"1:a","chats":[77]}"#
+    );
 }
 
 impl Home {

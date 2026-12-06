@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inbox::{Error, Failed, Held, Intake, Item, ItemId, Source, Topics};
+use inbox::{Error, Failed, Held, INTAKE_LABEL, Intake, Item, ItemId, Source, Topics};
 use inbox_intake_telegram::{Bot, BotError, HttpBot, Token, read_update};
 use inbox_topics_hub::HubTopics;
 use serde_json::{Value, json};
 use wire::{Build, Name, Path, Topic};
 use wire_rpc_socket::{Client, socket_path};
-use workspaces::Event;
+use workspaces::{Event, Kind, Process};
 
 use crate::command::{self, FAILED, REFUSED, USAGE};
 use crate::random::random;
@@ -23,9 +23,6 @@ const USAGE_TEXT: &str = "usage: godel inbox add <text> | godel inbox list [--js
 
 /// Where `setup telegram` writes the bot's config, below the home folder.
 const CONFIG: &str = ".config/godel/telegram.json";
-
-/// The label of the intake's process, directly under `/`.
-const LABEL: &str = "inbox";
 
 /// How many characters of an item's text a listed row shows.
 const SHOWN: usize = 80;
@@ -283,6 +280,12 @@ async fn setup(build: Build) -> ExitCode {
             .home_dir()
             .to_owned();
         let file = home.join(CONFIG);
+        if let Some(path) = existing_intake(&build).await? {
+            return Err(refused(format!(
+                "an intake is already set up as {path}, labelled {INTAKE_LABEL}: \
+                 end it first: godel workspaces end {path}"
+            )));
+        }
         let mut out = std::io::stdout();
         let code: String = random::<8>()
             .map_err(failed)?
@@ -299,7 +302,7 @@ async fn setup(build: Build) -> ExitCode {
         .await?;
         let path = start_intake(&file, &build).await?;
         Ok::<_, Unmade>(format!(
-            "The intake runs as {path}, labelled {LABEL}.\n\
+            "The intake runs as {path}, labelled {INTAKE_LABEL}.\n\
              Telegram keeps a message at most 24 h while the intake is stopped; \
              if it stops, run it again: godel workspaces run {path}\n"
         ))
@@ -316,10 +319,10 @@ async fn setup(build: Build) -> ExitCode {
     }
 }
 
-/// The steps of setup before the intake starts: the token from `input`, the
-/// config at `file` (private before anything is written), then the chat of
-/// the first message whose text is exactly `/start <code>`, recorded and its
-/// update confirmed. Every update before it is confirmed and ignored, so an
+/// The steps of setup before the intake starts: the token from `input`, then
+/// the chat of the first message whose text is exactly `/start <code>`, and
+/// only then the config at `file` (private before anything is written) and
+/// the update confirmed. A setup cut short leaves `file` as it was. Every update before it is confirmed and ignored, so an
 /// old message, a stranger, a channel post or a wrong code is never allowed.
 async fn set_up<B: Bot>(
     file: &std::path::Path,
@@ -336,21 +339,11 @@ async fn set_up<B: Bot>(
         return Err((USAGE, "no token given".to_owned()));
     }
     let token = Token::new(line.trim().to_owned());
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder).map_err(failed)?;
-    }
-    inbox_intake_telegram::save(file, &token, &[]).map_err(failed)?;
-    writeln!(
-        out,
-        "Wrote {}.\nNow send /start {code} to your bot from Telegram.",
-        file.display()
-    )
-    .map_err(failed)?;
+    writeln!(out, "Now send /start {code} to your bot from Telegram.").map_err(failed)?;
     let mut bot = bot(token.clone()).map_err(failed)?;
     let again = |why: BotError| {
         failed(format!(
-            "{why}; the config is at {}: run godel inbox setup telegram again",
-            file.display()
+            "{why}; nothing was written: run godel inbox setup telegram again"
         ))
     };
     let start = format!("/start {code}");
@@ -375,29 +368,30 @@ async fn set_up<B: Bot>(
             bot.confirm(last.saturating_add(1)).await.map_err(again)?;
         }
     };
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(failed)?;
+    }
     inbox_intake_telegram::save(file, &token, &[update.chat]).map_err(failed)?;
     bot.confirm(update.update_id.saturating_add(1))
         .await
         .map_err(again)?;
-    writeln!(out, "Messages from chat {} will be taken in.", update.chat).map_err(failed)?;
+    writeln!(
+        out,
+        "Wrote {}.\nMessages from chat {} will be taken in.",
+        file.display(),
+        update.chat
+    )
+    .map_err(failed)?;
     Ok(())
 }
 
 /// Starts `godel inbox intake telegram --config <file>` as a plain process
 /// directly under `/`, and gives its path.
 async fn start_intake(file: &std::path::Path, build: &Build) -> Result<String, Unmade> {
-    let file = file
-        .to_str()
-        .ok_or_else(|| failed(format!("{} is not UTF-8", file.display())))?;
-    let command = workspaces::Command::new("godel")
-        .arg("inbox")
-        .arg("intake")
-        .arg("telegram")
-        .arg("--config")
-        .arg(file);
+    let command = intake_command(file)?;
     let Value::Object(params) = json!({
         "parent": Path::root(),
-        "label": LABEL,
+        "label": INTAKE_LABEL,
         "command": command,
         "kind": workspaces::Kind::Plain,
     }) else {
@@ -414,6 +408,65 @@ async fn start_intake(file: &std::path::Path, build: &Build) -> Result<String, U
         .and_then(Value::as_str)
         .map(str::to_owned)
         .ok_or_else(|| failed(format!("start gave {process}")))
+}
+
+/// The intake's command: `godel inbox intake telegram --config <file>`. It
+/// names the config's path only, never the token, since the tree, and so the
+/// hub, keeps every process's command.
+fn intake_command(file: &std::path::Path) -> Result<workspaces::Command, Unmade> {
+    let file = file
+        .to_str()
+        .ok_or_else(|| failed(format!("{} is not UTF-8", file.display())))?;
+    Ok(workspaces::Command::new("godel")
+        .arg("inbox")
+        .arg("intake")
+        .arg("telegram")
+        .arg("--config")
+        .arg(file))
+}
+
+/// The intake among `processes`: the plain process directly under `/`
+/// labelled `INTAKE_LABEL`.
+fn intake_in<'a>(processes: impl IntoIterator<Item = &'a Process>) -> Option<Path> {
+    processes
+        .into_iter()
+        .find(|p| {
+            p.path.parent().is_root() && p.kind == Kind::Plain && p.label.as_str() == INTAKE_LABEL
+        })
+        .map(|p| p.path.clone())
+}
+
+/// The intake the tree holds now, read as the user from a watch of `/` up
+/// to `Live`, running or not.
+async fn existing_intake(build: &Build) -> Result<Option<Path>, Unmade> {
+    let mut processes = std::collections::BTreeMap::new();
+    let mut stream = watch_root(&Path::root(), build).await?;
+    while let Some(item) = stream.next().await {
+        let item = item.map_err(failed)?;
+        match serde_json::from_value(item).map_err(failed)? {
+            Event::Changed(process) => {
+                processes.insert(process.path.clone(), process);
+            }
+            Event::Ended(ended) => {
+                processes.remove(&ended);
+            }
+            Event::Live => return Ok(intake_in(processes.values())),
+            Event::Project(_) => {}
+        }
+    }
+    Err(failed("the watch ended before Live"))
+}
+
+/// A watch of the whole tree, as `caller`.
+async fn watch_root(caller: &Path, build: &Build) -> Result<wire_rpc_socket::Stream, Unmade> {
+    let socket = socket_path("workspaces").map_err(no_daemon)?;
+    let client = Client::connect(&socket, build, caller.clone())
+        .await
+        .map_err(|e| (command::code(&e), command::said(&e)))?;
+    let Value::Object(params) = json!({"path": Path::root()}) else {
+        return Err(failed("a call's params are an object"));
+    };
+    client.stream("watch", params).await.map_err(failed)
 }
 
 /// The project the caller's session is in.
@@ -557,14 +610,7 @@ fn sending_to(held: &Held, id: &ItemId) -> Option<Path> {
 /// Whether the tree holds a project at `path`, read as the caller from a
 /// watch of `/` up to `Live`.
 async fn is_project(path: &Path, caller: &Path, build: &Build) -> Result<bool, Unmade> {
-    let socket = socket_path("workspaces").map_err(no_daemon)?;
-    let client = Client::connect(&socket, build, caller.clone())
-        .await
-        .map_err(|e| (command::code(&e), command::said(&e)))?;
-    let Value::Object(params) = json!({"path": Path::root()}) else {
-        return Err(failed("a call's params are an object"));
-    };
-    let mut stream = client.stream("watch", params).await.map_err(failed)?;
+    let mut stream = watch_root(caller, build).await?;
     let mut found = false;
     while let Some(item) = stream.next().await {
         let item = item.map_err(failed)?;
@@ -619,9 +665,12 @@ mod tests {
     }
 
     #[test]
-    fn setup_writes_a_private_config() {
+    fn setup_leaves_the_config_alone_until_a_chat_is_recorded() {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(CONFIG);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        inbox_intake_telegram::save(&file, &Token::new("1:old".into()), &[77]).unwrap();
+        let before = std::fs::read(&file).unwrap();
         let mut out = Vec::new();
         let unreachable = |_: Token| {
             Ok(Script {
@@ -644,10 +693,49 @@ mod tests {
         let said = String::from_utf8(out).unwrap();
         assert!(said.contains("send /start c0de to your bot"), "{said}");
         assert!(!said.contains("SECRET"), "{said}");
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        let (config, _) = inbox_intake_telegram::load(&file).unwrap();
-        assert!(config.chats().is_empty());
+        assert!(!said.contains("Wrote"), "{said}");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn the_token_is_not_in_the_intake_command() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(CONFIG);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        inbox_intake_telegram::save(&file, &Token::new("123:SECRET".into()), &[77]).unwrap();
+        let command = intake_command(&file).unwrap();
+        let words: Vec<&str> = std::iter::once(command.program())
+            .chain(command.args().iter().map(String::as_str))
+            .collect();
+        let file = file.to_str().unwrap();
+        assert_eq!(
+            words,
+            ["godel", "inbox", "intake", "telegram", "--config", file]
+        );
+        assert!(command.vars().is_empty());
+        let published = serde_json::to_string(&command).unwrap();
+        assert!(!published.contains("SECRET"), "{published}");
+    }
+
+    #[test]
+    fn the_intake_is_the_plain_process_under_the_root_labelled_inbox() {
+        let process = |path: &str, label: &str, kind| workspaces::Process {
+            path: Path::parse(path).unwrap(),
+            label: workspaces::Label::parse(label).unwrap(),
+            command: workspaces::Command::new("sleep"),
+            status: workspaces::Status::Running,
+            kind,
+            folder: workspaces::Folder::parse("/").unwrap(),
+        };
+        let plain = workspaces::Kind::Plain;
+        let tree = [
+            process("/a1", "notes", plain),
+            process("/p1/b2", "inbox", plain),
+            process("/c3", "inbox", workspaces::Kind::Session),
+        ];
+        assert_eq!(intake_in(&tree), None);
+        let tree = [tree[0].clone(), process("/d4", "inbox", plain)];
+        assert_eq!(intake_in(&tree), Some(Path::parse("/d4").unwrap()));
     }
 
     /// A message update from `chat` saying `text`.
@@ -679,6 +767,8 @@ mod tests {
         .unwrap();
         let said = String::from_utf8(out).unwrap();
         assert!(said.contains("/start c0de"), "{said}");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         let (config, _) = inbox_intake_telegram::load(&file).unwrap();
         let confirmed = confirmed.lock().unwrap().clone();
         (config.chats().to_vec(), confirmed)
