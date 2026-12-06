@@ -18,11 +18,11 @@ use workspaces::{
     Refused, Size, Status,
 };
 
-use super::chrome::{MENU_ITEMS, Press, Spot, screen_top, spot};
+use super::chrome::{MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
     Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
-    Retry, Selection, TermSize, Tree, Wait, viewed_arrangement,
+    Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -160,7 +160,16 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             return (model, fx);
         }
         Input::Tick(now) => {
+            model.now = now;
             on_tick(&mut model, now, &mut fx);
+            model.flashes.retain(|_, until| *until > now);
+            model.toast.take_if(|toast| toast.until <= now);
+            // A wake due is what shows with time: drawn again.
+            if model.woken.is_some_and(|due| due <= now) {
+                model.woken = None;
+                fx.push(Effect::Draw);
+            }
+            wake(&mut model, &mut fx);
             return (model, fx);
         }
     }
@@ -169,11 +178,135 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     }
     if !model.news.is_empty() {
         let news = std::mem::take(&mut model.news);
+        toast_news(&mut model, &news);
         fx.push(Effect::Notify(nudge_text(&model, &news)));
+    }
+    for path in std::mem::take(&mut model.fetching) {
+        fx.push(Effect::Call(Op::LatestReport(path)));
     }
     look(&mut model);
     fx.push(Effect::Draw);
+    wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// How long a row flashes after it changes, in milliseconds.
+const FLASH_MS: u64 = 1500;
+/// How long a toast shows, in milliseconds.
+const TOAST_MS: u64 = 4000;
+
+/// The row of `path` flashes from now.
+fn flash(model: &mut Model, path: &Path) {
+    model
+        .flashes
+        .insert(path.clone(), model.now.saturating_add(FLASH_MS));
+}
+
+/// `text` toasts from now, in place of any toast before; `about` is the
+/// session whose news it is.
+fn toast(model: &mut Model, text: String, about: Option<Path>) {
+    let until = model.now.saturating_add(TOAST_MS);
+    model.toast = Some(Toast { text, until, about });
+}
+
+/// The step's news toasts, as the nudge tells it, but for the sessions drawn
+/// as a pane in the tab shown, which the user sees; of several, the last.
+fn toast_news(model: &mut Model, news: &[(Path, Activity)]) {
+    let drawn = model.layout().map(|l| l.drawn).unwrap_or_default();
+    let told = news
+        .iter()
+        .rev()
+        .find(|(path, _)| !drawn.iter().any(|(d, _)| d == path));
+    let Some((path, activity)) = told else {
+        return;
+    };
+    let name = model.label_of(path);
+    let text = match (activity, model.waiting_on(path)) {
+        (Activity::Waiting, Some(tool)) => format!("{name} asks: {tool}"),
+        (Activity::Done, _) => format!("{name} finished"),
+        (Activity::Failed, _) => format!("{name} failed"),
+        (other, _) => format!("{name} {}", other.words()),
+    };
+    toast(model, text, Some(path.clone()));
+}
+
+/// The toast of a process started: a session's says its agent, the word
+/// after `godel bridge`, and its folder.
+fn started_text(model: &Model, process: &Process) -> String {
+    let label = &process.label;
+    if process.kind != Kind::Session {
+        return format!("started {label}");
+    }
+    let command = &process.command;
+    let agent = match command.args() {
+        [bridge, agent, ..] if command.program() == "godel" && bridge == "bridge" => agent,
+        _ => command.program(),
+    };
+    let folder = model.tilde(&process.folder);
+    format!("started {label} \u{b7} {agent} \u{b7} {folder}")
+}
+
+/// An hour, in milliseconds: an age this old changes its text each hour.
+const HOUR: u64 = 3_600_000;
+/// A day, in milliseconds: an age this old changes its text each day.
+const DAY: u64 = 24 * HOUR;
+
+/// How long until something the panel shows changes with time: a frame of
+/// the spinner while a shown row is working, else until the youngest shown
+/// age's text changes; none while nothing shown does. A
+/// row is shown while the panel is and the row is among its lines that fit.
+pub(crate) fn wake_after(model: &Model) -> Option<u64> {
+    let ends = |until: u64| until.saturating_sub(model.now);
+    let mut soonest: Option<u64> = model.toast.as_ref().map(|t| t.until).map(ends);
+    if model.panel_width() == 0 {
+        return soonest.filter(|ms| *ms > 0);
+    }
+    for line in panel_rows(model) {
+        let PanelLine::Row(path, _) = line else {
+            continue;
+        };
+        let spins = model.activity(&path) == Some(Activity::Working)
+            || model.is_project(&path)
+                && model
+                    .rollup(&path)
+                    .is_some_and(|(a, _)| a == Activity::Working);
+        let ages = model.activity(&path).is_some_and(|a| a != Activity::Idle);
+        let flash = model.flash_end(&path).map(ends);
+        let ms = if spins {
+            Some(mux::SPIN_MS)
+        } else if ages {
+            model.age(&path).map(|age| match age {
+                0..5000 => 5000 - age,
+                5000..60_000 => 1000 - age % 1000,
+                60_000..HOUR => 60_000 - age % 60_000,
+                HOUR..DAY => HOUR - age % HOUR,
+                _ => DAY - age % DAY,
+            })
+        } else {
+            None
+        };
+        for ms in [ms, flash] {
+            soonest = match (soonest, ms) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+    }
+    soonest.filter(|ms| *ms > 0)
+}
+
+/// Asks for a tick when something shown changes with time, unless a wake
+/// due no later is already asked.
+fn wake(model: &mut Model, fx: &mut Vec<Effect>) {
+    let Some(ms) = wake_after(model) else {
+        return;
+    };
+    let at = model.now.saturating_add(ms);
+    if model.woken.is_some_and(|due| due > model.now && due <= at) {
+        return;
+    }
+    model.woken = Some(at);
+    fx.push(Effect::Wake(ms));
 }
 
 /// The size a process in `area` is asked to have: the area's, clamped to
@@ -433,6 +566,10 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             model.shown = Some(tab);
         }
         Spot::Fold(row) => toggle_fold(model, row),
+        Spot::Summary => {
+            model.mode = Mode::Work;
+            jump(model, fx);
+        }
         Spot::Row(row) => {
             model.mode = Mode::Work;
             if let Some(selected) = model.rows().iter().position(|p| *p == row) {
@@ -1120,10 +1257,11 @@ fn runs_again(old: Option<&Process>, new: &Process) -> bool {
         && old.is_some_and(|o| matches!(o.status, Status::Exited(_) | Status::Saved))
 }
 
-/// What was pending, if the tree now shows it.
+/// What was pending, if the tree now shows it: its row flashes.
 fn arrive(model: &mut Model) {
-    if model.pending.as_ref().is_some_and(|p| model.tree.holds(p)) {
-        model.arrived = model.pending.take();
+    if let Some(path) = model.pending.take_if(|p| model.tree.holds(p)) {
+        flash(model, &path);
+        model.arrived = Some(path);
     }
 }
 
@@ -1219,6 +1357,10 @@ fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
 }
 
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
+    if let Op::LatestReport(path) = &op {
+        report_answered(model, path, &reply);
+        return;
+    }
     // An open refused or failed shows nothing later.
     if let Op::Open(tab) = &op
         && !matches!(reply, Reply::Value(_))
@@ -1243,18 +1385,33 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             // there, and a session is seated in its project's, which shows.
             // None: the call made nothing.
             let made = match &op {
-                Op::Start { kind, .. } => Some(
-                    serde_json::from_value::<Process>(value.clone())
-                        .map(|p| (p.path, (*kind == Kind::Session).then_some(Made::Session))),
-                ),
-                Op::Make { .. } => Some(
-                    serde_json::from_value::<Project>(value.clone())
-                        .map(|p| (p.path, Some(Made::Project))),
-                ),
+                Op::Start { kind, .. } => {
+                    Some(serde_json::from_value::<Process>(value.clone()).map(|p| {
+                        let text = started_text(model, &p);
+                        (
+                            p.path,
+                            (*kind == Kind::Session).then_some(Made::Session),
+                            text,
+                        )
+                    }))
+                }
+                Op::Make { .. } => {
+                    Some(serde_json::from_value::<Project>(value.clone()).map(|p| {
+                        let folder = model.tilde(&p.folder);
+                        let text = format!("made {} \u{b7} {folder}", p.label);
+                        (p.path, Some(Made::Project), text)
+                    }))
+                }
                 _ => None,
             };
+            match &op {
+                Op::End(path) => toast(model, format!("ended {}", model.label_of(path)), None),
+                Op::Rename { label, .. } => toast(model, format!("renamed to {label}"), None),
+                _ => {}
+            }
             match made {
-                Some(Ok((path, made))) => {
+                Some(Ok((path, made, text))) => {
+                    toast(model, text, None);
                     match made {
                         Some(Made::Project) => show(model, path.clone(), fx),
                         Some(Made::Session) => {
@@ -1330,6 +1487,35 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
     }
 }
 
+/// The hub answered `latest` of the report of the session at `path`: its
+/// summary is kept while the session is still done and unseen, its done not
+/// owing the report, and the report not at or before its turn's start.
+/// Anything else, a value that is no report's, a refusal or a failure, says
+/// nothing:
+/// the detail line is a nicety, and the view works without the hub.
+fn report_answered(model: &mut Model, path: &Path, reply: &Reply) {
+    let done = model.activity(path) == Some(Activity::Done)
+        && model.is_unseen(path)
+        && !model.unreported.contains(path);
+    let entry = match reply {
+        Reply::Value(entry) => entry,
+        Reply::Refused(_) | Reply::Failed(_) | Reply::Mismatched => return,
+    };
+    let seq = entry.get("seq").and_then(serde_json::Value::as_u64);
+    let older = match (model.turns.get(path), seq) {
+        (Some(turn), Some(seq)) => seq <= turn.0,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let summary = entry
+        .get("value")
+        .and_then(|v| v.get("summary"))
+        .filter(|_| !older);
+    if let Some(summary) = summary.and_then(serde_json::Value::as_str).filter(|_| done) {
+        model.summaries.insert(path.clone(), summary.to_string());
+    }
+}
+
 /// The workspaces refusal the frontend acts on that wire names `name`, by the
 /// name workspaces' own contract gives it.
 fn workspaces_refusal(name: &str) -> Option<Refused> {
@@ -1389,6 +1575,7 @@ fn said(model: &Model, op: &Op) -> String {
         Op::Send { path, .. } => format!("send to {}", l(path)),
         Op::Resize { path, .. } => format!("resize {}", l(path)),
         Op::Attach(p) => format!("attach {}", l(p)),
+        Op::LatestReport(p) => format!("the report of {}", l(p)),
     }
 }
 
@@ -1680,7 +1867,13 @@ fn on_heard(model: &mut Model, event: hub::Event) {
     let (owner, heard) = match event {
         hub::Event::Published { topic, entry } if is_status(&topic) => (
             topic.owner,
-            Activity::read(&entry.value).map(|a| (a, entry.time)),
+            Activity::read(&entry.value).map(|activity| Stated {
+                activity,
+                time: entry.time,
+                starts: Activity::starts_turn(&entry.value).then_some(entry.seq),
+                waiting_on: Activity::waiting_on(&entry.value),
+                owes_report: Activity::owes_report(&entry.value),
+            }),
         ),
         hub::Event::Removed { topic, .. } if is_status(&topic) => (topic.owner, None),
         hub::Event::Live(_) => {
@@ -1694,9 +1887,15 @@ fn on_heard(model: &mut Model, event: hub::Event) {
             let owners: BTreeSet<&Path> = held.keys().chain(heard.keys()).collect();
             for owner in owners {
                 let old = held.get(owner).copied();
-                moved(model, owner, old, heard.get(owner).copied(), news);
+                turned(model, owner, heard.get(owner));
+                let new = heard.get(owner).map(|s| (s.activity, s.time));
+                moved(model, owner, old, new, news);
             }
-            model.activities = heard.into_iter().map(|(p, (a, _))| (p, a)).collect();
+            age_snapshot(model, &held, &heard);
+            model.waiting = (heard.iter())
+                .filter_map(|(p, s)| Some((p.clone(), s.waiting_on.clone()?)))
+                .collect();
+            model.activities = heard.into_iter().map(|(p, s)| (p, s.activity)).collect();
             settle_statuses(model);
             return;
         }
@@ -1710,12 +1909,69 @@ fn on_heard(model: &mut Model, event: hub::Event) {
         return;
     }
     let old = model.activities.get(&owner).copied();
-    moved(model, &owner, old, heard, true);
+    turned(model, &owner, heard.as_ref());
+    moved(
+        model,
+        &owner,
+        old,
+        heard.as_ref().map(|s| (s.activity, s.time)),
+        true,
+    );
+    match heard.as_ref().and_then(|s| s.waiting_on.clone()) {
+        Some(tool) => model.waiting.insert(owner.clone(), tool),
+        None => model.waiting.remove(&owner),
+    };
     match heard {
-        Some((activity, _)) => model.activities.insert(owner, activity),
+        Some(stated) => model.activities.insert(owner, stated.activity),
         None => model.activities.remove(&owner),
     };
     settle_statuses(model);
+}
+
+/// What a status heard of `path` says of its report: a done that owes it is
+/// kept so, and a status that starts a turn, whatever came before it, has
+/// its sequence kept, so a report at or before it, as the bridge judges one,
+/// is an older turn's.
+fn turned(model: &mut Model, path: &Path, stated: Option<&Stated>) {
+    if stated.is_some_and(|s| s.owes_report) {
+        model.unreported.insert(path.clone());
+    } else {
+        model.unreported.remove(path);
+    }
+    match stated {
+        None => {
+            model.turns.remove(path);
+        }
+        Some(Stated {
+            starts: Some(seq), ..
+        }) => {
+            model.turns.insert(path.clone(), *seq);
+        }
+        Some(_) => {}
+    }
+}
+
+/// The ages a snapshot gives, the view's clock and the hub's never compared:
+/// each session whose activity it changes, or first gives, changed as much
+/// before now as its hub time is before the newest in the snapshot; one it
+/// leaves as it was keeps its age, and one it lacks has none.
+fn age_snapshot(
+    model: &mut Model,
+    held: &std::collections::BTreeMap<Path, Activity>,
+    heard: &std::collections::BTreeMap<Path, Stated>,
+) {
+    let newest = heard.values().map(|s| s.time.0).max().unwrap_or(0);
+    let now = signed(model.now);
+    model.changed.retain(|path, _| heard.contains_key(path));
+    for (path, stated) in heard {
+        if held.get(path) == Some(&stated.activity) && model.changed.contains_key(path) {
+            continue;
+        }
+        let older = newest.saturating_sub(stated.time.0) / 1_000_000;
+        model
+            .changed
+            .insert(path.clone(), now.saturating_sub(older));
+    }
 }
 
 /// The session at `path` went from `old` to `new`, heard at the hub's time
@@ -1731,8 +1987,15 @@ fn moved(
 ) {
     let activity = new.map(|(a, _)| a);
     if old != activity {
+        if news && activity.is_some() {
+            flash(model, path);
+        }
         model.unseen.remove(path);
         model.owed.remove(path);
+        match activity {
+            Some(_) => model.changed.insert(path.clone(), signed(model.now)),
+            None => model.changed.remove(path),
+        };
     }
     let Some((activity, time)) = new.filter(|_| news && is_news(old, activity)) else {
         return;
@@ -1760,6 +2023,9 @@ fn tell(model: &mut Model, path: &Path, activity: Activity, time: hub::Time) {
     if matches!(activity, Activity::Done | Activity::Failed) {
         model.unseen.insert(path.clone());
     }
+    if activity == Activity::Done && !model.unreported.contains(path) {
+        model.fetching.push(path.clone());
+    }
     let key = (path.clone(), activity);
     let recent = model
         .nudged
@@ -1786,6 +2052,13 @@ fn settle_statuses(model: &mut Model) {
         model.activities.remove(path);
         model.unseen.remove(path);
         model.owed.remove(path);
+        model.changed.remove(path);
+        model.waiting.remove(path);
+        model.summaries.remove(path);
+        model.unreported.remove(path);
+        model.turns.remove(path);
+        model.flashes.remove(path);
+        model.toast.take_if(|t| t.about.as_ref() == Some(path));
         model.nudged.retain(|(p, _), _| p != path);
     }
     let due: Vec<(Path, hub::Time)> = (model.owed.iter())
@@ -1836,11 +2109,14 @@ fn looked_at(model: &Model, path: &Path) -> bool {
     model.focus() == Some(path)
 }
 
-/// The focus of the tab shown is seen.
+/// The focus of the tab shown is seen, and a summary kept for a session no
+/// longer unseen goes.
 fn look(model: &mut Model) {
     if let Some(focus) = model.focus().cloned() {
         model.unseen.remove(&focus);
     }
+    let unseen = &model.unseen;
+    model.summaries.retain(|path, _| unseen.contains(path));
 }
 
 /// Goes to the next session that calls the user, after the focus in label

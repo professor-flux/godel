@@ -9,7 +9,7 @@ mod port;
 mod resize;
 mod view;
 
-pub use activity::{Activity, is_news, standing};
+pub use activity::{Activity, SPIN_MS, SPINNER, is_news, standing};
 pub use arrange::{
     Arrangement, Direction, Float, Split, Weight, adopt, beside, check, float, hide, move_pane,
     nudge, seat, settle, tile,

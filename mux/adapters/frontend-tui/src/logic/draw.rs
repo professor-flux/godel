@@ -8,28 +8,25 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Widget};
 use wire::Path;
-use workspaces::{Code, Kind};
+use workspaces::Code;
 
 use super::chrome::{
-    OLDER, PanelLine, Placed, float_frame, fold_mark, foot, foot_error, marked_row, not_shown,
-    panel_rows, ribbons, screen_top, tab_label, tabs, view_label, width,
+    OLDER, PanelLine, Placed, cut, detail_at, float_frame, fold_mark, foot, foot_error, foot_toast,
+    marked_row, not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label,
+    tabs, view_label, width,
 };
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
 const EMPTY_ROOT: &str = "Ctrl+Space, then w: new project";
 const EMPTY: &str = "Ctrl+Space, then a: new session";
-/// A session's mark in the panel.
-const SESSION: &str = "\u{25c6} ";
-/// The panel's mark of a row whose rows show.
-const OPEN: &str = "\u{25be} ";
-/// The panel's mark of a row whose rows are folded.
-const FOLDED: &str = "\u{25b8} ";
 /// The line between tiled panes and at the panel's edge.
 const UPRIGHT: &str = "\u{2502}";
 /// The colour of godel's own lines and keys: one of the terminal's own.
 const QUIET: Color = Color::DarkGray;
 const ACCENT: Color = Color::Cyan;
+/// The background of a panel row that just changed.
+const FLASH: Color = QUIET;
 /// A ribbon on the tab line and the foot: its bright part, the rest, and a key
 /// on the rest.
 const BRIGHT: Style = Style::new()
@@ -260,20 +257,21 @@ fn tab_line(model: &Model, buf: &mut Buffer, screen: Rect) {
     }
 }
 
-/// The panel: the tree, the row marked bright, or reversed while keys move it,
-/// and the line at its edge.
+/// The panel: the summary line, quiet, then the tree, the row marked bright,
+/// or reversed while keys move it, each row's age or rollup at its right,
+/// each detail quiet under its session's name, and the line at its edge.
 fn panel(model: &Model, buf: &mut Buffer) {
-    let width = model.panel_width();
-    if width == 0 {
+    let cols = model.panel_width();
+    if cols == 0 {
         return;
     }
     let area = model.area();
     let rows = area.rows.get();
-    let edge = Rect::new(0, area.row, width, rows);
+    let edge = Rect::new(0, area.row, cols, rows);
     for y in 0..rows {
-        put(buf, edge, width - 1, y, UPRIGHT, Style::new().fg(QUIET));
+        put(buf, edge, cols - 1, y, UPRIGHT, Style::new().fg(QUIET));
     }
-    let bounds = Rect::new(0, area.row, width.saturating_sub(1), rows);
+    let bounds = Rect::new(0, area.row, cols.saturating_sub(1), rows);
     let marked = marked_row(model);
     let moving = *model.mode() == Mode::InPanel;
     for (line, y) in panel_rows(model).into_iter().zip(0..) {
@@ -281,6 +279,17 @@ fn panel(model: &Model, buf: &mut Buffer) {
             PanelLine::Row(path, depth) => (path, depth),
             PanelLine::Older => {
                 put(buf, bounds, 0, y, OLDER, Style::new().fg(QUIET));
+                continue;
+            }
+            PanelLine::Detail(_, depth, text) => {
+                let x = detail_at(depth);
+                let text = cut(&text, bounds.width.saturating_sub(x));
+                put(buf, bounds, x, y, &text, Style::new().fg(QUIET));
+                continue;
+            }
+            PanelLine::Summary => {
+                let text = cut(&summary_text(model).unwrap_or_default(), bounds.width);
+                put(buf, bounds, 0, y, &text, Style::new().fg(QUIET));
                 continue;
             }
         };
@@ -291,37 +300,58 @@ fn panel(model: &Model, buf: &mut Buffer) {
             _ if model.is_hidden(&path) => Style::new().fg(QUIET),
             _ => Style::new(),
         };
-        if is_marked && moving {
+        // A flash lights the row, unless the keys' selection reverses it.
+        let flashes = model.flashing(&path) && !(is_marked && moving);
+        let style = if flashes { style.bg(FLASH) } else { style };
+        if is_marked && moving || flashes {
             let blank = " ".repeat(usize::from(bounds.width));
             put(buf, bounds, 0, y, &blank, style);
         }
-        let folded = model.panel().folded.contains(&path);
-        let mark = match (model.children(&path).is_empty(), folded) {
-            (true, _) => "  ",
-            (false, true) => FOLDED,
-            (false, false) => OPEN,
-        };
-        let session = model
-            .tree()
-            .get(&path)
-            .is_some_and(|p| p.kind == Kind::Session);
-        let name = model.label_of(&path);
-        let activity = model.activity(&path);
-        let sigil = match activity {
-            Some(activity) => format!("{} ", activity.glyph()),
-            None if session => SESSION.to_string(),
-            None => String::new(),
-        };
-        let indent = " ".repeat(usize::from(fold_mark(depth).start));
-        let text = format!("{indent}{mark}{sigil}{name}");
-        put(buf, bounds, 0, y, &text, style);
+        let (left, right) = row_text(model, &path, depth, bounds.width);
+        put(buf, bounds, 0, y, &left, style);
         let at = fold_mark(depth).end;
-        if let Some(activity) = activity
-            && at < bounds.width
-            && let Some(cell) = buf.cell_mut(Position::new(at, bounds.y + y))
+        // The glyph, unless a deep row's cut left it out or put its `…`
+        // there: a glyph kept always has a column after it.
+        // On the row the keys select, the glyph is the row's, so the band is
+        // whole; its shape still says the state.
+        let selected = is_marked && moving;
+        if let Some(activity) = model.activity(&path)
+            && at + 1 < width(&left)
+            && !selected
         {
-            cell.set_style(apart(activity));
+            tint_apart(buf, (at, bounds.y + y), bounds.width, activity, flashes);
         }
+        if right.is_empty() {
+            continue;
+        }
+        let x = bounds.width.saturating_sub(width(&right));
+        let quiet = if is_marked || flashes {
+            style
+        } else {
+            Style::new().fg(QUIET)
+        };
+        put(buf, bounds, x, y, &right, quiet);
+        if let Some((rolled, _)) = model.rollup(&path).filter(|_| model.is_project(&path))
+            && !selected
+        {
+            tint_apart(buf, (x, bounds.y + y), bounds.width, rolled, flashes);
+        }
+    }
+}
+
+/// Sets the glyph at (`x`, `y`), inside a panel `cols` wide, apart from its
+/// row in `activity`'s colour, on the flash's background while its row
+/// flashes.
+fn tint_apart(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, activity: Activity, lit: bool) {
+    let style = if lit {
+        apart(activity).bg(FLASH)
+    } else {
+        apart(activity)
+    };
+    if x < cols
+        && let Some(cell) = buf.cell_mut(Position::new(x, y))
+    {
+        cell.set_style(style);
     }
 }
 
@@ -452,7 +482,7 @@ fn pane_cursor(pane: &Pane, area: &Area) -> Option<(u16, u16)> {
     (row < area.rows.get() && col < area.cols.get()).then(|| (area.col + col, area.row + row))
 }
 
-/// The foot bar: what the mode asks or the last error at the left, and the
+/// The foot bar: what the mode asks, the last error or a toast at the left, and the
 /// keys the mode accepts where `chrome` places them, which win when there is
 /// not room for both. Returns where the cursor goes when the user is typing a
 /// line, unless the keys take every column.
@@ -508,6 +538,9 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
     // An error outranks the words, which give way first.
     match (foot_error(model), typed) {
         (Some(error), _) => put(buf, screen, 0, y, error, Style::new().fg(Color::Red)),
+        (None, None) if let Some(toast) = foot_toast(model) => {
+            put(buf, screen, 0, y, toast, Style::new().fg(ACCENT));
+        }
         // A line too long for the room shows its end, where the cursor is,
         // before a column kept for the cursor; the label gives up its end
         // to it but keeps up to half the room, and is cut by the keys while

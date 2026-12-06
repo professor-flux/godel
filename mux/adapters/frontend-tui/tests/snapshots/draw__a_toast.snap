@@ -1,0 +1,19 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+assertion_line: 1253
+expression: "shown(&model, 12, 80)"
+---
+" main   dev                                                                     "
+"  /                    │                                                        "
+"▾ dev                  │                                                        "
+"    ◆ claude-2         │                                                        "
+"    ◆ feature-a        │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"started claude-2 · claude · ~/shop-api   Ctrl+Space  menu  w a s l p f c t n z m"
+
+cursor: 24,1

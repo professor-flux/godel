@@ -3,6 +3,15 @@
 
 use serde_json::Value;
 
+/// The working spinner's frames, in order.
+pub const SPINNER: [&str; 10] = [
+    "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}", "\u{2827}",
+    "\u{2807}", "\u{280f}",
+];
+
+/// How long each spinner frame shows, in milliseconds: 8 a second.
+pub const SPIN_MS: u64 = 125;
+
 /// What a session is doing, as its own status says; declared from the least
 /// urgent to the most, so the order is the urgency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -33,6 +42,29 @@ impl Activity {
         }
     }
 
+    /// The tool a waiting status says the session waits on: its
+    /// `waiting_on`; none for any other state, or when it names none.
+    pub fn waiting_on(status: &Value) -> Option<String> {
+        if Activity::read(status)? != Activity::Waiting {
+            return None;
+        }
+        Some(status.get("waiting_on")?.as_str()?.to_string())
+    }
+
+    /// Whether a done status says the turn owes the report it did not send:
+    /// its `report` is `missing`; false for any other state.
+    pub fn owes_report(status: &Value) -> bool {
+        Activity::read(status) == Some(Activity::Done)
+            && status.get("report").and_then(Value::as_str) == Some("missing")
+    }
+
+    /// Whether a working status starts a turn: its `worked` is false, which
+    /// the bridge publishes only on a prompt; false for any other state.
+    pub fn starts_turn(status: &Value) -> bool {
+        Activity::read(status) == Some(Activity::Working)
+            && status.get("worked").and_then(Value::as_bool) == Some(false)
+    }
+
     /// Its mark: one character, its own, read without colour.
     pub fn glyph(self) -> &'static str {
         match self {
@@ -42,6 +74,13 @@ impl Activity {
             Activity::Failed => "\u{2717}",
             Activity::Waiting => "!",
         }
+    }
+
+    /// The frame of the working spinner at `now_ms`: a braille dot pattern
+    /// of [`SPINNER`], one each [`SPIN_MS`] milliseconds.
+    pub fn spinner(now_ms: u64) -> &'static str {
+        let at = (now_ms / SPIN_MS) % SPINNER.len() as u64;
+        SPINNER[usize::try_from(at).unwrap_or(0)]
     }
 
     /// What it says of the session to the user.

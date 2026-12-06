@@ -102,6 +102,8 @@ pub enum Op {
     },
     /// Workspaces' `attach`.
     Attach(Path),
+    /// The hub's `latest` of the `report` this session owns.
+    LatestReport(Path),
 }
 
 /// What an [`Op`] answered.
@@ -490,9 +492,9 @@ pub struct Model {
     /// The sessions the tree showed running when the statuses were last
     /// settled; one that leaves it has stopped.
     pub(crate) running: BTreeSet<Path>,
-    /// The activities a subscription is sending, each with the hub's time of
-    /// it, until it is `Live`; none while it is live.
-    pub(crate) hearing: Option<BTreeMap<Path, (Activity, hub::Time)>>,
+    /// The statuses a subscription is sending, until it is `Live`; none
+    /// while it is live.
+    pub(crate) hearing: Option<BTreeMap<Path, Stated>>,
     /// Whether a subscription has been live: its first snapshot is no news.
     pub(crate) listened: bool,
     /// The sessions whose done or failed came while the user was not looking
@@ -505,6 +507,62 @@ pub struct Model {
     pub(crate) nudged: BTreeMap<(Path, Activity), hub::Time>,
     /// The news this step heard, nudged once at its end.
     pub(crate) news: Vec<(Path, Activity)>,
+    /// The view's clock, in milliseconds: the last `Input::Tick`'s.
+    pub(crate) now: u64,
+    /// When, on the view's clock, each session's activity last changed; it
+    /// may be before the clock began, for one aged from the first snapshot.
+    pub(crate) changed: BTreeMap<Path, i64>,
+    /// The tool each waiting session waits on, when its status names one.
+    pub(crate) waiting: BTreeMap<Path, String>,
+    /// The time, on the view's clock, a wake asked for is due, until a tick
+    /// at or past it comes, so wakes never stack.
+    pub(crate) woken: Option<u64>,
+    /// The summary of the latest report of each session done and unseen,
+    /// once the hub answered it.
+    pub(crate) summaries: BTreeMap<Path, String>,
+    /// The sessions this step heard turn done unseen, whose latest report is
+    /// asked for at its end.
+    pub(crate) fetching: Vec<Path>,
+    /// The sessions whose done status says the turn owes its report.
+    pub(crate) unreported: BTreeSet<Path>,
+    /// The hub's sequence of the status each session's turn began with, when
+    /// heard: a report at or before it is an older turn's.
+    pub(crate) turns: BTreeMap<Path, hub::Seq>,
+    /// The time, on the view's clock, each row's flash ends.
+    pub(crate) flashes: BTreeMap<Path, u64>,
+    /// The toast at the foot, until it ends or a newer replaces it.
+    pub(crate) toast: Option<Toast>,
+    /// The user's home folder, shown as `~` in a toast.
+    pub(crate) user_home: Option<String>,
+}
+
+/// A short message at the foot that acknowledges what happened.
+#[derive(Clone, Debug)]
+pub(crate) struct Toast {
+    pub(crate) text: String,
+    /// The time, on the view's clock, it ends.
+    pub(crate) until: u64,
+    /// The session whose news it tells, which takes it along if it stops.
+    pub(crate) about: Option<Path>,
+}
+
+/// A session's status as the hub's subscription sent it.
+#[derive(Clone, Debug)]
+pub(crate) struct Stated {
+    pub(crate) activity: Activity,
+    /// The hub's time of it.
+    pub(crate) time: hub::Time,
+    /// The hub's sequence of it, when it starts a turn.
+    pub(crate) starts: Option<hub::Seq>,
+    /// Whether it is a done that owes its report.
+    pub(crate) owes_report: bool,
+    /// The tool it waits on, when it is waiting and names one.
+    pub(crate) waiting_on: Option<String>,
+}
+
+/// `ms` on the view's clock as a signed time, to compare with `changed`.
+pub(crate) fn signed(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
 impl Model {
@@ -553,7 +611,59 @@ impl Model {
             owed: BTreeMap::new(),
             nudged: BTreeMap::new(),
             news: Vec::new(),
+            now: 0,
+            changed: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            woken: None,
+            summaries: BTreeMap::new(),
+            fetching: Vec::new(),
+            unreported: BTreeSet::new(),
+            turns: BTreeMap::new(),
+            flashes: BTreeMap::new(),
+            toast: None,
+            user_home: None,
         }
+    }
+
+    /// The model with `home` as the user's home folder, which a toast shows
+    /// as `~`; the edges read it, since the logic reads no environment.
+    pub fn with_user_home(mut self, home: Option<String>) -> Model {
+        self.user_home = home.filter(|h| !h.is_empty() && h != "/");
+        self
+    }
+
+    /// `folder` as a toast says it: under the user's home folder, from `~`.
+    pub(crate) fn tilde(&self, folder: &Folder) -> String {
+        let text = folder.as_path().display().to_string();
+        let Some(home) = &self.user_home else {
+            return text;
+        };
+        match text.strip_prefix(home.trim_end_matches('/')) {
+            Some("") => "~".to_string(),
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => text,
+        }
+    }
+
+    /// The toast's text, until it ends.
+    pub fn toast(&self) -> Option<&str> {
+        let toast = self.toast.as_ref().filter(|t| t.until > self.now)?;
+        Some(&toast.text)
+    }
+
+    /// Whether the panel row of `path` flashes now.
+    pub fn flashing(&self, path: &Path) -> bool {
+        self.flash_end(path).is_some_and(|until| until > self.now)
+    }
+
+    /// When the flash of the panel row of `path` ends: its own, or, while
+    /// the row is folded, that of a row folded away under it, the latest.
+    pub(crate) fn flash_end(&self, path: &Path) -> Option<u64> {
+        let folded = self.panel.folded.contains(path);
+        (self.flashes.iter())
+            .filter(|(flashed, _)| *flashed == path || folded && flashed.is_below(path))
+            .map(|(_, until)| *until)
+            .max()
     }
 
     /// The view's name.
@@ -773,6 +883,36 @@ impl Model {
         self.activities.get(path).copied()
     }
 
+    /// The view's clock, in milliseconds: the time the last `Input::Tick`
+    /// brought.
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// How long ago, in milliseconds on the view's clock, the activity of
+    /// the session at `path` last changed; none while it has no activity.
+    pub fn age(&self, path: &Path) -> Option<u64> {
+        self.activity(path)?;
+        let changed = *self.changed.get(path)?;
+        Some(u64::try_from(signed(self.now).saturating_sub(changed)).unwrap_or(0))
+    }
+
+    /// The tool the session at `path` waits on, while it is waiting and its
+    /// status names one.
+    pub fn waiting_on(&self, path: &Path) -> Option<&str> {
+        (self.activity(path)? == Activity::Waiting)
+            .then(|| self.waiting.get(path).map(String::as_str))
+            .flatten()
+    }
+
+    /// The summary of the latest report of the session at `path`, while it
+    /// is done and unseen and the hub has answered with one.
+    pub fn summary(&self, path: &Path) -> Option<&str> {
+        let done = self.activity(path) == Some(Activity::Done) && self.is_unseen(path);
+        done.then(|| self.summaries.get(path).map(String::as_str))
+            .flatten()
+    }
+
     /// Whether the session at `path` is done or failed, and the user has not
     /// looked at it since.
     pub fn is_unseen(&self, path: &Path) -> bool {
@@ -782,12 +922,36 @@ impl Model {
     /// The mark of `tab`: the most urgent standing of the sessions whose home
     /// tab it is; none when none has an activity.
     pub fn tab_activity(&self, tab: &Path) -> Option<Activity> {
-        self.tree
-            .processes
-            .keys()
-            .filter(|path| self.home(path) == *tab)
-            .filter_map(|path| Some(standing(self.activity(path)?, !self.is_unseen(path))))
-            .max()
+        self.rollup(tab).map(|(activity, _)| activity)
+    }
+
+    /// The standing of each marked session.
+    fn standings(&self) -> impl Iterator<Item = (&Path, Activity)> {
+        (self.tree.processes.keys())
+            .filter_map(|path| Some((path, standing(self.activity(path)?, !self.is_unseen(path)))))
+    }
+
+    /// What a project's row says of its sessions: the most urgent standing
+    /// of the marked sessions whose home tab it is, and how many share it;
+    /// none when none has an activity.
+    pub fn rollup(&self, project: &Path) -> Option<(Activity, usize)> {
+        let standings: Vec<Activity> = (self.standings())
+            .filter(|(path, _)| self.home(path) == *project)
+            .map(|(_, standing)| standing)
+            .collect();
+        let top = standings.iter().max().copied()?;
+        Some((top, standings.iter().filter(|s| **s == top).count()))
+    }
+
+    /// How many marked sessions need the user, waiting or done or failed
+    /// unseen, and how many are working.
+    pub fn needing(&self) -> (usize, usize) {
+        self.standings()
+            .fold((0, 0), |(need, work), (_, standing)| match standing {
+                s if s.calls() => (need + 1, work),
+                Activity::Working => (need, work + 1),
+                _ => (need, work),
+            })
     }
 
     /// The tab shown.

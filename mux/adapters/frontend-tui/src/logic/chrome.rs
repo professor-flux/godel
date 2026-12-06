@@ -5,11 +5,13 @@
 use std::ops::Range;
 
 use crossterm::event::KeyCode;
-use mux::{Area, Edge};
+use mux::{Activity, Area, Edge};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Borders;
 use wire::Path;
+
+use workspaces::Kind;
 
 use super::model::{Field, Mode, Model, Pane, PaneState};
 
@@ -191,12 +193,24 @@ pub fn foot_error(model: &Model) -> Option<&str> {
     }
 }
 
+/// The toast the foot shows: in `Work`, while no error is shown.
+pub fn foot_toast(model: &Model) -> Option<&str> {
+    let work = *model.mode() == Mode::Work && foot_error(model).is_none();
+    work.then(|| model.toast()).flatten()
+}
+
+/// What the foot says at its left that the keys go beside: an error, or
+/// else a toast.
+fn foot_note(model: &Model) -> Option<&str> {
+    foot_error(model).or_else(|| foot_toast(model))
+}
+
 /// The foot's items on a terminal `cols` wide: every item not optional, those
 /// optional that fit after the words of the rest, in order, and the words of as many of the leading ones as there is
-/// room for: from the left edge, or against the right beside an error, a line
-/// or a confirmation.
+/// room for: from the left edge, or against the right beside an error or a
+/// toast, a blank kept between, a line or a confirmation.
 pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
-    let room = cols.saturating_sub(foot_error(model).map_or(0, width));
+    let room = cols.saturating_sub(foot_note(model).map_or(0, |note| width(note) + 1));
     let columns =
         |item: &Item, worded| -> u16 { ribbons(item, worded).iter().map(|text| width(text)).sum() };
     let alone = |item: &Item| columns(item, false);
@@ -239,7 +253,7 @@ pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
         .collect();
     let total: u16 = placed.iter().map(|p| p.width).sum();
     let beside =
-        foot_error(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
+        foot_note(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
     let mut x = if beside {
         cols.saturating_sub(total)
     } else {
@@ -306,8 +320,14 @@ pub fn marked_row(model: &Model) -> Option<Path> {
 /// A line of the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelLine {
+    /// How many sessions need the user and how many work, at the top while
+    /// any does: a click on it is `Jump`.
+    Summary,
     /// A row, and how many rows it lies under.
     Row(Path, usize),
+    /// What the session of the row above, as deep, needs from the user; a
+    /// click on it is a click on that row.
+    Detail(Path, usize, String),
     /// The heading over what an older build kept directly under `/`, which
     /// is no row: it is not selected, and a click on it does nothing.
     Older,
@@ -316,9 +336,22 @@ pub enum PanelLine {
 /// The heading over what an older build kept.
 pub const OLDER: &str = "older";
 
-/// The panel's lines that fit, from the first shown: the rows, with the
-/// heading before the first an older build kept; they scroll just enough to
-/// keep the marked row in view.
+/// The summary line's text: `{n} need you · {m} working`, either half left
+/// out at nought; none when both are.
+pub fn summary_text(model: &Model) -> Option<String> {
+    let (need, work) = model.needing();
+    let halves: Vec<String> = [(need, "need you"), (work, "working")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, words)| format!("{n} {words}"))
+        .collect();
+    (!halves.is_empty()).then(|| halves.join(" \u{b7} "))
+}
+
+/// The panel's lines that fit, from the first shown: the summary line at the
+/// top while there is one and room for a row under it, then the rows, with
+/// the heading before the first an older build kept; the rows scroll just
+/// enough to keep the marked row in view, under the summary line.
 pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
     let mut lines = Vec::new();
     let mut headed = false;
@@ -327,15 +360,143 @@ pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
             headed = true;
             lines.push(PanelLine::Older);
         }
-        lines.push(PanelLine::Row(path, depth));
+        let detail = detail_text(model, &path);
+        lines.push(PanelLine::Row(path.clone(), depth));
+        if let Some(detail) = detail {
+            lines.push(PanelLine::Detail(path, depth, detail));
+        }
     }
     let height = usize::from(model.area().rows.get());
+    let summary = height > 1 && summary_text(model).is_some();
+    let height = height - usize::from(summary);
     let marked = marked_row(model);
     let at = lines
         .iter()
         .position(|line| matches!(line, PanelLine::Row(path, _) if Some(path) == marked.as_ref()));
     let top = at.unwrap_or(0).saturating_sub(height - 1);
-    lines.into_iter().skip(top).take(height).collect()
+    let rows = lines.into_iter().skip(top).take(height);
+    summary
+        .then_some(PanelLine::Summary)
+        .into_iter()
+        .chain(rows)
+        .collect()
+}
+
+/// What a session needs from the user, said under its row: waiting,
+/// `asks: <tool>`; failed unseen, `failed: API error`; done unseen, its
+/// latest report's summary once the hub gave it; none for any other.
+pub fn detail_text(model: &Model, path: &Path) -> Option<String> {
+    let unseen = model.is_unseen(path);
+    match model.activity(path)? {
+        Activity::Waiting => Some(format!("asks: {}", model.waiting_on(path)?)),
+        Activity::Failed if unseen => Some("failed: API error".to_string()),
+        Activity::Done => model.summary(path).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The first column of a detail line under a row `depth` deep: two past
+/// the row's sigil, under its name.
+pub fn detail_at(depth: usize) -> u16 {
+    fold_mark(depth).end.saturating_add(2)
+}
+
+/// A session's mark in the panel while it has no activity.
+pub const SESSION: &str = "\u{25c6} ";
+/// The panel's mark of a row whose rows show.
+pub const OPEN: &str = "\u{25be} ";
+/// The panel's mark of a row whose rows are folded.
+pub const FOLDED: &str = "\u{25b8} ";
+
+/// The glyph of `activity` in the panel: working spins on the view's clock.
+pub fn panel_glyph(model: &Model, activity: Activity) -> &'static str {
+    match activity {
+        Activity::Working => Activity::spinner(model.now()),
+        other => other.glyph(),
+    }
+}
+
+/// A panel row as drawn, in `cols` columns: at the left its indent, fold
+/// mark, sigil and name; at the right a session's age, unless idle, or a
+/// project's rollup, as `{glyph} {count}`; a blank between, and the name cut
+/// with `…` so both fit.
+pub fn row_text(model: &Model, path: &Path, depth: usize, cols: u16) -> (String, String) {
+    let mark = match (
+        model.children(path).is_empty(),
+        model.panel().folded.contains(path),
+    ) {
+        (true, _) => "  ",
+        (false, true) => FOLDED,
+        (false, false) => OPEN,
+    };
+    let session = model
+        .tree()
+        .get(path)
+        .is_some_and(|p| p.kind == Kind::Session);
+    let activity = model.activity(path);
+    let sigil = match activity {
+        Some(activity) => format!("{} ", panel_glyph(model, activity)),
+        None if session => SESSION.to_string(),
+        None => String::new(),
+    };
+    let right = match (activity, model.rollup(path)) {
+        (Some(activity), _) if activity != Activity::Idle => {
+            model.age(path).map(age_text).unwrap_or_default()
+        }
+        // A calm project, its sessions idle or seen, says nothing.
+        (None, Some((rolled, count))) if model.is_project(path) && rolled != Activity::Idle => {
+            format!("{} {count}", panel_glyph(model, rolled))
+        }
+        _ => String::new(),
+    };
+    let indent = " ".repeat(usize::from(fold_mark(depth).start));
+    let left = format!("{indent}{mark}{sigil}");
+    let beside = if right.is_empty() {
+        0
+    } else {
+        width(&right) + 1
+    };
+    let room = cols.saturating_sub(beside);
+    // A row so deep its indent, mark and sigil leave no room is cut too, so
+    // nothing reaches its right.
+    if width(&left) >= room {
+        return (cut(&left, room), right);
+    }
+    let name = cut(model.label_of(path), room - width(&left));
+    (format!("{left}{name}"), right)
+}
+
+/// `text` in at most `cols` columns: whole, or cut and ended with `…`.
+pub fn cut(text: &str, cols: u16) -> String {
+    if width(text) <= cols {
+        return text.to_string();
+    }
+    if cols == 0 {
+        return String::new();
+    }
+    let mut kept = String::new();
+    for c in text.chars() {
+        let longer = format!("{kept}{c}");
+        if width(&longer) + 1 > cols {
+            break;
+        }
+        kept = longer;
+    }
+    format!("{kept}\u{2026}")
+}
+
+/// An age in milliseconds as a chat list says it: `now` under 5 s, then
+/// whole seconds, minutes, hours or days, each floored, as `45s`, `2m`, `3h`
+/// or `2d`.
+pub fn age_text(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..5 => "now".to_string(),
+        5..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
 }
 
 /// The columns of the fold mark of a panel row `depth` deep: two a level in,
@@ -409,6 +570,8 @@ pub enum Spot {
     Fold(Path),
     /// The rest of a panel row.
     Row(Path),
+    /// The panel's summary line.
+    Summary,
     /// A foot item.
     Foot(Press),
     /// A process's area.
@@ -445,8 +608,12 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     if col + 1 < panel {
         let shown = panel_rows(model);
         let entry = shown.get(usize::from(row.saturating_sub(area.row)));
-        let Some(PanelLine::Row(path, depth)) = entry else {
-            return Spot::Nothing;
+        let (path, depth) = match entry {
+            Some(PanelLine::Row(path, depth)) => (path, depth),
+            Some(PanelLine::Detail(path, ..)) => return Spot::Row(path.clone()),
+            // Only while someone needs the user: `Jump` has somewhere to go.
+            Some(PanelLine::Summary) if model.needing().0 > 0 => return Spot::Summary,
+            _ => return Spot::Nothing,
         };
         let folds = !model.children(path).is_empty();
         return if folds && fold_mark(*depth).contains(&col) {

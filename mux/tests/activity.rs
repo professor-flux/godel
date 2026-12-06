@@ -119,3 +119,55 @@ fn only_a_move_into_a_call_is_news() {
     assert!(!is_news(Some(Waiting), Some(Waiting)));
     assert!(!is_news(Some(Done), None));
 }
+
+#[test]
+fn a_waiting_status_names_the_tool_it_waits_on() {
+    let waiting = json!({"state": "waiting", "waiting_on": "Bash", "worked": true});
+    assert_eq!(Activity::waiting_on(&waiting), Some("Bash".to_string()));
+    // Only a waiting one, and only a name that is text.
+    let working = json!({"state": "working", "waiting_on": "Bash"});
+    assert_eq!(Activity::waiting_on(&working), None);
+    assert_eq!(Activity::waiting_on(&json!({"state": "waiting"})), None);
+    let odd = json!({"state": "waiting", "waiting_on": 3});
+    assert_eq!(Activity::waiting_on(&odd), None);
+}
+
+#[test]
+fn a_done_status_says_whether_it_owes_its_report() {
+    let missing = json!({"state": "done", "report": "missing"});
+    assert!(Activity::owes_report(&missing));
+    assert!(!Activity::owes_report(
+        &json!({"state": "done", "report": "ok"})
+    ));
+    // Only a done one, and a done that says nothing owes nothing.
+    assert!(!Activity::owes_report(&json!({"state": "done"})));
+    let working = json!({"state": "working", "report": "missing"});
+    assert!(!Activity::owes_report(&working));
+}
+
+#[test]
+fn a_working_status_says_whether_it_starts_a_turn() {
+    let prompted = json!({"state": "working", "worked": false});
+    assert!(Activity::starts_turn(&prompted));
+    // A tool ran: the same turn goes on.
+    let ran = json!({"state": "working", "worked": true});
+    assert!(!Activity::starts_turn(&ran));
+    // Only a working one, and one that says nothing of `worked` starts none.
+    assert!(!Activity::starts_turn(&json!({"state": "working"})));
+    let waiting = json!({"state": "waiting", "waiting_on": "Bash", "worked": false});
+    assert!(!Activity::starts_turn(&waiting));
+}
+
+#[test]
+fn working_spins_through_ten_frames_eight_a_second() {
+    let frames: Vec<&str> = (0..10).map(|i| Activity::spinner(i * 125)).collect();
+    assert_eq!(frames, mux::SPINNER);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(frame.chars().count(), 1, "{frame}");
+        assert!(!frames[i + 1..].contains(frame), "{frame} twice");
+        assert!(!ALL.iter().any(|a| a.glyph() == *frame), "{frame}");
+    }
+    // Within a frame it holds, and after the last the first comes again.
+    assert_eq!(Activity::spinner(124), frames[0]);
+    assert_eq!(Activity::spinner(1250), frames[0]);
+}

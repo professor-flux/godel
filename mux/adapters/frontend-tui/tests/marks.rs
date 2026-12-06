@@ -101,6 +101,10 @@ fn status_at(owner: &str, state: &str, secs: i64) -> Input {
     Input::Heard(Heard::Published { topic, entry })
 }
 
+/// The panel's glyph for working at the view's time 0: the spinner's first
+/// frame.
+const SPIN: &str = "\u{280b}";
+
 fn live() -> Input {
     Input::Heard(Heard::Live(Seq(1)))
 }
@@ -195,10 +199,10 @@ fn a_session_shows_its_activity_in_the_panel_on_its_tab_and_on_its_pane() {
     assert!(tabs.contains(" \u{25cf} godel "), "{tabs:?}");
     let at = find(&buf, 0, 0, "!").expect("the tab's mark");
     assert_eq!(buf[(at, 0)].fg, Color::Red);
-    // Each session's row in the panel, in place of its sigil.
+    // Each session's row in the panel, in place of its sigil; working spins.
     let panel: Vec<String> = (1..10).map(|y| row(&buf, y)).collect();
     assert!(
-        panel.iter().any(|r| r.contains("\u{25cf} s1")),
+        panel.iter().any(|r| r.contains(&format!("{SPIN} s1"))),
         "{panel:#?}"
     );
     assert!(panel.iter().any(|r| r.contains("! t1")), "{panel:#?}");
@@ -208,9 +212,9 @@ fn a_session_shows_its_activity_in_the_panel_on_its_tab_and_on_its_pane() {
     let x = find(&buf, y, 0, "!").expect("t1's mark");
     assert_eq!(buf[(x, y)].fg, Color::Red);
     let y = (1..10)
-        .find(|y| row(&buf, *y).contains("\u{25cf} s1"))
+        .find(|y| row(&buf, *y).contains(&format!("{SPIN} s1")))
         .expect("s1's row");
-    let x = find(&buf, y, 0, "\u{25cf}").expect("s1's mark");
+    let x = find(&buf, y, 0, SPIN).expect("s1's mark");
     assert_eq!(buf[(x, y)].fg, Color::Yellow);
     // The seated session's pane, in the right three cells of its first row.
     let y = model.area().row;
@@ -263,11 +267,12 @@ fn every_activity_has_its_mark_and_colour() {
             colour
         };
         assert_eq!(buf[(x, 0)].fg, tab, "{state}: the tab");
-        // In `t1`'s panel row.
+        // In `t1`'s panel row, where working spins.
+        let in_panel = if state == "working" { SPIN } else { glyph };
         let y = (1..TERM.rows)
-            .find(|y| row(&buf, *y).contains(&format!("{glyph} t1")))
+            .find(|y| row(&buf, *y).contains(&format!("{in_panel} t1")))
             .expect("t1's row");
-        let x = find(&buf, y, 0, glyph).expect("t1's mark");
+        let x = find(&buf, y, 0, in_panel).expect("t1's mark");
         assert_eq!(buf[(x, y)].fg, colour, "{state}: the panel");
         // On `s1`'s pane: the right three cells of its first row, in its
         // colour on the terminal's own background, over the process's.
@@ -305,9 +310,11 @@ fn the_marks_use_only_ansi_colours() {
                     if process {
                         continue;
                     }
-                    if Activity::read(&json!({ "state": state }))
-                        .is_some_and(|a| a.glyph() == cell.symbol())
-                    {
+                    let marked = |a: Activity| {
+                        a.glyph() == cell.symbol()
+                            || a == Activity::Working && cell.symbol() == SPIN
+                    };
+                    if Activity::read(&json!({ "state": state })).is_some_and(marked) {
                         marks += 1;
                     }
                     for colour in [cell.fg, cell.bg] {
@@ -326,7 +333,7 @@ fn the_marks_use_only_ansi_colours() {
 }
 
 #[test]
-fn a_marked_row_reads_when_the_panel_selects_it() {
+fn a_selected_rows_mark_is_part_of_its_band() {
     let (model, _) = feed(working(), [status("/g/s1", "waiting")]);
     // Into the panel, and down to `s1`'s row: selected, so reversed.
     let (model, _) = feed(model, [Input::Key(PREFIX), key('p')]);
@@ -348,6 +355,15 @@ fn a_marked_row_reads_when_the_panel_selects_it() {
         buf[(x + 2, y)].modifier.contains(Modifier::REVERSED),
         "the row is selected"
     );
+    // The mark is part of the selected band, as the rest of the row.
+    let mark = &buf[(x, y)];
+    assert_eq!(mark.fg, buf[(x + 2, y)].fg);
+    assert!(mark.modifier.contains(Modifier::REVERSED));
+    // Off the selection, once its flash is over, the mark has its colour
+    // again.
+    let esc = Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let (model, _) = feed(model, [esc, Input::Tick(10_000)]);
+    let buf = buffer(&model);
     let mark = &buf[(x, y)];
     assert_eq!((mark.fg, mark.bg), (Color::Red, Color::Reset));
     assert!(!mark.modifier.contains(Modifier::REVERSED));

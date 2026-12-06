@@ -1126,3 +1126,129 @@ fn the_tab_row_draws_only_projects() {
     );
     assert_eq!(model.tabs(), vec![&Path::root(), &p("/p")]);
 }
+
+/// `owner`'s status of `value`, heard from the hub.
+fn heard(owner: &str, value: serde_json::Value) -> Input {
+    Input::Heard(hub::Event::Published {
+        topic: wire::Topic::new(p(owner), wire::Name::parse("status").expect("a name")),
+        entry: hub::Entry {
+            seq: hub::Seq(1),
+            time: hub::Time(0),
+            version: hub::Version(std::num::NonZeroU64::MIN),
+            value,
+        },
+    })
+}
+
+fn state(owner: &str, state: &str) -> Input {
+    let value = match state {
+        "waiting" => serde_json::json!({"state": "waiting", "waiting_on": "Bash", "worked": true}),
+        other => serde_json::json!({ "state": other }),
+    };
+    heard(owner, value)
+}
+
+/// The design's example: `dev` open, `feature-a` waiting on Bash for two
+/// minutes, `feature-b` working since now, `feature-c` done unseen five
+/// minutes ago, with its report's summary; `research` folded with two
+/// working.
+#[test]
+fn the_panel_with_feedback() {
+    let model = showing(
+        16,
+        60,
+        &["/dev", "/research"],
+        vec![
+            project("/dev", "dev"),
+            project("/research", "research"),
+            session("/dev/feature-a"),
+            session("/dev/feature-b"),
+            session("/dev/feature-c"),
+            session("/research/exp-runner"),
+            session("/research/lit-review"),
+        ],
+    );
+    let model = feed(
+        model,
+        [
+            state("/dev/feature-a", "idle"),
+            state("/dev/feature-b", "idle"),
+            state("/dev/feature-c", "working"),
+            state("/research/exp-runner", "working"),
+            state("/research/lit-review", "working"),
+            Input::Heard(hub::Event::Live(hub::Seq(1))),
+            Input::Tick(0),
+            state("/dev/feature-c", "done"),
+            Input::Answer(
+                Op::LatestReport(p("/dev/feature-c")),
+                Reply::Value(serde_json::json!({
+                    "seq": 9, "time": 0, "version": 1,
+                    "value": {"summary": "added retry to login"},
+                })),
+            ),
+            Input::Tick(180_000),
+            state("/dev/feature-a", "waiting"),
+            Input::Tick(300_000),
+            state("/dev/feature-b", "working"),
+            // `research` folded, from its row in the panel.
+            Input::Key(PREFIX),
+            key('p'),
+            code(KeyCode::Down),
+            code(KeyCode::Down),
+            code(KeyCode::Down),
+            code(KeyCode::Down),
+            key(' '),
+            code(KeyCode::Esc),
+        ],
+    );
+    assert!(model.panel().folded.contains(&p("/research")));
+    insta::assert_snapshot!(shown(&model, 16, 60));
+}
+
+/// A toast at the foot's left, in the accent colour, the keys beside it:
+/// here, a session just started, its row flashing in the panel.
+#[test]
+fn a_toast() {
+    let model = showing(
+        12,
+        80,
+        &["/dev"],
+        vec![project("/dev", "dev"), session("/dev/feature-a")],
+    );
+    let process = Process {
+        path: p("/dev/claude-2"),
+        label: label_of(&p("/dev/claude-2")),
+        command: Command::new("godel").arg("bridge").arg("claude"),
+        status: RUNNING,
+        kind: Kind::Session,
+        folder: Folder::parse("/home/me/shop-api").expect("a folder"),
+    };
+    let start = Op::Start {
+        parent: p("/dev"),
+        label: label_of(&p("/dev/claude-2")),
+        command: process.command.clone(),
+        kind: Kind::Session,
+        folder: Some(process.folder.clone()),
+        size: None,
+    };
+    let value = serde_json::to_value(&process).expect("json");
+    let model = model.with_user_home(Some("/home/me".into()));
+    let model = feed(
+        model,
+        [
+            Input::Answer(start, Reply::Value(value)),
+            session("/dev/claude-2"),
+        ],
+    );
+    assert_eq!(
+        model.toast(),
+        Some("started claude-2 \u{b7} claude \u{b7} ~/shop-api")
+    );
+    let buffer = buffer(&model, 12, 80);
+    assert_eq!(buffer[(0, 11)].fg, Color::Cyan);
+    let y = (1..11)
+        .find(|y| row(&buffer, *y).contains("claude-2"))
+        .expect("its row");
+    assert_eq!(buffer[(6, y)].bg, Color::DarkGray, "{:?}", row(&buffer, y));
+    insta::assert_snapshot!(shown(&model, 12, 80));
+}
