@@ -8,23 +8,17 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Widget};
 use wire::Path;
-use workspaces::{Code, Kind};
+use workspaces::Code;
 
 use super::chrome::{
-    OLDER, PanelLine, Placed, float_frame, fold_mark, foot, foot_error, marked_row, not_shown,
-    panel_rows, ribbons, screen_top, tab_label, tabs, view_label, width,
+    OLDER, PanelLine, Placed, cut, float_frame, fold_mark, foot, foot_error, marked_row, not_shown,
+    panel_rows, ribbons, row_text, screen_top, summary_text, tab_label, tabs, view_label, width,
 };
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
 const EMPTY_ROOT: &str = "Ctrl+Space, then w: new project";
 const EMPTY: &str = "Ctrl+Space, then a: new session";
-/// A session's mark in the panel.
-const SESSION: &str = "\u{25c6} ";
-/// The panel's mark of a row whose rows show.
-const OPEN: &str = "\u{25be} ";
-/// The panel's mark of a row whose rows are folded.
-const FOLDED: &str = "\u{25b8} ";
 /// The line between tiled panes and at the panel's edge.
 const UPRIGHT: &str = "\u{2502}";
 /// The colour of godel's own lines and keys: one of the terminal's own.
@@ -260,20 +254,21 @@ fn tab_line(model: &Model, buf: &mut Buffer, screen: Rect) {
     }
 }
 
-/// The panel: the tree, the row marked bright, or reversed while keys move it,
+/// The panel: the summary line, quiet, then the tree, the row marked bright,
+/// or reversed while keys move it, each row's age or rollup at its right,
 /// and the line at its edge.
 fn panel(model: &Model, buf: &mut Buffer) {
-    let width = model.panel_width();
-    if width == 0 {
+    let cols = model.panel_width();
+    if cols == 0 {
         return;
     }
     let area = model.area();
     let rows = area.rows.get();
-    let edge = Rect::new(0, area.row, width, rows);
+    let edge = Rect::new(0, area.row, cols, rows);
     for y in 0..rows {
-        put(buf, edge, width - 1, y, UPRIGHT, Style::new().fg(QUIET));
+        put(buf, edge, cols - 1, y, UPRIGHT, Style::new().fg(QUIET));
     }
-    let bounds = Rect::new(0, area.row, width.saturating_sub(1), rows);
+    let bounds = Rect::new(0, area.row, cols.saturating_sub(1), rows);
     let marked = marked_row(model);
     let moving = *model.mode() == Mode::InPanel;
     for (line, y) in panel_rows(model).into_iter().zip(0..) {
@@ -281,6 +276,11 @@ fn panel(model: &Model, buf: &mut Buffer) {
             PanelLine::Row(path, depth) => (path, depth),
             PanelLine::Older => {
                 put(buf, bounds, 0, y, OLDER, Style::new().fg(QUIET));
+                continue;
+            }
+            PanelLine::Summary => {
+                let text = cut(&summary_text(model).unwrap_or_default(), bounds.width);
+                put(buf, bounds, 0, y, &text, Style::new().fg(QUIET));
                 continue;
             }
         };
@@ -295,33 +295,35 @@ fn panel(model: &Model, buf: &mut Buffer) {
             let blank = " ".repeat(usize::from(bounds.width));
             put(buf, bounds, 0, y, &blank, style);
         }
-        let folded = model.panel().folded.contains(&path);
-        let mark = match (model.children(&path).is_empty(), folded) {
-            (true, _) => "  ",
-            (false, true) => FOLDED,
-            (false, false) => OPEN,
-        };
-        let session = model
-            .tree()
-            .get(&path)
-            .is_some_and(|p| p.kind == Kind::Session);
-        let name = model.label_of(&path);
-        let activity = model.activity(&path);
-        let sigil = match activity {
-            Some(activity) => format!("{} ", activity.glyph()),
-            None if session => SESSION.to_string(),
-            None => String::new(),
-        };
-        let indent = " ".repeat(usize::from(fold_mark(depth).start));
-        let text = format!("{indent}{mark}{sigil}{name}");
-        put(buf, bounds, 0, y, &text, style);
+        let (left, right) = row_text(model, &path, depth, bounds.width);
+        put(buf, bounds, 0, y, &left, style);
         let at = fold_mark(depth).end;
-        if let Some(activity) = activity
-            && at < bounds.width
-            && let Some(cell) = buf.cell_mut(Position::new(at, bounds.y + y))
-        {
-            cell.set_style(apart(activity));
+        if let Some(activity) = model.activity(&path) {
+            tint_apart(buf, at, bounds.y + y, bounds.width, activity);
         }
+        if right.is_empty() {
+            continue;
+        }
+        let x = bounds.width.saturating_sub(width(&right));
+        let quiet = if is_marked {
+            style
+        } else {
+            Style::new().fg(QUIET)
+        };
+        put(buf, bounds, x, y, &right, quiet);
+        if let Some((rolled, _)) = model.rollup(&path).filter(|_| model.is_project(&path)) {
+            tint_apart(buf, x, bounds.y + y, bounds.width, rolled);
+        }
+    }
+}
+
+/// Sets the glyph at (`x`, `y`), inside a panel `cols` wide, apart from its
+/// row in `activity`'s colour.
+fn tint_apart(buf: &mut Buffer, x: u16, y: u16, cols: u16, activity: Activity) {
+    if x < cols
+        && let Some(cell) = buf.cell_mut(Position::new(x, y))
+    {
+        cell.set_style(apart(activity));
     }
 }
 

@@ -512,6 +512,9 @@ pub struct Model {
     pub(crate) changed: BTreeMap<Path, i64>,
     /// The tool each waiting session waits on, when its status names one.
     pub(crate) waiting: BTreeMap<Path, String>,
+    /// The time, on the view's clock, a wake asked for is due, until a tick
+    /// at or past it comes, so wakes never stack.
+    pub(crate) woken: Option<u64>,
 }
 
 /// A session's status as the hub's subscription sent it.
@@ -578,6 +581,7 @@ impl Model {
             now: 0,
             changed: BTreeMap::new(),
             waiting: BTreeMap::new(),
+            woken: None,
         }
     }
 
@@ -829,12 +833,36 @@ impl Model {
     /// The mark of `tab`: the most urgent standing of the sessions whose home
     /// tab it is; none when none has an activity.
     pub fn tab_activity(&self, tab: &Path) -> Option<Activity> {
-        self.tree
-            .processes
-            .keys()
-            .filter(|path| self.home(path) == *tab)
-            .filter_map(|path| Some(standing(self.activity(path)?, !self.is_unseen(path))))
-            .max()
+        self.rollup(tab).map(|(activity, _)| activity)
+    }
+
+    /// The standing of each marked session.
+    fn standings(&self) -> impl Iterator<Item = (&Path, Activity)> {
+        (self.tree.processes.keys())
+            .filter_map(|path| Some((path, standing(self.activity(path)?, !self.is_unseen(path)))))
+    }
+
+    /// What a project's row says of its sessions: the most urgent standing
+    /// of the marked sessions whose home tab it is, and how many share it;
+    /// none when none has an activity.
+    pub fn rollup(&self, project: &Path) -> Option<(Activity, usize)> {
+        let standings: Vec<Activity> = (self.standings())
+            .filter(|(path, _)| self.home(path) == *project)
+            .map(|(_, standing)| standing)
+            .collect();
+        let top = standings.iter().max().copied()?;
+        Some((top, standings.iter().filter(|s| **s == top).count()))
+    }
+
+    /// How many marked sessions need the user, waiting or done or failed
+    /// unseen, and how many are working.
+    pub fn needing(&self) -> (usize, usize) {
+        self.standings()
+            .fold((0, 0), |(need, work), (_, standing)| match standing {
+                s if s.calls() => (need + 1, work),
+                Activity::Working => (need, work + 1),
+                _ => (need, work),
+            })
     }
 
     /// The tab shown.

@@ -1126,3 +1126,73 @@ fn the_tab_row_draws_only_projects() {
     );
     assert_eq!(model.tabs(), vec![&Path::root(), &p("/p")]);
 }
+
+/// `owner`'s status of `value`, heard from the hub.
+fn heard(owner: &str, value: serde_json::Value) -> Input {
+    Input::Heard(hub::Event::Published {
+        topic: wire::Topic::new(p(owner), wire::Name::parse("status").expect("a name")),
+        entry: hub::Entry {
+            seq: hub::Seq(1),
+            time: hub::Time(0),
+            version: hub::Version(std::num::NonZeroU64::MIN),
+            value,
+        },
+    })
+}
+
+fn state(owner: &str, state: &str) -> Input {
+    let value = match state {
+        "waiting" => serde_json::json!({"state": "waiting", "waiting_on": "Bash", "worked": true}),
+        other => serde_json::json!({ "state": other }),
+    };
+    heard(owner, value)
+}
+
+/// The design's example: `dev` open, `feature-a` waiting on Bash for two
+/// minutes, `feature-b` working since now, `feature-c` done unseen five
+/// minutes ago; `research` folded with two working.
+#[test]
+fn the_panel_with_feedback() {
+    let model = showing(
+        16,
+        60,
+        &["/dev", "/research"],
+        vec![
+            project("/dev", "dev"),
+            project("/research", "research"),
+            session("/dev/feature-a"),
+            session("/dev/feature-b"),
+            session("/dev/feature-c"),
+            session("/research/exp-runner"),
+            session("/research/lit-review"),
+        ],
+    );
+    let model = feed(
+        model,
+        [
+            state("/dev/feature-a", "idle"),
+            state("/dev/feature-b", "idle"),
+            state("/dev/feature-c", "working"),
+            state("/research/exp-runner", "working"),
+            state("/research/lit-review", "working"),
+            Input::Heard(hub::Event::Live(hub::Seq(1))),
+            Input::Tick(0),
+            state("/dev/feature-c", "done"),
+            Input::Tick(180_000),
+            state("/dev/feature-a", "waiting"),
+            Input::Tick(300_000),
+            state("/dev/feature-b", "working"),
+            // `research` folded, from its row in the panel.
+            Input::Key(PREFIX),
+            key('p'),
+            code(KeyCode::Down),
+            code(KeyCode::Down),
+            code(KeyCode::Down),
+            code(KeyCode::Down),
+            key(' '),
+            code(KeyCode::Esc),
+        ],
+    );
+    assert!(model.panel().folded.contains(&p("/research")));
+    insta::assert_snapshot!(shown(&model, 16, 60));
+}

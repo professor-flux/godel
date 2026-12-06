@@ -1,11 +1,14 @@
 //! The panel's feedback: when each session's state last changed, the tool it
 //! waits on, and, from them, what the panel says of each session.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hub::{Entry, Event as Heard, Seq, Time, Version};
-use mux::View;
+use mux::{Activity, View};
 use mux_frontend_tui::logic::chrome::age_text;
-use mux_frontend_tui::{Effect, Input, Model, start, step};
+use mux_frontend_tui::{Effect, Held, Input, Model, Op, PREFIX, Reply, draw, start, step};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use wire::{Name, Path, Topic};
@@ -24,7 +27,6 @@ fn folder() -> Folder {
     Folder::parse("/work").expect("a folder")
 }
 
-#[allow(dead_code)]
 fn key(c: char) -> Input {
     Input::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
 }
@@ -51,6 +53,19 @@ fn session_with(path: &str, status: Status) -> Input {
 
 fn session(path: &str) -> Input {
     session_with(path, Status::Running)
+}
+
+fn esc() -> Input {
+    Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+}
+
+fn click(column: u16, row: u16) -> Input {
+    Input::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
 }
 
 fn viewed(tabs: &[&str]) -> Input {
@@ -223,4 +238,334 @@ fn a_session_that_stops_running_drops_its_age_and_tool() {
     let (model, _) = feed(model, [session("/h/t1")]);
     assert_eq!(model.age(&p("/h/t1")), None);
     assert_eq!(model.waiting_on(&p("/h/t1")), None);
+}
+
+/// The panel's usable columns: all but its edge.
+const PANEL: u16 = 23;
+
+fn buffer(model: &Model) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(TERM.cols, TERM.rows)).expect("a terminal");
+    terminal.draw(|frame| draw(model, frame)).expect("a draw");
+    terminal.backend().buffer().clone()
+}
+
+/// The panel's line at terminal row `y`, less the blanks at its end.
+fn panel_line(buf: &Buffer, y: u16) -> String {
+    let line: String = (0..PANEL)
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect();
+    line.trim_end().to_string()
+}
+
+/// The panel's lines, top to bottom.
+fn panel(model: &Model) -> Vec<String> {
+    let buf = buffer(model);
+    (model.area().row..TERM.rows - 1)
+        .map(|y| panel_line(&buf, y))
+        .collect()
+}
+
+/// The terminal row of the panel line whose name is `name`: its text after
+/// its glyph starts with it.
+fn row_of(buf: &Buffer, model: &Model, name: &str) -> u16 {
+    (model.area().row..TERM.rows - 1)
+        .find(|y| {
+            let line = panel_line(buf, *y);
+            let words: Vec<&str> = line.split_whitespace().collect();
+            words
+                .iter()
+                .any(|w| *w == name || w.trim_end_matches('\u{2026}') == name)
+        })
+        .unwrap_or_else(|| panic!("no row {name}: {:#?}", panel(model)))
+}
+
+fn wakes(effects: &[Effect]) -> Vec<u64> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Wake(ms) => Some(*ms),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The spinner's first two frames.
+const FIRST: &str = "\u{280b}";
+const SECOND: &str = "\u{2819}";
+
+#[test]
+fn a_project_row_shows_its_most_urgent_state_and_how_many() {
+    let (model, _) = feed(
+        working(),
+        [status("/g/s1", "waiting"), status("/g/s2", "waiting")],
+    );
+    assert_eq!(model.rollup(&p("/g")), Some((Activity::Waiting, 2)));
+    assert_eq!(model.rollup(&p("/h")), Some((Activity::Working, 1)));
+    let buf = buffer(&model);
+    let g = panel_line(&buf, row_of(&buf, &model, "godel"));
+    assert!(g.ends_with("! 2"), "{g:?}");
+    assert_eq!(
+        buf[(PANEL - 3, row_of(&buf, &model, "godel"))].symbol(),
+        "!"
+    );
+    let h = panel_line(&buf, row_of(&buf, &model, "home"));
+    assert!(h.ends_with(&format!("{FIRST} 1")), "{h:?}");
+    // The same, folded: `godel`'s row is the panel's row of the tab shown.
+    let (model, _) = feed(model, [Input::Key(PREFIX), key('p'), key(' '), esc()]);
+    assert!(model.panel().folded.contains(&p("/g")));
+    let buf = buffer(&model);
+    let g = panel_line(&buf, row_of(&buf, &model, "godel"));
+    assert!(g.ends_with("! 2"), "{g:?}");
+    assert!(!panel(&model).iter().any(|l| l.contains("s1")));
+    // With no session marked, a project says nothing.
+    let model = two_projects();
+    let buf = buffer(&model);
+    let g = panel_line(&buf, row_of(&buf, &model, "godel"));
+    assert!(g.ends_with("godel"), "{g:?}");
+}
+
+#[test]
+fn a_session_row_shows_its_age_at_the_right() {
+    let (model, _) = feed(
+        working(),
+        [
+            Input::Tick(0),
+            status("/g/s1", "done"),
+            Input::Tick(120_000),
+        ],
+    );
+    let buf = buffer(&model);
+    let y = row_of(&buf, &model, "s1");
+    let line = panel_line(&buf, y);
+    assert!(line.ends_with(" 2m"), "{line:?}");
+    assert_eq!(buf[(PANEL - 2, y)].symbol(), "2");
+    assert_eq!(buf[(PANEL - 1, y)].symbol(), "m");
+    // Young, it is `now`.
+    let (model, _) = feed(model, [status("/g/s1", "working")]);
+    let buf = buffer(&model);
+    let line = panel_line(&buf, row_of(&buf, &model, "s1"));
+    assert!(line.ends_with(" now"), "{line:?}");
+    // Idle shows none.
+    let (model, _) = feed(model, [status("/g/s1", "idle"), Input::Tick(300_000)]);
+    let buf = buffer(&model);
+    let line = panel_line(&buf, row_of(&buf, &model, "s1"));
+    assert!(line.ends_with("s1"), "{line:?}");
+}
+
+#[test]
+fn working_spins_with_the_clock() {
+    let (model, _) = feed(working(), [Input::Tick(0)]);
+    let buf = buffer(&model);
+    let line = panel_line(&buf, row_of(&buf, &model, "s1"));
+    assert!(line.contains(&format!("{FIRST} s1")), "{line:?}");
+    let (model, _) = feed(model, [Input::Tick(125)]);
+    let buf = buffer(&model);
+    let line = panel_line(&buf, row_of(&buf, &model, "s1"));
+    assert!(line.contains(&format!("{SECOND} s1")), "{line:?}");
+    // The tab line and the pane keep the still mark.
+    assert!(row_line(&buf, 0).contains(" \u{25cf} godel "));
+    for (i, frame) in [
+        "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}",
+        "\u{2827}", "\u{2807}", "\u{280f}",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let at = u64::try_from(i).expect("small") * 125;
+        assert_eq!(Activity::spinner(at), *frame);
+        assert_eq!(Activity::spinner(at + 1250), *frame);
+    }
+}
+
+fn row_line(buf: &Buffer, y: u16) -> String {
+    (0..buf.area.width)
+        .map(|x| buf[(x, y)].symbol().to_string())
+        .collect()
+}
+
+#[test]
+fn the_summary_line_counts_who_needs_you_and_who_works() {
+    let (model, _) = feed(working(), [status("/g/s1", "waiting")]);
+    assert_eq!(model.needing(), (1, 2));
+    assert_eq!(panel(&model)[0], "1 need you \u{b7} 2 working");
+    // A done the user has seen needs no one; one unseen does.
+    let (model, _) = feed(model, [status("/g/s1", "done"), status("/g/s2", "done")]);
+    assert_eq!(model.needing(), (1, 1));
+    // Either half goes at nought.
+    let (model, _) = feed(model, [status("/h/t1", "idle")]);
+    assert_eq!(panel(&model)[0], "1 need you");
+    let (model, _) = feed(working(), []);
+    assert_eq!(panel(&model)[0], "3 working");
+    // All idle: no summary line, the tree starts at the top.
+    let (model, _) = feed(
+        working(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+        ],
+    );
+    assert_eq!(model.needing(), (0, 0));
+    assert_eq!(panel(&model)[0], panel(&two_projects())[0]);
+}
+
+#[test]
+fn clicking_the_summary_line_goes_to_the_next_that_needs_you() {
+    let (model, _) = feed(working(), [status("/h/t1", "waiting")]);
+    let top = model.area().row;
+    let (model, _) = feed(model, [click(2, top)]);
+    assert_eq!(model.shown(), Some(&p("/h")));
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    // With none, it says so as `j` does.
+    let (model, _) = feed(model, [status("/h/t1", "working"), click(2, top)]);
+    assert_eq!(model.error(), Some("no session needs you"));
+}
+
+#[test]
+fn a_long_name_is_cut_and_its_age_stays() {
+    let long = "a-very-long-session-name-indeed";
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let (model, _) = feed(
+        model,
+        [
+            viewed(&["/g"]),
+            project("/g", "a-project-with-a-long-name"),
+            session("/g/s1"),
+            session(&format!("/g/{long}")),
+            Input::Watched(Event::Live),
+            status("/g/s1", "waiting"),
+            status(&format!("/g/{long}"), "working"),
+            live(),
+            Input::Tick(0),
+            status(&format!("/g/{long}"), "done"),
+        ],
+    );
+    let buf = buffer(&model);
+    let y = row_of(&buf, &model, "a-very-long-");
+    let line = panel_line(&buf, y);
+    assert!(line.ends_with("\u{2026} now"), "{line:?}");
+    assert_eq!(buf[(PANEL - 1, y)].symbol(), "w");
+    // The project's rollup stays too.
+    let y = row_of(&buf, &model, "a-project-with-a");
+    let line = panel_line(&buf, y);
+    assert!(line.ends_with("\u{2026} ! 1"), "{line:?}");
+}
+
+#[test]
+fn ticks_are_asked_only_while_something_shown_changes() {
+    // Working shown: one wake, not again before it is due.
+    let (model, effects) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+            live(),
+        ],
+    );
+    assert_eq!(wakes(&effects), vec![125], "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(60), key('x')]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    // Due: it draws, and asks again.
+    let (model, effects) = feed(model, [Input::Tick(125)]);
+    assert_eq!(wakes(&effects), vec![125], "{effects:?}");
+    assert!(effects.contains(&Effect::Draw), "{effects:?}");
+    // Only ages: under 5 s, until `now` turns `5s`; under a minute, each
+    // second; under an hour, each minute.
+    let (model, effects) = feed(model, [status("/g/s1", "done"), Input::Tick(250)]);
+    assert_eq!(wakes(&effects), vec![5000 - 125], "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(5_125)]);
+    assert_eq!(wakes(&effects), vec![1000], "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(60_125)]);
+    assert_eq!(wakes(&effects), vec![60_000], "{effects:?}");
+    // A tick between, as one before a hub event: the wake due stands.
+    let (model, effects) = feed(model, [Input::Tick(90_125)]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(120_125)]);
+    assert_eq!(wakes(&effects), vec![60_000], "{effects:?}");
+    // An hour or more: none.
+    let (model, effects) = feed(model, [Input::Tick(3_600_125)]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    let (_, effects) = feed(model, [key('x')]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    // Only idle: none.
+    let (_, effects) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+            live(),
+            Input::Tick(1000),
+        ],
+    );
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+}
+
+#[test]
+fn a_working_session_folded_away_spins_its_project_row_only() {
+    // `home` folded, its one session working: its row spins.
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "working"),
+            live(),
+        ],
+    );
+    let (model, _) = feed(
+        model,
+        [
+            Input::Key(PREFIX),
+            key('t'),
+            Input::Key(PREFIX),
+            key('p'),
+            key(' '),
+            esc(),
+        ],
+    );
+    assert!(model.panel().folded.contains(&p("/h")));
+    let (_, effects) = feed(model, [Input::Tick(125)]);
+    assert_eq!(wakes(&effects), vec![125], "{effects:?}");
+}
+
+#[test]
+fn without_the_hub_the_panel_shows_no_feedback_and_asks_no_ticks() {
+    let (model, _) = feed(working(), [status("/h/t1", "waiting"), Input::Tick(1000)]);
+    let (model, effects) = feed(model, [Input::Lost(Held::Status), Input::Tick(1000)]);
+    // Only the retry's waits.
+    assert_eq!(wakes(&effects), vec![0, 100], "{effects:?}");
+    assert_eq!(model.age(&p("/g/s1")), None);
+    assert_eq!(model.needing(), (0, 0));
+    assert_eq!(model.rollup(&p("/g")), None);
+    let lines = panel(&model);
+    assert_eq!(lines[0], panel(&two_projects())[0], "{lines:#?}");
+    for line in &lines {
+        for glyph in [FIRST, "\u{25cf}", "!", "now", "need you", "working"] {
+            assert!(!line.contains(glyph), "{line:?}: {lines:#?}");
+        }
+    }
+    // Never live: the same.
+    let (model, effects) = feed(
+        two_projects(),
+        [
+            Input::Answer(Op::WatchStatus, Reply::Failed("no hub".into())),
+            Input::Tick(0),
+            Input::Tick(100),
+        ],
+    );
+    assert_eq!(wakes(&effects), vec![0, 100], "{effects:?}");
+    assert_eq!(panel(&model), panel(&two_projects()));
+}
+
+#[test]
+fn a_hidden_panel_asks_no_ticks() {
+    let (model, _) = feed(working(), [Input::Key(PREFIX), key('f')]);
+    assert_eq!(model.panel_width(), 0);
+    let (model, effects) = feed(model, [Input::Tick(125), Input::Tick(250), key('x')]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    // Shown again, it spins again.
+    let (_, effects) = feed(model, [Input::Key(PREFIX), key('f')]);
+    assert_eq!(wakes(&effects), vec![125], "{effects:?}");
 }

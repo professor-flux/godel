@@ -18,7 +18,7 @@ use workspaces::{
     Refused, Size, Status,
 };
 
-use super::chrome::{MENU_ITEMS, Press, Spot, screen_top, spot};
+use super::chrome::{MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
     Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
@@ -162,6 +162,12 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         Input::Tick(now) => {
             model.now = now;
             on_tick(&mut model, now, &mut fx);
+            // A wake due is what shows with time: drawn again.
+            if model.woken.is_some_and(|due| due <= now) {
+                model.woken = None;
+                fx.push(Effect::Draw);
+            }
+            wake(&mut model, &mut fx);
             return (model, fx);
         }
     }
@@ -174,7 +180,67 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     }
     look(&mut model);
     fx.push(Effect::Draw);
+    wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// An hour, in milliseconds: an age this old or older changes too seldom
+/// to wake for.
+const HOUR: u64 = 3_600_000;
+
+/// How long until something the panel shows changes with time: a frame of
+/// the spinner while a shown row is working, else until the youngest shown
+/// age's text changes, if under an hour; none while nothing shown does. A
+/// row is shown while the panel is and the row is among its lines that fit.
+pub(crate) fn wake_after(model: &Model) -> Option<u64> {
+    if model.panel_width() == 0 {
+        return None;
+    }
+    let mut soonest: Option<u64> = None;
+    for line in panel_rows(model) {
+        let PanelLine::Row(path, _) = line else {
+            continue;
+        };
+        let spins = model.activity(&path) == Some(Activity::Working)
+            || model.is_project(&path)
+                && model
+                    .rollup(&path)
+                    .is_some_and(|(a, _)| a == Activity::Working);
+        let ages = model.activity(&path).is_some_and(|a| a != Activity::Idle);
+        let ms = if spins {
+            Some(mux::SPIN_MS)
+        } else if ages {
+            model
+                .age(&path)
+                .filter(|age| *age < HOUR)
+                .map(|age| match age {
+                    0..5000 => 5000 - age,
+                    5000..60_000 => 1000 - age % 1000,
+                    _ => 60_000 - age % 60_000,
+                })
+        } else {
+            None
+        };
+        soonest = match (soonest, ms) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    soonest
+}
+
+/// Asks for a tick when something shown changes with time, unless a wake
+/// due no later is already asked.
+fn wake(model: &mut Model, fx: &mut Vec<Effect>) {
+    let Some(ms) = wake_after(model) else {
+        return;
+    };
+    let at = model.now.saturating_add(ms);
+    if model.woken.is_some_and(|due| due > model.now && due <= at) {
+        return;
+    }
+    model.woken = Some(at);
+    fx.push(Effect::Wake(ms));
 }
 
 /// The size a process in `area` is asked to have: the area's, clamped to
@@ -434,6 +500,10 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             model.shown = Some(tab);
         }
         Spot::Fold(row) => toggle_fold(model, row),
+        Spot::Summary => {
+            model.mode = Mode::Work;
+            jump(model, fx);
+        }
         Spot::Row(row) => {
             model.mode = Mode::Work;
             if let Some(selected) = model.rows().iter().position(|p| *p == row) {

@@ -5,11 +5,13 @@
 use std::ops::Range;
 
 use crossterm::event::KeyCode;
-use mux::{Area, Edge};
+use mux::{Activity, Area, Edge};
 use ratatui::layout::{Position, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::Borders;
 use wire::Path;
+
+use workspaces::Kind;
 
 use super::model::{Field, Mode, Model, Pane, PaneState};
 
@@ -306,6 +308,9 @@ pub fn marked_row(model: &Model) -> Option<Path> {
 /// A line of the panel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelLine {
+    /// How many sessions need the user and how many work, at the top while
+    /// any does: a click on it is `Jump`.
+    Summary,
     /// A row, and how many rows it lies under.
     Row(Path, usize),
     /// The heading over what an older build kept directly under `/`, which
@@ -316,9 +321,22 @@ pub enum PanelLine {
 /// The heading over what an older build kept.
 pub const OLDER: &str = "older";
 
-/// The panel's lines that fit, from the first shown: the rows, with the
-/// heading before the first an older build kept; they scroll just enough to
-/// keep the marked row in view.
+/// The summary line's text: `{n} need you · {m} working`, either half left
+/// out at nought; none when both are.
+pub fn summary_text(model: &Model) -> Option<String> {
+    let (need, work) = model.needing();
+    let halves: Vec<String> = [(need, "need you"), (work, "working")]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, words)| format!("{n} {words}"))
+        .collect();
+    (!halves.is_empty()).then(|| halves.join(" \u{b7} "))
+}
+
+/// The panel's lines that fit, from the first shown: the summary line at the
+/// top while there is one and room for a row under it, then the rows, with
+/// the heading before the first an older build kept; the rows scroll just
+/// enough to keep the marked row in view, under the summary line.
 pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
     let mut lines = Vec::new();
     let mut headed = false;
@@ -330,12 +348,96 @@ pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
         lines.push(PanelLine::Row(path, depth));
     }
     let height = usize::from(model.area().rows.get());
+    let summary = height > 1 && summary_text(model).is_some();
+    let height = height - usize::from(summary);
     let marked = marked_row(model);
     let at = lines
         .iter()
         .position(|line| matches!(line, PanelLine::Row(path, _) if Some(path) == marked.as_ref()));
     let top = at.unwrap_or(0).saturating_sub(height - 1);
-    lines.into_iter().skip(top).take(height).collect()
+    let rows = lines.into_iter().skip(top).take(height);
+    summary
+        .then_some(PanelLine::Summary)
+        .into_iter()
+        .chain(rows)
+        .collect()
+}
+
+/// A session's mark in the panel while it has no activity.
+pub const SESSION: &str = "\u{25c6} ";
+/// The panel's mark of a row whose rows show.
+pub const OPEN: &str = "\u{25be} ";
+/// The panel's mark of a row whose rows are folded.
+pub const FOLDED: &str = "\u{25b8} ";
+
+/// The glyph of `activity` in the panel: working spins on the view's clock.
+pub fn panel_glyph(model: &Model, activity: Activity) -> &'static str {
+    match activity {
+        Activity::Working => Activity::spinner(model.now()),
+        other => other.glyph(),
+    }
+}
+
+/// A panel row as drawn, in `cols` columns: at the left its indent, fold
+/// mark, sigil and name; at the right a session's age, unless idle, or a
+/// project's rollup, as `{glyph} {count}`; a blank between, and the name cut
+/// with `…` so both fit.
+pub fn row_text(model: &Model, path: &Path, depth: usize, cols: u16) -> (String, String) {
+    let mark = match (
+        model.children(path).is_empty(),
+        model.panel().folded.contains(path),
+    ) {
+        (true, _) => "  ",
+        (false, true) => FOLDED,
+        (false, false) => OPEN,
+    };
+    let session = model
+        .tree()
+        .get(path)
+        .is_some_and(|p| p.kind == Kind::Session);
+    let activity = model.activity(path);
+    let sigil = match activity {
+        Some(activity) => format!("{} ", panel_glyph(model, activity)),
+        None if session => SESSION.to_string(),
+        None => String::new(),
+    };
+    let right = match (activity, model.rollup(path)) {
+        (Some(activity), _) if activity != Activity::Idle => {
+            model.age(path).map(age_text).unwrap_or_default()
+        }
+        (None, Some((rolled, count))) if model.is_project(path) => {
+            format!("{} {count}", panel_glyph(model, rolled))
+        }
+        _ => String::new(),
+    };
+    let indent = " ".repeat(usize::from(fold_mark(depth).start));
+    let left = format!("{indent}{mark}{sigil}");
+    let beside = if right.is_empty() {
+        0
+    } else {
+        width(&right) + 1
+    };
+    let room = cols.saturating_sub(width(&left)).saturating_sub(beside);
+    (format!("{left}{}", cut(model.label_of(path), room)), right)
+}
+
+/// `text` in at most `cols` columns: whole, or cut and ended with `…`.
+pub fn cut(text: &str, cols: u16) -> String {
+    if width(text) <= cols {
+        return text.to_string();
+    }
+    if cols == 0 {
+        return String::new();
+    }
+    let mut kept = String::new();
+    for c in text.chars() {
+        let longer = format!("{kept}{c}");
+        if width(&longer) + 1 > cols {
+            break;
+        }
+        kept = longer;
+    }
+    format!("{kept}\u{2026}")
 }
 
 /// An age in milliseconds as a chat list says it: `now` under 5 s, then
@@ -423,6 +525,8 @@ pub enum Spot {
     Fold(Path),
     /// The rest of a panel row.
     Row(Path),
+    /// The panel's summary line.
+    Summary,
     /// A foot item.
     Foot(Press),
     /// A process's area.
@@ -459,8 +563,10 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     if col + 1 < panel {
         let shown = panel_rows(model);
         let entry = shown.get(usize::from(row.saturating_sub(area.row)));
-        let Some(PanelLine::Row(path, depth)) = entry else {
-            return Spot::Nothing;
+        let (path, depth) = match entry {
+            Some(PanelLine::Row(path, depth)) => (path, depth),
+            Some(PanelLine::Summary) => return Spot::Summary,
+            _ => return Spot::Nothing,
         };
         let folds = !model.children(path).is_empty();
         return if folds && fold_mark(*depth).contains(&col) {

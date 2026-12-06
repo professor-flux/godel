@@ -131,3 +131,17 @@ fn a_waiting_status_names_the_tool_it_waits_on() {
     let odd = json!({"state": "waiting", "waiting_on": 3});
     assert_eq!(Activity::waiting_on(&odd), None);
 }
+
+#[test]
+fn working_spins_through_ten_frames_eight_a_second() {
+    let frames: Vec<&str> = (0..10).map(|i| Activity::spinner(i * 125)).collect();
+    assert_eq!(frames, mux::SPINNER);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(frame.chars().count(), 1, "{frame}");
+        assert!(!frames[i + 1..].contains(frame), "{frame} twice");
+        assert!(!ALL.iter().any(|a| a.glyph() == *frame), "{frame}");
+    }
+    // Within a frame it holds, and after the last the first comes again.
+    assert_eq!(Activity::spinner(124), frames[0]);
+    assert_eq!(Activity::spinner(1250), frames[0]);
+}
