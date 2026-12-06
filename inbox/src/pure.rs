@@ -88,6 +88,19 @@ pub fn dismiss(held: &Held, id: &ItemId) -> Result<Vec<(Topic, Value)>, Refused>
     }
 }
 
+/// What to publish to return the `Sending` item `id` to `Unsorted`. A caller
+/// releases only an item whose project is no longer in the tree.
+pub fn release(held: &Held, id: &ItemId) -> Result<Vec<(Topic, Value)>, Refused> {
+    match held.intake_of(id) {
+        None => Err(Refused::NoItem(id.clone())),
+        Some((owner, Intake::Sending { item, .. })) => Ok(vec![(
+            intake_topic(&owner, id),
+            json(&Intake::Unsorted(item)),
+        )]),
+        Some(_) => Err(Refused::NotSending(id.clone())),
+    }
+}
+
 /// What to publish to mark `project`'s item `id` done: nothing where it
 /// already is.
 pub fn done(held: &Held, project: &Path, id: &ItemId) -> Result<Vec<(Topic, Value)>, Refused> {

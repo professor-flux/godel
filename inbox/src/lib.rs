@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wire::{Name, Path, Segment, Topic, schema_of};
 
-pub use pure::{dismiss, done, new_items, send, take, unsorted};
+pub use pure::{dismiss, done, new_items, release, send, take, unsorted};
 
 /// An item's id: one segment of a topic name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -257,6 +257,9 @@ pub enum Refused {
     /// The project holds no such item.
     #[error("the project holds no item {}", .0.as_str())]
     NotDelivered(ItemId),
+    /// The item is not being sent, so there is no send to release.
+    #[error("item {} is not being sent", .0.as_str())]
+    NotSending(ItemId),
 }
 
 /// A call to the hub that did not complete.
@@ -370,6 +373,14 @@ pub async fn send_to<T: Topics>(t: &mut T, id: &ItemId, to: &Path, now: u64) -> 
 pub async fn dismiss_item<T: Topics>(t: &mut T, id: &ItemId) -> Result<(), Error> {
     let held = t.held(&Path::root(), &family(INTAKE)).await?;
     let out = dismiss(&held, id)?;
+    Ok(write(t, out).await?)
+}
+
+/// Returns the `Sending` item `id` to `Unsorted`; the caller has seen that
+/// its project is no longer in the tree.
+pub async fn release_item<T: Topics>(t: &mut T, id: &ItemId) -> Result<(), Error> {
+    let held = t.held(&Path::root(), &family(INTAKE)).await?;
+    let out = release(&held, id)?;
     Ok(write(t, out).await?)
 }
 

@@ -55,18 +55,22 @@ first failure.
 take    owner id item   Unsorted, unless owner already holds the id: nothing
 send    id to now       Sending to; New in to unless to holds the id; Sent to
 dismiss id              Dismissed; refused while Sending
+release id              Sending back to Unsorted; refused in any other state
 done    project id      Done; nothing where it already is
 ```
 
-`Refused = NoItem | NotUnsorted | SendingElsewhere { to } | NotDelivered`.
-`SendingElsewhere { to }` is also what `dismiss` answers for a `Sending` item:
-a cut send's only way on is to finish it to `to`.
+`Refused = NoItem | NotUnsorted | SendingElsewhere { to } | NotDelivered
+| NotSending`. `SendingElsewhere { to }` is also what `dismiss` answers for a
+`Sending` item: a cut send's way on is to finish it to `to`, or, once `to` is
+no longer a project in the tree, to `release` it. The core does not read the
+tree, so `release` does not check that; each caller releases only after its
+own tree shows `to` gone.
 `unsorted` lists the `Unsorted` and `Sending` items, newest received first;
 `new_items` a project's `New` items, oldest sent first.
 
 ### Calls
 
-`add`, `take_in`, `send_to`, `dismiss_item` and `mark_done` read what the hub
+`add`, `take_in`, `send_to`, `dismiss_item`, `release_item` and `mark_done` read what the hub
 holds, apply the transition and write its result. `take_in` answers false where
 nothing was new.
 
@@ -92,7 +96,9 @@ intake telegram --config <file>
 `add` takes the source `Terminal` for caller `/` and `Agent` for any other, and
 as links every word of the text that starts `http://` or `https://`; its id is
 drawn. `send` reads the tree by a watch of `/` up to `Live` and refuses
-`no project at <path>` (exit 1) where no project is there. `done`, and `list`
+`no project at <path>` (exit 1) where no project is there. `send` and
+`dismiss` of an item `Sending` to a path that tree holds no project at release
+it first, then go on as for an unsorted item. `done`, and `list`
 from a session, are refused (1) where the caller has no project. A usage error
 exits 64, a refused transition 1, a hub that fails or does not answer 2.
 
@@ -154,7 +160,8 @@ RunError = Unauthorized | Webhook
 | Property | Failure it prevents | Guard |
 |---|---|---|
 | A send delivers before it marks: `Sending`, then the project's `New`, then `Sent`. A send cut short leaves `Sending`, and only a send to the same project goes on, so an item is never in two projects and a `Done` item is not brought back. | An item marked sent that never arrived; one item in two projects; a done item told again | `a_send_delivers_before_it_marks`, `a_cut_send_finishes_to_the_same_project`, `a_repeated_send_changes_nothing`, `a_done_item_is_not_sent_again`, `a_send_failing_after_sending_leaves_sending` |
-| Only an unsorted item is sent or dismissed; a `Sending` item cannot be dismissed, its only way on is to finish. | A sorted item reappearing; a half-delivered item stranded | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing`, `a_sending_item_cannot_be_dismissed` |
+| Only an unsorted item is sent or dismissed; a `Sending` item cannot be dismissed, its way on is to finish. | A sorted item reappearing; a half-delivered item stranded | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing`, `a_sending_item_cannot_be_dismissed` |
+| Only a `Sending` item is released, back to `Unsorted` with its item, and `godel inbox` releases it only where its project is no longer in the tree; a project gone from the tree holds nothing an agent reads, so the item is still in one project at most. | A cut send to an ended project stranded for good; a live send undone, leaving the item in two projects | `release_returns_a_sending_item_to_unsorted`, `release_of_any_other_state_is_refused`, `a_send_stuck_to_an_ended_project_is_released` |
 | Taking an item twice is harmless: an id the owner holds is not written again. | Duplicates; a sorted item back to `Unsorted` | `a_retaken_update_writes_nothing_new`, `a_sorted_item_is_not_taken_again`, `take_in_twice_publishes_once` |
 | `done` is idempotent, and only on what the project holds. | A second `done` failing; a mark on nothing | `done_marks_done`, `done_of_a_done_item_publishes_nothing`, `done_of_a_missing_item_is_refused` |
 | Every topic is declared before it is published. | A write the hub refuses for want of a shape | `add_declares_then_publishes_unsorted`, `send_to_publishes_in_order_and_declares_each_topic_first` |

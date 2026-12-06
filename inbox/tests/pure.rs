@@ -2,7 +2,7 @@
 
 use inbox::{
     Held, Intake, Item, ItemId, Refused, Source, declares_inbox, declares_intake, dismiss, done,
-    inbox_topic, intake_topic, new_items, send, take, unsorted,
+    inbox_topic, intake_topic, new_items, release, send, take, unsorted,
 };
 use serde_json::{Value, json};
 use wire::Path;
@@ -198,6 +198,43 @@ fn a_sending_item_cannot_be_dismissed() {
     assert_eq!(
         dismiss(&held, &id("a")),
         Err(Refused::SendingElsewhere { to: path("/p") })
+    );
+}
+
+#[test]
+fn release_returns_a_sending_item_to_unsorted() {
+    let it = item("reel", 5);
+    let held = Held(vec![intake_at(
+        "/tg",
+        "a",
+        &Intake::Sending {
+            item: it.clone(),
+            to: path("/p"),
+        },
+    )]);
+    assert_eq!(
+        release(&held, &id("a")).expect("released"),
+        vec![intake_at("/tg", "a", &Intake::Unsorted(it))]
+    );
+}
+
+#[test]
+fn release_of_any_other_state_is_refused() {
+    for state in [
+        Intake::Unsorted(item("reel", 5)),
+        Intake::Sent { to: path("/p") },
+        Intake::Dismissed,
+    ] {
+        let held = Held(vec![intake_at("/tg", "a", &state)]);
+        assert_eq!(
+            release(&held, &id("a")),
+            Err(Refused::NotSending(id("a"))),
+            "{state:?}"
+        );
+    }
+    assert_eq!(
+        release(&Held(vec![]), &id("a")),
+        Err(Refused::NoItem(id("a")))
     );
 }
 
