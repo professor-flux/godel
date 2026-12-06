@@ -38,7 +38,7 @@ godel is not:
 ## Parts
 
 ```
-godel = Hub × Workspaces × Mux × [Bridge]
+godel = Hub × Workspaces × Mux × Inbox × [Bridge]
 ```
 
 | Part | Is |
@@ -105,6 +105,7 @@ runtime     godel ─────▶ every part and adapter
 layer 3     bridge ──┬─▶ workspaces
                      └─▶ hub
 layer 2     mux ─────┬─▶ workspaces
+                     ├─▶ inbox
                      └─▶ hub
 layer 1     workspaces ─▶ hub
             inbox ──────▶ hub
@@ -759,6 +760,7 @@ The rules that span parts, each guarded in the part that keeps it:
 | a kept process outlives its holder | godel test `a_process_whose_holder_died_comes_back_saved` |
 | every bridge `status` reads as the mux's activity | godel test `every_bridge_status_reads_as_its_activity` |
 | every item the inbox delivers reads, in the bridge, as the item it tells the agent | godel test `every_inbox_item_reads_as_the_item_the_bridge_tells` |
+| the intake `godel inbox setup telegram` starts is the one the mux's screen shows as running, stopped or missing: the plain process directly under `/` labelled by the one constant both use, the inbox core's `INTAKE_LABEL` | godel tests `the_intake_is_the_plain_process_under_the_root_labelled_inbox`, `setup_refuses_while_an_intake_exists`; frontend test `a_stopped_intake_is_shown` |
 
 ## Open assumptions
 
