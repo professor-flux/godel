@@ -518,9 +518,10 @@ fn ticks_are_asked_only_while_something_shown_changes() {
     assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
     let (model, effects) = feed(model, [Input::Tick(120_125)]);
     assert_eq!(wakes(&effects), vec![60_000], "{effects:?}");
-    // An hour or more: none.
+    // An hour or more: at the next hour, as
+    // `an_age_over_an_hour_wakes_each_hour_then_each_day` says.
     let (model, effects) = feed(model, [Input::Tick(3_600_125)]);
-    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    assert_eq!(wakes(&effects), vec![3_600_000], "{effects:?}");
     let (_, effects) = feed(model, [key('x')]);
     assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
     // Only idle: none.
@@ -535,6 +536,42 @@ fn ticks_are_asked_only_while_something_shown_changes() {
         ],
     );
     assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+}
+
+#[test]
+fn an_age_over_an_hour_wakes_each_hour_then_each_day() {
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+            live(),
+            Input::Tick(0),
+            status("/g/s1", "done"),
+        ],
+    );
+    let hour = 3_600_000;
+    let day = 24 * hour;
+    // Under a day: at the next hour, when `1h` turns `2h`.
+    let (model, effects) = feed(model, [Input::Tick(hour + 125)]);
+    assert_eq!(wakes(&effects), vec![hour - 125], "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(2 * hour)]);
+    assert_eq!(wakes(&effects), vec![hour], "{effects:?}");
+    assert!(effects.contains(&Effect::Draw), "{effects:?}");
+    let buf = buffer(&model);
+    let line = panel_line(&buf, row_of(&buf, &model, "s1"));
+    assert!(line.ends_with(" 2h"), "{line:?}");
+    // Past the last hour of the first day, at the day.
+    let (model, effects) = feed(model, [Input::Tick(day - 400_000)]);
+    assert_eq!(wakes(&effects), vec![400_000], "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(day)]);
+    assert_eq!(wakes(&effects), vec![day], "{effects:?}");
+    // A day or more: at the next day.
+    let (model, effects) = feed(model, [Input::Tick(day + 5 * hour)]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    let (_, effects) = feed(model, [Input::Tick(2 * day)]);
+    assert_eq!(wakes(&effects), vec![day], "{effects:?}");
 }
 
 #[test]
@@ -983,7 +1020,8 @@ fn a_flash_folded_away_lights_its_project_row() {
 
 #[test]
 fn a_flash_alone_asks_a_tick_for_its_end() {
-    // `s2` done two hours before the rest, so its age asks no tick.
+    // `s2` done two hours before the rest, so its age asks a tick only at
+    // the next hour.
     let (model, _) = feed(
         two_projects(),
         [

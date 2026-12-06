@@ -246,13 +246,14 @@ fn started_text(model: &Model, process: &Process) -> String {
     format!("started {label} \u{b7} {agent} \u{b7} {folder}")
 }
 
-/// An hour, in milliseconds: an age this old or older changes too seldom
-/// to wake for.
+/// An hour, in milliseconds: an age this old changes its text each hour.
 const HOUR: u64 = 3_600_000;
+/// A day, in milliseconds: an age this old changes its text each day.
+const DAY: u64 = 24 * HOUR;
 
 /// How long until something the panel shows changes with time: a frame of
 /// the spinner while a shown row is working, else until the youngest shown
-/// age's text changes, if under an hour; none while nothing shown does. A
+/// age's text changes; none while nothing shown does. A
 /// row is shown while the panel is and the row is among its lines that fit.
 pub(crate) fn wake_after(model: &Model) -> Option<u64> {
     let ends = |until: u64| until.saturating_sub(model.now);
@@ -274,14 +275,13 @@ pub(crate) fn wake_after(model: &Model) -> Option<u64> {
         let ms = if spins {
             Some(mux::SPIN_MS)
         } else if ages {
-            model
-                .age(&path)
-                .filter(|age| *age < HOUR)
-                .map(|age| match age {
-                    0..5000 => 5000 - age,
-                    5000..60_000 => 1000 - age % 1000,
-                    _ => 60_000 - age % 60_000,
-                })
+            model.age(&path).map(|age| match age {
+                0..5000 => 5000 - age,
+                5000..60_000 => 1000 - age % 1000,
+                60_000..HOUR => 60_000 - age % 60_000,
+                HOUR..DAY => HOUR - age % HOUR,
+                _ => DAY - age % DAY,
+            })
         } else {
             None
         };
