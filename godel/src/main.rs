@@ -353,6 +353,21 @@ mod tests {
         assert_eq!(version("0.1.0", None), "godel 0.1.0");
     }
 
+    /// An install says how to start a session: the prefix, `a`, then Enter,
+    /// as the view's form takes them.
+    #[test]
+    fn an_install_says_how_to_start_a_session() {
+        let installed = install::Outcome::Installed {
+            notes: vec![],
+            logs: "the log".into(),
+        };
+        let (_, out, _) = told(&installed, std::path::Path::new("/h/bin/godel"));
+        assert!(
+            out.contains("\n  a session: Ctrl+Space, then a, then Enter\n"),
+            "{out}"
+        );
+    }
+
     #[test]
     fn outcomes_have_their_exit_codes() {
         let exe = std::path::Path::new("/h/bin/godel");
