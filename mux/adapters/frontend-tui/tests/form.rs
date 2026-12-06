@@ -1194,7 +1194,13 @@ fn the_cursor_sits_in_the_field_at_hand() {
     let (model, _) = feed(with_known(), [prefix(), key('a')]);
     let (_, cursor) = drawn(&model, TERM);
     assert_eq!(cursor, None, "none at the agent, which is picked");
-    let (model, _) = feed(model, [code(KeyCode::Tab), key('/'), key('w')]);
+    // At the start of the placeholder while nothing is typed.
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    let (_, cursor) = drawn(&model, TERM);
+    let y = row_of(&model, &FormRow::Field(FormField::Folder));
+    let x = mux_frontend_tui::logic::chrome::form_text_x(&model);
+    assert_eq!(cursor, Some(Position::new(x, y)));
+    let (model, _) = feed(model, [key('/'), key('w')]);
     let (buffer, cursor) = drawn(&model, TERM);
     let y = row_of(&model, &FormRow::Field(FormField::Folder));
     let at = cursor.expect("a cursor");
