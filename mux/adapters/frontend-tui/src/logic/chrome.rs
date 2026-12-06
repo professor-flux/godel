@@ -313,6 +313,9 @@ pub enum PanelLine {
     Summary,
     /// A row, and how many rows it lies under.
     Row(Path, usize),
+    /// What the session of the row above, as deep, needs from the user; a
+    /// click on it is a click on that row.
+    Detail(Path, usize, String),
     /// The heading over what an older build kept directly under `/`, which
     /// is no row: it is not selected, and a click on it does nothing.
     Older,
@@ -345,7 +348,11 @@ pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
             headed = true;
             lines.push(PanelLine::Older);
         }
-        lines.push(PanelLine::Row(path, depth));
+        let detail = detail_text(model, &path);
+        lines.push(PanelLine::Row(path.clone(), depth));
+        if let Some(detail) = detail {
+            lines.push(PanelLine::Detail(path, depth, detail));
+        }
     }
     let height = usize::from(model.area().rows.get());
     let summary = height > 1 && summary_text(model).is_some();
@@ -361,6 +368,25 @@ pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
         .into_iter()
         .chain(rows)
         .collect()
+}
+
+/// What a session needs from the user, said under its row: waiting,
+/// `asks: <tool>`; failed unseen, `failed: API error`; done unseen, its
+/// latest report's summary once the hub gave it; none for any other.
+pub fn detail_text(model: &Model, path: &Path) -> Option<String> {
+    let unseen = model.is_unseen(path);
+    match model.activity(path)? {
+        Activity::Waiting => Some(format!("asks: {}", model.waiting_on(path)?)),
+        Activity::Failed if unseen => Some("failed: API error".to_string()),
+        Activity::Done => model.summary(path).map(str::to_string),
+        _ => None,
+    }
+}
+
+/// The first column of a detail line under a row `depth` deep: two past
+/// the row's sigil, under its name.
+pub fn detail_at(depth: usize) -> u16 {
+    fold_mark(depth).end.saturating_add(2)
 }
 
 /// A session's mark in the panel while it has no activity.
@@ -565,6 +591,7 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
         let entry = shown.get(usize::from(row.saturating_sub(area.row)));
         let (path, depth) = match entry {
             Some(PanelLine::Row(path, depth)) => (path, depth),
+            Some(PanelLine::Detail(path, ..)) => return Spot::Row(path.clone()),
             Some(PanelLine::Summary) => return Spot::Summary,
             _ => return Spot::Nothing,
         };

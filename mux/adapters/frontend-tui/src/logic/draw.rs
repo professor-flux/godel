@@ -11,8 +11,9 @@ use wire::Path;
 use workspaces::Code;
 
 use super::chrome::{
-    OLDER, PanelLine, Placed, cut, float_frame, fold_mark, foot, foot_error, marked_row, not_shown,
-    panel_rows, ribbons, row_text, screen_top, summary_text, tab_label, tabs, view_label, width,
+    OLDER, PanelLine, Placed, cut, detail_at, float_frame, fold_mark, foot, foot_error, marked_row,
+    not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label, tabs,
+    view_label, width,
 };
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
@@ -256,7 +257,7 @@ fn tab_line(model: &Model, buf: &mut Buffer, screen: Rect) {
 
 /// The panel: the summary line, quiet, then the tree, the row marked bright,
 /// or reversed while keys move it, each row's age or rollup at its right,
-/// and the line at its edge.
+/// each detail quiet under its session's name, and the line at its edge.
 fn panel(model: &Model, buf: &mut Buffer) {
     let cols = model.panel_width();
     if cols == 0 {
@@ -276,6 +277,12 @@ fn panel(model: &Model, buf: &mut Buffer) {
             PanelLine::Row(path, depth) => (path, depth),
             PanelLine::Older => {
                 put(buf, bounds, 0, y, OLDER, Style::new().fg(QUIET));
+                continue;
+            }
+            PanelLine::Detail(_, depth, text) => {
+                let x = detail_at(depth);
+                let text = cut(&text, bounds.width.saturating_sub(x));
+                put(buf, bounds, x, y, &text, Style::new().fg(QUIET));
                 continue;
             }
             PanelLine::Summary => {

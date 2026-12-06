@@ -304,6 +304,11 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             let value = json!({"path": path.to_string(), "size": size});
             (Daemon::Workspaces, "resize", value, None)
         }
+        // As the hub's own `latest`: the topic's name and its owner.
+        Op::LatestReport(path) => {
+            let value = json!({"name": "report", "owner": path.to_string()});
+            (Daemon::Hub, "latest", value, None)
+        }
         Op::Attach(path) => {
             let value = json!({"path": path.to_string()});
             (
@@ -325,8 +330,10 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
 /// What `step` is told when `op` has no value.
 fn failure(op: Op, error: Error) -> Input {
     match error {
-        // The view goes on without the hub's statuses; see `step`.
-        Error::Mismatch(_) if op == Op::WatchStatus => Input::Answer(op, Reply::Mismatched),
+        // The view goes on without the hub; see `step`.
+        Error::Mismatch(_) if matches!(op, Op::WatchStatus | Op::LatestReport(_)) => {
+            Input::Answer(op, Reply::Mismatched)
+        }
         Error::Mismatch(_) => Input::Mismatched,
         Error::Fault(Fault::Refused { name, .. }) => Input::Answer(op, Reply::Refused(name)),
         other => Input::Answer(op, Reply::Failed(other.to_string())),
@@ -406,6 +413,8 @@ struct Calls {
     name: String,
     inputs: mpsc::Sender<Arrived>,
     mux: mpsc::UnboundedSender<(Op, Request)>,
+    /// The hub's `latest`.
+    hub: mpsc::UnboundedSender<(Op, Request)>,
     /// Workspaces' `send` and `resize`, which answer at once.
     workspaces: mpsc::UnboundedSender<(Op, Request)>,
     /// Workspaces' `make`, `start`, `run`, `rename` and `end`, which can take
@@ -417,7 +426,8 @@ struct Calls {
 
 impl Calls {
     fn new(sockets: Daemons, build: Build, name: String, inputs: mpsc::Sender<Arrived>) -> Calls {
-        let (mux_ends, workspaces_ends) = (Ends::default(), Ends::default());
+        let (mux_ends, workspaces_ends, hub_ends) =
+            (Ends::default(), Ends::default(), Ends::default());
         let caller = |socket: &PathBuf, ends: &Ends| {
             let (tx, rx) = mpsc::unbounded_channel();
             let to = (socket.clone(), Arc::clone(ends));
@@ -426,12 +436,13 @@ impl Calls {
         };
         Calls {
             mux: caller(&sockets.mux, &mux_ends),
+            hub: caller(&sockets.hub, &hub_ends),
             workspaces: caller(&sockets.workspaces, &workspaces_ends),
             processes: caller(&sockets.workspaces, &workspaces_ends),
             sockets,
             mux_ends,
             workspaces_ends,
-            hub_ends: Ends::default(),
+            hub_ends,
             build,
             name,
             inputs,
@@ -467,8 +478,8 @@ impl Calls {
         };
         let Some(held) = request.holds.clone() else {
             let caller = match (request.daemon, &op) {
-                // The hub is only watched; a call to it would go with the mux's.
-                (Daemon::Mux | Daemon::Hub, _) => &self.mux,
+                (Daemon::Mux, _) => &self.mux,
+                (Daemon::Hub, _) => &self.hub,
                 (
                     Daemon::Workspaces,
                     Op::Make { .. }

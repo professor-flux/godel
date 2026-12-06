@@ -6,7 +6,8 @@
 //! lost attach or one that sends a wrong item is made again, one ended by a
 //! refusal is that refusal, what a dropped stream sent is dropped, a call
 //! after workspaces restarts reaches the new daemon, an arrange reaches the
-//! mux, and a daemon of another build ends the frontend saying why.
+//! mux, a session done unseen has its report asked of the hub, and a daemon
+//! of another build ends the frontend saying why.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -169,6 +170,11 @@ impl Handler for Hub {
     ) -> Result<Answer, Fault> {
         let mut record = self.record.lock().expect("not poisoned");
         record.calls.push((method.into(), params));
+        if method == "latest" {
+            return Ok(Answer::Value(json!({
+                "seq": 4, "time": 0, "version": 1, "value": {"summary": "added retry"},
+            })));
+        }
         let status = json!({"Published": {
             "topic": {"owner": "/g/s", "name": "status"},
             "entry": {"seq": 3, "time": 0, "version": 1, "value": {"state": "idle"}},
@@ -412,6 +418,46 @@ async fn the_status_watch_reaches_the_hub() {
     assert!(params.get("owner").is_none(), "{params:?}");
     // Only `status` topics: the hub sends nothing of any other.
     assert_eq!(params.get("name"), Some(&json!("status")), "{params:?}");
+}
+
+/// A session that turns done unseen has its latest report asked of the hub,
+/// as `latest` of its `report`, by the hub's own contract.
+#[tokio::test]
+async fn a_done_unseen_asks_the_hub_for_its_report() {
+    let stand = stand_in(BUILD);
+    let (_running, _keys) = frontend(&stand);
+    let (ws, hub) = (&stand.workspaces, &stand.hub);
+    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 1).await);
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    // The tree shows `/g/s` running, in the tab not shown.
+    let s = json!({"Changed": {
+        "path": "/g/s",
+        "label": "s",
+        "command": {"argv": ["godel", "bridge", "claude"], "env": []},
+        "status": "Running",
+        "kind": "Session",
+        "folder": "/repo",
+    }});
+    let tree = ws.lock().expect("not poisoned").watches[0].clone();
+    tree.send(Ok(s)).await.expect("the tree watch is held");
+    let done = json!({"Published": {
+        "topic": {"owner": "/g/s", "name": "status"},
+        "entry": {"seq": 5, "time": 1, "version": 1, "value": {"state": "done"}},
+    }});
+    let statuses = hub.lock().expect("not poisoned").watches[0].clone();
+    statuses
+        .send(Ok(done))
+        .await
+        .expect("the status watch is held");
+    assert!(until(Duration::from_secs(5), || count(hub, "latest") == 1).await);
+    let record = hub.lock().expect("not poisoned");
+    let (_, params) = record
+        .calls
+        .iter()
+        .find(|(m, _)| m == "latest")
+        .expect("a latest");
+    assert_eq!(params.get("name"), Some(&json!("report")), "{params:?}");
+    assert_eq!(params.get("owner"), Some(&json!("/g/s")), "{params:?}");
 }
 
 /// A hub of another build does not end the view; the status watch is made again.

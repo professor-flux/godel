@@ -569,3 +569,164 @@ fn a_hidden_panel_asks_no_ticks() {
     let (_, effects) = feed(model, [Input::Key(PREFIX), key('f')]);
     assert_eq!(wakes(&effects), vec![125], "{effects:?}");
 }
+
+/// The panel's line after `name`'s row.
+fn line_after(model: &Model, name: &str) -> String {
+    let buf = buffer(model);
+    panel_line(&buf, row_of(&buf, model, name) + 1)
+}
+
+/// The hub's answer to `latest` of a report whose summary is `summary`.
+fn report(summary: &str) -> Reply {
+    Reply::Value(json!({
+        "seq": 9,
+        "time": 0,
+        "version": 1,
+        "value": {
+            "summary": summary,
+            "produced": "a branch",
+            "checks": "tests pass",
+            "needs_you": "",
+        },
+    }))
+}
+
+fn fetched(effects: &[Effect]) -> Vec<Path> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Call(Op::LatestReport(path)) => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_waiting_session_shows_what_it_asks() {
+    let (model, _) = feed(working(), [status("/g/s1", "waiting")]);
+    assert_eq!(line_after(&model, "s1"), "      asks: Bash");
+    // The next row follows the detail.
+    let buf = buffer(&model);
+    assert_eq!(row_of(&buf, &model, "s2"), row_of(&buf, &model, "s1") + 2);
+    // Named no tool: no detail.
+    let (model, _) = feed(model, [said("/g/s1", json!({"state": "waiting"}))]);
+    assert!(line_after(&model, "s1").contains("s2"));
+}
+
+#[test]
+fn a_failed_session_says_so() {
+    let (model, _) = feed(working(), [status("/h/t1", "failed")]);
+    assert_eq!(line_after(&model, "t1"), "      failed: API error");
+    // Looked at, it no longer needs the user.
+    let (model, _) = feed(model, [Input::Key(PREFIX), key('t')]);
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    assert_eq!(line_after(&model, "t1"), "");
+}
+
+#[test]
+fn a_done_unseen_session_shows_its_report_summary() {
+    let (model, effects) = feed(working(), [status("/h/t1", "done")]);
+    assert_eq!(fetched(&effects), vec![p("/h/t1")]);
+    // Before the answer, no detail.
+    assert_eq!(line_after(&model, "t1"), "");
+    let answer = Input::Answer(
+        Op::LatestReport(p("/h/t1")),
+        report("added retry to login and its tests"),
+    );
+    let (model, effects) = feed(model, [answer]);
+    assert!(fetched(&effects).is_empty());
+    assert_eq!(line_after(&model, "t1"), "      added retry to l\u{2026}");
+    assert_eq!(
+        model.summary(&p("/h/t1")),
+        Some("added retry to login and its tests")
+    );
+    // A done the user looks at as it comes asks for nothing.
+    let (_, effects) = feed(working(), [status("/g/s1", "done")]);
+    assert!(fetched(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn looking_at_it_clears_the_detail() {
+    let (model, _) = feed(
+        working(),
+        [
+            status("/h/t1", "done"),
+            Input::Answer(Op::LatestReport(p("/h/t1")), report("added retry")),
+        ],
+    );
+    assert_eq!(line_after(&model, "t1"), "      added retry");
+    let (model, _) = feed(model, [Input::Key(PREFIX), key('t')]);
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    assert_eq!(line_after(&model, "t1"), "");
+    assert_eq!(model.summary(&p("/h/t1")), None);
+    // Away again, still done: it stays seen, with nothing under it.
+    let (model, _) = feed(model, [Input::Key(PREFIX), key('t')]);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(line_after(&model, "t1"), "");
+}
+
+#[test]
+fn a_session_that_stops_drops_its_detail() {
+    let (model, _) = feed(
+        working(),
+        [
+            status("/h/t1", "done"),
+            Input::Answer(Op::LatestReport(p("/h/t1")), report("added retry")),
+            status("/g/s2", "waiting"),
+        ],
+    );
+    assert_eq!(line_after(&model, "t1"), "      added retry");
+    assert_eq!(line_after(&model, "s2"), "      asks: Bash");
+    let (model, _) = feed(
+        model,
+        [
+            session_with("/h/t1", Status::Saved),
+            session_with("/g/s2", Status::Exited(workspaces::Code::Exit(0))),
+        ],
+    );
+    assert_eq!(model.summary(&p("/h/t1")), None);
+    assert_eq!(line_after(&model, "t1"), "");
+    let lines = panel(&model);
+    assert!(!lines.iter().any(|l| l.contains("asks")), "{lines:#?}");
+    assert_eq!(model.needing(), (0, 1));
+}
+
+#[test]
+fn a_late_or_odd_report_answer_is_ignored() {
+    // The session moved on before the answer came.
+    let (model, _) = feed(
+        working(),
+        [
+            status("/h/t1", "done"),
+            status("/h/t1", "working"),
+            Input::Answer(Op::LatestReport(p("/h/t1")), report("added retry")),
+        ],
+    );
+    assert_eq!(model.summary(&p("/h/t1")), None);
+    assert_eq!(line_after(&model, "t1"), "");
+    assert_eq!(model.error(), None);
+    // Not a report, no report, a refusal, a failure, another build: nothing.
+    for reply in [
+        Reply::Value(json!({"value": 3})),
+        Reply::Value(json!({"value": {"summary": 3}})),
+        Reply::Value(Value::Null),
+        Reply::Refused("OutOfReach".into()),
+        Reply::Failed("no hub".into()),
+        Reply::Mismatched,
+    ] {
+        let (model, effects) = feed(
+            working(),
+            [
+                status("/h/t1", "done"),
+                Input::Answer(Op::LatestReport(p("/h/t1")), reply.clone()),
+            ],
+        );
+        assert_eq!(model.summary(&p("/h/t1")), None, "{reply:?}");
+        assert_eq!(line_after(&model, "t1"), "", "{reply:?}");
+        assert_eq!(model.error(), None, "{reply:?}");
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Exit(_))),
+            "{reply:?}: {effects:?}"
+        );
+    }
+}

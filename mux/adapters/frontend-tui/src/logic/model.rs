@@ -102,6 +102,8 @@ pub enum Op {
     },
     /// Workspaces' `attach`.
     Attach(Path),
+    /// The hub's `latest` of the `report` this session owns.
+    LatestReport(Path),
 }
 
 /// What an [`Op`] answered.
@@ -515,6 +517,12 @@ pub struct Model {
     /// The time, on the view's clock, a wake asked for is due, until a tick
     /// at or past it comes, so wakes never stack.
     pub(crate) woken: Option<u64>,
+    /// The summary of the latest report of each session done and unseen,
+    /// once the hub answered it.
+    pub(crate) summaries: BTreeMap<Path, String>,
+    /// The sessions this step heard turn done unseen, whose latest report is
+    /// asked for at its end.
+    pub(crate) fetching: Vec<Path>,
 }
 
 /// A session's status as the hub's subscription sent it.
@@ -582,6 +590,8 @@ impl Model {
             changed: BTreeMap::new(),
             waiting: BTreeMap::new(),
             woken: None,
+            summaries: BTreeMap::new(),
+            fetching: Vec::new(),
         }
     }
 
@@ -821,6 +831,14 @@ impl Model {
     pub fn waiting_on(&self, path: &Path) -> Option<&str> {
         (self.activity(path)? == Activity::Waiting)
             .then(|| self.waiting.get(path).map(String::as_str))
+            .flatten()
+    }
+
+    /// The summary of the latest report of the session at `path`, while it
+    /// is done and unseen and the hub has answered with one.
+    pub fn summary(&self, path: &Path) -> Option<&str> {
+        let done = self.activity(path) == Some(Activity::Done) && self.is_unseen(path);
+        done.then(|| self.summaries.get(path).map(String::as_str))
             .flatten()
     }
 

@@ -1150,7 +1150,8 @@ fn state(owner: &str, state: &str) -> Input {
 
 /// The design's example: `dev` open, `feature-a` waiting on Bash for two
 /// minutes, `feature-b` working since now, `feature-c` done unseen five
-/// minutes ago; `research` folded with two working.
+/// minutes ago, with its report's summary; `research` folded with two
+/// working.
 #[test]
 fn the_panel_with_feedback() {
     let model = showing(
@@ -1178,6 +1179,13 @@ fn the_panel_with_feedback() {
             Input::Heard(hub::Event::Live(hub::Seq(1))),
             Input::Tick(0),
             state("/dev/feature-c", "done"),
+            Input::Answer(
+                Op::LatestReport(p("/dev/feature-c")),
+                Reply::Value(serde_json::json!({
+                    "seq": 9, "time": 0, "version": 1,
+                    "value": {"summary": "added retry to login"},
+                })),
+            ),
             Input::Tick(180_000),
             state("/dev/feature-a", "waiting"),
             Input::Tick(300_000),

@@ -178,6 +178,9 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         let news = std::mem::take(&mut model.news);
         fx.push(Effect::Notify(nudge_text(&model, &news)));
     }
+    for path in std::mem::take(&mut model.fetching) {
+        fx.push(Effect::Call(Op::LatestReport(path)));
+    }
     look(&mut model);
     fx.push(Effect::Draw);
     wake(&mut model, &mut fx);
@@ -1290,6 +1293,10 @@ fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
 }
 
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
+    if let Op::LatestReport(path) = &op {
+        report_answered(model, path, &reply);
+        return;
+    }
     // An open refused or failed shows nothing later.
     if let Op::Open(tab) = &op
         && !matches!(reply, Reply::Value(_))
@@ -1401,6 +1408,21 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
     }
 }
 
+/// The hub answered `latest` of the report of the session at `path`: its
+/// summary is kept while the session is still done and unseen. Anything
+/// else, a value that is no report's, a refusal or a failure, says nothing:
+/// the detail line is a nicety, and the view works without the hub.
+fn report_answered(model: &mut Model, path: &Path, reply: &Reply) {
+    let done = model.activity(path) == Some(Activity::Done) && model.is_unseen(path);
+    let summary = match reply {
+        Reply::Value(entry) => entry.get("value").and_then(|v| v.get("summary")),
+        Reply::Refused(_) | Reply::Failed(_) | Reply::Mismatched => None,
+    };
+    if let Some(summary) = summary.and_then(serde_json::Value::as_str).filter(|_| done) {
+        model.summaries.insert(path.clone(), summary.to_string());
+    }
+}
+
 /// The workspaces refusal the frontend acts on that wire names `name`, by the
 /// name workspaces' own contract gives it.
 fn workspaces_refusal(name: &str) -> Option<Refused> {
@@ -1460,6 +1482,7 @@ fn said(model: &Model, op: &Op) -> String {
         Op::Send { path, .. } => format!("send to {}", l(path)),
         Op::Resize { path, .. } => format!("resize {}", l(path)),
         Op::Attach(p) => format!("attach {}", l(p)),
+        Op::LatestReport(p) => format!("the report of {}", l(p)),
     }
 }
 
@@ -1877,6 +1900,9 @@ fn tell(model: &mut Model, path: &Path, activity: Activity, time: hub::Time) {
     if matches!(activity, Activity::Done | Activity::Failed) {
         model.unseen.insert(path.clone());
     }
+    if activity == Activity::Done {
+        model.fetching.push(path.clone());
+    }
     let key = (path.clone(), activity);
     let recent = model
         .nudged
@@ -1905,6 +1931,7 @@ fn settle_statuses(model: &mut Model) {
         model.owed.remove(path);
         model.changed.remove(path);
         model.waiting.remove(path);
+        model.summaries.remove(path);
         model.nudged.retain(|(p, _), _| p != path);
     }
     let due: Vec<(Path, hub::Time)> = (model.owed.iter())
@@ -1955,11 +1982,14 @@ fn looked_at(model: &Model, path: &Path) -> bool {
     model.focus() == Some(path)
 }
 
-/// The focus of the tab shown is seen.
+/// The focus of the tab shown is seen, and a summary kept for a session no
+/// longer unseen goes.
 fn look(model: &mut Model) {
     if let Some(focus) = model.focus().cloned() {
         model.unseen.remove(&focus);
     }
+    let unseen = &model.unseen;
+    model.summaries.retain(|path, _| unseen.contains(path));
 }
 
 /// Goes to the next session that calls the user, after the focus in label
