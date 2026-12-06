@@ -139,8 +139,11 @@ RunError = Unauthorized | Webhook
   cannot load (1); it ends with 1 on `Unauthorized` or `Webhook`.
 - **`godel inbox setup telegram`**, as `/`, asks for the token on the terminal,
   writes `~/.config/godel/telegram.json` with no chats, made 0600 before
-  anything is written to it, and asks the user to send `/start` to the bot. It
-  records the chat of the first message that comes and confirms it; then starts
+  anything is written to it, prints a one-time code (8 random bytes, lowercase
+  hex) and asks the user to send `/start <code>` to the bot. It records only the
+  chat of a message whose text is exactly `/start <code>` and confirms it; every
+  other update (an older message, a stranger, a channel post, a wrong code) is
+  confirmed and ignored, and setup keeps waiting. Then it starts
   `godel inbox intake telegram --config <file>` as a plain process directly
   under `/`, labelled `inbox`, and says that Telegram keeps a message at most
   24 h while the intake is stopped. Where Telegram cannot be reached, it stops
@@ -166,7 +169,7 @@ RunError = Unauthorized | Webhook
 | The token stays out of the hub: not in a topic, the process's command, a printed line or an error's text; a config open to group or others is refused, and setup makes it private before writing it. | A leaked bot token | `the_token_is_never_published`, `an_error_never_holds_the_token`, `a_loose_config_is_refused`, `save_makes_an_existing_file_private_before_writing`, `setup_writes_a_private_config` |
 | A link is cut from the text by UTF-16 units, as Telegram counts. | A link cut wrong after an emoji | `a_url_after_emoji_is_cut_exactly`, `a_text_link_gives_its_url`, `media_without_caption_is_named` |
 | The intake never exits for a network, API or hub error; it says each and backs off, 1 s doubling to 60 s; it stops, saying why, only on a webhook or a refused token. | A crash on a blip; a stopped intake with no reason; a hot retry loop | `a_conflict_is_reported_and_retried`, `the_backoff_doubles_to_a_minute_and_resets`, `a_webhook_stops_the_intake_saying_why`, `answers_are_read_by_status` |
-| The intake runs only as a godel process, from its config; setup records the chat that sent `/start`. | Items taken in as `/`; an intake with nobody allowed | `the_intake_runs_only_as_a_godel_process_with_its_config`, `setup_records_the_chat_that_sent_start`, `setup_with_no_token_is_a_usage_error` |
+| The intake runs only as a godel process, from its config; setup allows only the chat that sent `/start <code>` with its one-time code, and confirms and ignores every other update. | Items taken in as `/`; an intake with nobody allowed; an old message, a stranger, a channel post or a wrong code allow-listed | `the_intake_runs_only_as_a_godel_process_with_its_config`, `setup_records_the_chat_that_sent_start`, `setup_ignores_messages_before_the_code`, `setup_ignores_a_wrong_code`, `setup_with_no_token_is_a_usage_error` |
 
 ## 3. Imports
 

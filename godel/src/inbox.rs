@@ -267,7 +267,7 @@ impl Topics for EachCall {
 }
 
 /// Asks for the bot's token, writes the config, records the chat that sends
-/// `/start`, and starts the intake as a plain process directly under `/`.
+/// `/start <code>` with a one-time code, and starts the intake as a plain process directly under `/`.
 async fn setup(build: Build) -> ExitCode {
     let made = async {
         let caller = command::caller(&build)
@@ -282,7 +282,19 @@ async fn setup(build: Build) -> ExitCode {
             .to_owned();
         let file = home.join(CONFIG);
         let mut out = std::io::stdout();
-        set_up(&file, &mut std::io::stdin().lock(), &mut out, HttpBot::new).await?;
+        let code: String = random::<8>()
+            .map_err(failed)?
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        set_up(
+            &file,
+            &mut std::io::stdin().lock(),
+            &mut out,
+            &code,
+            HttpBot::new,
+        )
+        .await?;
         let path = start_intake(&file, &build).await?;
         Ok::<_, Unmade>(format!(
             "The intake runs as {path}, labelled {LABEL}.\n\
@@ -303,12 +315,15 @@ async fn setup(build: Build) -> ExitCode {
 }
 
 /// The steps of setup before the intake starts: the token from `input`, the
-/// config at `file` (private before anything is written), then the chat that
-/// sends `/start`, recorded and its update confirmed.
+/// config at `file` (private before anything is written), then the chat of
+/// the first message whose text is exactly `/start <code>`, recorded and its
+/// update confirmed. Every update before it is confirmed and ignored, so an
+/// old message, a stranger, a channel post or a wrong code is never allowed.
 async fn set_up<B: Bot>(
     file: &std::path::Path,
     input: &mut impl BufRead,
     out: &mut impl Write,
+    code: &str,
     bot: impl FnOnce(Token) -> Result<B, BotError>,
 ) -> Result<(), Unmade> {
     write!(out, "Your bot's token, from @BotFather: ").map_err(failed)?;
@@ -325,7 +340,7 @@ async fn set_up<B: Bot>(
     inbox_intake_telegram::save(file, &token, &[]).map_err(failed)?;
     writeln!(
         out,
-        "Wrote {}.\nNow send /start to your bot from Telegram.",
+        "Wrote {}.\nNow send /start {code} to your bot from Telegram.",
         file.display()
     )
     .map_err(failed)?;
@@ -336,13 +351,26 @@ async fn set_up<B: Bot>(
             file.display()
         ))
     };
+    let start = format!("/start {code}");
     let update = loop {
         let raws = bot
             .updates(inbox_intake_telegram::POLL_S)
             .await
             .map_err(again)?;
-        if let Some(update) = raws.iter().find_map(read_update) {
+        let sent = raws
+            .iter()
+            .filter(|raw| raw.get("message").is_some())
+            .filter_map(read_update)
+            .find(|update| update.text.as_deref() == Some(start.as_str()));
+        if let Some(update) = sent {
             break update;
+        }
+        let last = raws
+            .iter()
+            .filter_map(|raw| raw.get("update_id").and_then(Value::as_i64))
+            .max();
+        if let Some(last) = last {
+            bot.confirm(last.saturating_add(1)).await.map_err(again)?;
         }
     };
     inbox_intake_telegram::save(file, &token, &[update.chat]).map_err(failed)?;
@@ -572,6 +600,7 @@ mod tests {
             &file,
             &mut "123:SECRET\n".as_bytes(),
             &mut out,
+            "c0de",
             unreachable,
         ))
         .unwrap_err();
@@ -580,7 +609,7 @@ mod tests {
         assert!(why.contains("setup telegram again"), "{why}");
         assert!(!why.contains("SECRET"), "{why}");
         let said = String::from_utf8(out).unwrap();
-        assert!(said.contains("send /start to your bot"), "{said}");
+        assert!(said.contains("send /start c0de to your bot"), "{said}");
         assert!(!said.contains("SECRET"), "{said}");
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -588,29 +617,71 @@ mod tests {
         assert!(config.chats().is_empty());
     }
 
-    #[test]
-    fn setup_records_the_chat_that_sent_start() {
+    /// A message update from `chat` saying `text`.
+    fn said_in(update_id: i64, chat: i64, text: &str) -> Value {
+        json!({
+            "update_id": update_id,
+            "message": {"message_id": 1, "date": 1, "chat": {"id": chat}, "text": text}
+        })
+    }
+
+    /// Runs setup with the code `c0de` against `answers`; gives the chats
+    /// recorded and the offsets confirmed.
+    fn set_up_with(answers: Vec<Vec<Value>>) -> (Vec<i64>, Vec<i64>) {
         let home = tempfile::tempdir().unwrap();
         let file = home.path().join(CONFIG);
-        let start = json!({
-            "update_id": 40,
-            "message": {"message_id": 1, "date": 1, "chat": {"id": 77}, "text": "/start"}
-        });
         let confirmed = std::sync::Arc::default();
         let bot = Script {
-            answers: vec![Vec::new(), vec![start]],
+            answers,
             confirmed: std::sync::Arc::clone(&confirmed),
         };
+        let mut out = Vec::new();
         block_on(set_up(
             &file,
             &mut "1:a\n".as_bytes(),
-            &mut Vec::new(),
+            &mut out,
+            "c0de",
             |_| Ok(bot),
         ))
         .unwrap();
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("/start c0de"), "{said}");
         let (config, _) = inbox_intake_telegram::load(&file).unwrap();
-        assert_eq!(config.chats(), [77]);
-        assert_eq!(*confirmed.lock().unwrap(), [41]);
+        let confirmed = confirmed.lock().unwrap().clone();
+        (config.chats().to_vec(), confirmed)
+    }
+
+    #[test]
+    fn setup_records_the_chat_that_sent_start() {
+        let (chats, confirmed) =
+            set_up_with(vec![Vec::new(), vec![said_in(40, 77, "/start c0de")]]);
+        assert_eq!(chats, [77]);
+        assert_eq!(confirmed, [41]);
+    }
+
+    #[test]
+    fn setup_ignores_messages_before_the_code() {
+        let channel = json!({
+            "update_id": 31,
+            "channel_post": {"message_id": 1, "date": 1, "chat": {"id": -5}, "text": "/start c0de"}
+        });
+        let (chats, confirmed) = set_up_with(vec![
+            vec![said_in(30, 66, "hi"), channel],
+            vec![said_in(40, 66, "/start"), said_in(41, 77, "/start c0de")],
+        ]);
+        assert_eq!(chats, [77]);
+        assert_eq!(confirmed, [32, 42]);
+    }
+
+    #[test]
+    fn setup_ignores_a_wrong_code() {
+        let (chats, confirmed) = set_up_with(vec![
+            vec![said_in(40, 66, "/start beef")],
+            vec![said_in(41, 66, "/start c0de now")],
+            vec![said_in(42, 77, "/start c0de")],
+        ]);
+        assert_eq!(chats, [77]);
+        assert_eq!(confirmed, [41, 42, 43]);
     }
 
     #[test]
@@ -621,6 +692,7 @@ mod tests {
             &file,
             &mut "\n".as_bytes(),
             &mut Vec::new(),
+            "c0de",
             |_| -> Result<Script, BotError> { unreachable!("no bot without a token") },
         ))
         .unwrap_err();
