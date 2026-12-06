@@ -443,7 +443,8 @@ pub fn row_text(model: &Model, path: &Path, depth: usize, cols: u16) -> (String,
         (Some(activity), _) if activity != Activity::Idle => {
             model.age(path).map(age_text).unwrap_or_default()
         }
-        (None, Some((rolled, count))) if model.is_project(path) => {
+        // A calm project, its sessions idle or seen, says nothing.
+        (None, Some((rolled, count))) if model.is_project(path) && rolled != Activity::Idle => {
             format!("{} {count}", panel_glyph(model, rolled))
         }
         _ => String::new(),

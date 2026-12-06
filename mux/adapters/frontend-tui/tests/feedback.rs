@@ -325,6 +325,38 @@ fn a_project_row_shows_its_most_urgent_state_and_how_many() {
 }
 
 #[test]
+fn a_calm_project_says_nothing_at_its_right() {
+    // `home`'s one session done, unseen: `✓ 1`.
+    let (model, _) = feed(working(), [status("/h/t1", "done")]);
+    let buf = buffer(&model);
+    let h = panel_line(&buf, row_of(&buf, &model, "home"));
+    assert!(h.ends_with("\u{2713} 1"), "{h:?}");
+    // Seen, it ranks idle: nothing at the right, as for a project all idle.
+    let (model, _) = feed(model, [Input::Key(PREFIX), key('t')]);
+    assert_eq!(model.focus(), Some(&p("/h/t1")));
+    let (model, _) = feed(
+        model,
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            Input::Key(PREFIX),
+            key('t'),
+        ],
+    );
+    assert_eq!(model.rollup(&p("/h")), Some((Activity::Idle, 1)));
+    assert_eq!(model.rollup(&p("/g")), Some((Activity::Idle, 2)));
+    let buf = buffer(&model);
+    let h = panel_line(&buf, row_of(&buf, &model, "home"));
+    assert!(h.ends_with("home"), "{h:?}");
+    let g = panel_line(&buf, row_of(&buf, &model, "godel"));
+    assert!(g.ends_with("godel"), "{g:?}");
+    // The tab marks keep the idle mark.
+    let tabs = row_line(&buf, 0);
+    assert!(tabs.contains("\u{25cb} godel"), "{tabs:?}");
+    assert!(tabs.contains("\u{25cb} home"), "{tabs:?}");
+}
+
+#[test]
 fn a_session_row_shows_its_age_at_the_right() {
     let (model, _) = feed(
         working(),
