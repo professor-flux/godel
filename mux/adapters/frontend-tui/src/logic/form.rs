@@ -429,9 +429,10 @@ fn step_agent(model: &Model, agent: Agent, by: isize) -> Agent {
     found[(here.cast_signed() + by).rem_euclid(n).cast_unsigned()]
 }
 
-/// The agent found that `letter` starts, after `agent` when it starts it
+/// The agent found that `letter` starts, in either case, after `agent` when it starts it
 /// too, so the letter of two goes round them; `agent` when none.
 fn lettered(model: &Model, agent: Agent, letter: char) -> Agent {
+    let letter = letter.to_ascii_lowercase();
     let starts = |a: &Agent| a.name().starts_with(letter);
     let found: Vec<Agent> = found(model).into_iter().filter(starts).collect();
     match found.iter().position(|a| *a == agent) {

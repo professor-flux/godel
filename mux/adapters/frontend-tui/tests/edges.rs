@@ -1023,6 +1023,15 @@ fn agents_are_found_on_the_path() {
         agents_on(Some(&std::env::join_paths([one.path()]).expect("a PATH"))).contains("claude")
     );
     assert!(agents_on(None).is_empty());
+    // A folder of `PATH` not absolute, as an empty one is, names the folder
+    // the view runs in, so it is skipped.
+    let here = tempfile::tempdir_in(".").expect("a dir here");
+    file(&here, "claude", 0o755);
+    let name = here.path().file_name().expect("a name");
+    let relative = std::env::join_paths([std::path::Path::new(name)]).expect("a PATH");
+    assert!(agents_on(Some(&relative)).is_empty());
+    let absolute = std::env::join_paths([here.path()]).expect("a PATH");
+    assert!(agents_on(Some(&absolute)).contains("claude"));
 }
 
 /// A listing names the subfolders of a folder whose names start with the

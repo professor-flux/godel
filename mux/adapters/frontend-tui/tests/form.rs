@@ -953,6 +953,50 @@ fn after_a_project_is_made_a_session_is_offered() {
     assert_eq!(model.mode(), &Mode::Work);
 }
 
+/// A project made offers its session form only while it is what is
+/// pending: a start answered before the tree shows the project takes its
+/// place, and the offer with it.
+#[test]
+fn an_offer_goes_when_another_is_pending() {
+    let start = Op::Start {
+        parent: p("/g"),
+        label: Label::parse("x").expect("a label"),
+        command: bridge("claude"),
+        kind: Kind::Session,
+        folder: Some(folder("/repo")),
+        size: None,
+    };
+    let value = serde_json::to_value(Process {
+        path: p("/g/k9"),
+        label: Label::parse("x").expect("a label"),
+        command: bridge("claude"),
+        status: Status::Running,
+        kind: Kind::Session,
+        folder: folder("/repo"),
+    })
+    .expect("a value");
+    let inputs = [
+        prefix(),
+        key('w'),
+        code(KeyCode::Enter),
+        made("work", "/work"),
+        Input::Answer(start, mux_frontend_tui::Reply::Value(value)),
+        project("/q7", "work", "/work"),
+    ];
+    let (model, _) = feed(at_root(), inputs);
+    assert_eq!(model.mode(), &Mode::Work);
+}
+
+/// An agent's letter picks it in either case.
+#[test]
+fn an_agents_letter_ignores_case() {
+    let upper = |c: char| Input::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::SHIFT));
+    let (model, _) = feed(in_project(&[]), [prefix(), key('a'), upper('O')]);
+    assert_eq!(offered(&model), "opencode");
+    let (model, _) = feed(model, [upper('C')]);
+    assert_eq!(offered(&model), "claude");
+}
+
 /// A press of the left button at (`column`, `row`).
 fn click(column: u16, row: u16) -> Input {
     Input::Mouse(MouseEvent {

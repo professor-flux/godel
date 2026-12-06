@@ -82,11 +82,17 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
 }
 
 /// The agents, by the word `godel bridge` takes, that `path`, a `PATH`,
-/// holds: an executable file of that name in one of its folders.
+/// holds: an executable file of that name in one of its absolute folders.
+/// One not absolute, as an empty one is, names a folder by where the view
+/// runs, so it is skipped.
 #[doc(hidden)]
 pub fn agents_on(path: Option<&OsStr>) -> BTreeSet<&'static str> {
     let folders: Vec<PathBuf> = path
-        .map(|p| std::env::split_paths(p).collect())
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|f| f.is_absolute())
+                .collect()
+        })
         .unwrap_or_default();
     let runs = |file: PathBuf| {
         std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
