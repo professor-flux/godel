@@ -764,6 +764,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "inbox-topics-hub"
+version = "0.0.0"
+dependencies = [
+ "hub",
+ "inbox",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "wire",
+ "wire-rpc-socket",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

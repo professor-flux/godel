@@ -81,6 +81,7 @@ nothing was new.
 | Every topic is declared before it is published. | A write the hub refuses for want of a shape | `add_declares_then_publishes_unsorted`, `send_to_publishes_in_order_and_declares_each_topic_first` |
 | An item id is one name segment, from a chat and message id or from drawn bytes. | A topic name that is not valid | `item_ids_are_name_segments` |
 | The wire shapes are tagged as above. | A reader in another part misreading | `the_json_shapes_are_tagged`, `declared_shapes_describe_the_wire_tags` |
+| The hub adapter makes every call as its caller, reads every owner at or below the path and no name outside the prefix, forgets removed topics, and fails a silent hub within `DEADLINE` (5 s, all of a value's calls together). | A call made as another owner; an item missed under a project; a removed item shown; a hung hub stalling the caller | `every_call_is_made_as_the_caller`, `held_reads_every_owner_below_and_only_names_below_the_prefix`, `held_drops_removed_topics`, `a_silent_hub_fails_within_the_deadline` |
 | Lists show what the user can act on, in a fixed order. | A sorted item on the screen; an unstable order | `unsorted_lists_newest_first_and_skips_sorted`, `new_items_are_only_the_projects` |
 
 ## 3. Imports

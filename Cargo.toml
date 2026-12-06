@@ -1,5 +1,5 @@
 [workspace]
-members = ["bridge", "bridge/adapters/names-workspaces", "bridge/adapters/topics-hub", "godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "inbox", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/ids-urandom", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-macos", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty", "workspaces/adapters/tree-hub"]
+members = ["bridge", "bridge/adapters/names-workspaces", "bridge/adapters/topics-hub", "godel", "hub", "hub/adapters/clock-system", "hub/adapters/datastore-sqlite", "hub/adapters/live-tokio", "hub/adapters/rpc-socket", "inbox", "inbox/adapters/topics-hub", "mux", "mux/adapters/frontend-tui", "mux/adapters/rpc-socket", "mux/adapters/views-hub", "wire", "wire/adapters/rpc-socket", "workspaces", "workspaces/adapters/holders-socket", "workspaces/adapters/ids-urandom", "workspaces/adapters/rpc-socket", "workspaces/adapters/scope-macos", "workspaces/adapters/scope-systemd", "workspaces/adapters/screen-vt100", "workspaces/adapters/terminal-pty", "workspaces/adapters/tree-hub"]
 resolver = "3"
 
 [workspace.package]
@@ -40,6 +40,7 @@ hub-datastore-sqlite = { path = "hub/adapters/datastore-sqlite" }
 hub-live-tokio = { path = "hub/adapters/live-tokio" }
 hub-rpc-socket = { path = "hub/adapters/rpc-socket" }
 inbox = { path = "inbox" }
+inbox-topics-hub = { path = "inbox/adapters/topics-hub" }
 mux = { path = "mux" }
 mux-frontend-tui = { path = "mux/adapters/frontend-tui" }
 mux-rpc-socket = { path = "mux/adapters/rpc-socket" }

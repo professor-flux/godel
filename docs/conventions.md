@@ -41,6 +41,7 @@ mux/adapters/rpc-socket/            crate mux-rpc-socket
 mux/adapters/views-hub/             crate mux-views-hub
 mux/adapters/frontend-tui/          crate mux-frontend-tui
 inbox/                        core
+inbox/adapters/topics-hub/          crate inbox-topics-hub
 bridge/                       core
 bridge/adapters/topics-hub/          crate bridge-topics-hub
 bridge/adapters/names-workspaces/    crate bridge-names-workspaces
