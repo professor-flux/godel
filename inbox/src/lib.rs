@@ -307,13 +307,15 @@ fn family(text: &str) -> Name {
     }
 }
 
-/// The schema a topic of the inbox is declared with.
-fn declaration(topic: &Topic) -> Value {
-    let shape = match topic.name.segments().first() {
-        Some(first) if first.as_str() == INBOX => schema_of::<Delivered>(),
-        _ => schema_of::<Intake>(),
-    };
-    state(shape)
+/// What `topic` is declared with: `declares_intake` or `declares_inbox`.
+fn declared_as(topic: &Topic) -> Result<Value, Failed> {
+    if let Some(id) = ItemId::of_inbox(topic) {
+        return Ok(declares_inbox(&topic.owner, &id).1);
+    }
+    match ItemId::of_intake(topic) {
+        Some(id) => Ok(declares_intake(&topic.owner, &id).1),
+        None => Err(Failed(format!("{topic:?} is not a topic of the inbox"))),
+    }
 }
 
 /// Declares every topic, then publishes in order, stopping at the first
@@ -322,11 +324,7 @@ async fn write<T: Topics>(t: &mut T, out: Vec<(Topic, Value)>) -> Result<(), Fai
     let mut declared: Vec<&Topic> = Vec::new();
     for (topic, _) in &out {
         if !declared.contains(&topic) {
-            let Value::Object(mut declaration) = declaration(topic) else {
-                continue;
-            };
-            let shape = declaration.remove("shape").unwrap_or(Value::Null);
-            t.declare(topic, shape).await?;
+            t.declare(topic, declared_as(topic)?).await?;
             declared.push(topic);
         }
     }

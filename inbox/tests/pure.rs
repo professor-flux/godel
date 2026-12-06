@@ -186,6 +186,22 @@ fn dismiss_marks_dismissed() {
 }
 
 #[test]
+fn a_sending_item_cannot_be_dismissed() {
+    let held = Held(vec![intake_at(
+        "/tg",
+        "a",
+        &Intake::Sending {
+            item: item("reel", 5),
+            to: path("/p"),
+        },
+    )]);
+    assert_eq!(
+        dismiss(&held, &id("a")),
+        Err(Refused::SendingElsewhere { to: path("/p") })
+    );
+}
+
+#[test]
 fn done_marks_done() {
     let it = item("reel", 5);
     let held = Held(vec![inbox_at(

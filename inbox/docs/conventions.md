@@ -10,8 +10,6 @@ block; what each does:
 
 - `inbox`: the item types, the topics, the transitions and the `Topics` port
   with the calls that use it.
-- Planned: `inbox-topics-hub`, the `Topics` port in the hub, and
-  `inbox-intake-telegram`, which takes Telegram messages in.
 
 ## Stack
 

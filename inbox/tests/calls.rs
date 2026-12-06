@@ -27,7 +27,8 @@ struct Memory {
 
 impl Topics for Memory {
     async fn declare(&mut self, topic: &Topic, schema: Value) -> Result<(), Failed> {
-        assert!(schema.is_object(), "a declared shape");
+        assert_eq!(schema["kind"], "State", "a declared state");
+        assert!(schema["shape"].is_object(), "a declared shape");
         self.calls.push(Call::Declare(topic.clone()));
         Ok(())
     }

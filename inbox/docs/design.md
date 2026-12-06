@@ -54,11 +54,13 @@ first failure.
 ```
 take    owner id item   Unsorted, unless owner already holds the id: nothing
 send    id to now       Sending to; New in to unless to holds the id; Sent to
-dismiss id              Dismissed
+dismiss id              Dismissed; refused while Sending
 done    project id      Done; nothing where it already is
 ```
 
 `Refused = NoItem | NotUnsorted | SendingElsewhere { to } | NotDelivered`.
+`SendingElsewhere { to }` is also what `dismiss` answers for a `Sending` item:
+a cut send's only way on is to finish it to `to`.
 `unsorted` lists the `Unsorted` and `Sending` items, newest received first;
 `new_items` a project's `New` items, oldest sent first.
 
@@ -73,7 +75,7 @@ nothing was new.
 | Property | Failure it prevents | Guard |
 |---|---|---|
 | A send delivers before it marks: `Sending`, then the project's `New`, then `Sent`. A send cut short leaves `Sending`, and only a send to the same project goes on, so an item is never in two projects and a `Done` item is not brought back. | An item marked sent that never arrived; one item in two projects; a done item told again | `a_send_delivers_before_it_marks`, `a_cut_send_finishes_to_the_same_project`, `a_repeated_send_changes_nothing`, `a_done_item_is_not_sent_again`, `a_send_failing_after_sending_leaves_sending` |
-| Only an unsorted item is sent or dismissed. | A sorted item reappearing | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing` |
+| Only an unsorted item is sent or dismissed; a `Sending` item cannot be dismissed, its only way on is to finish. | A sorted item reappearing; a half-delivered item stranded | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing`, `a_sending_item_cannot_be_dismissed` |
 | Taking an item twice is harmless: an id the owner holds is not written again. | Duplicates; a sorted item back to `Unsorted` | `a_retaken_update_writes_nothing_new`, `a_sorted_item_is_not_taken_again`, `take_in_twice_publishes_once` |
 | `done` is idempotent, and only on what the project holds. | A second `done` failing; a mark on nothing | `done_marks_done`, `done_of_a_done_item_publishes_nothing`, `done_of_a_missing_item_is_refused` |
 | Every topic is declared before it is published. | A write the hub refuses for want of a shape | `add_declares_then_publishes_unsorted`, `send_to_publishes_in_order_and_declares_each_topic_first` |
@@ -83,4 +85,6 @@ nothing was new.
 
 ## 3. Imports
 
-`wire` only, with `serde`, `serde_json`, `schemars` and `thiserror`.
+`wire` only, with `serde`, `serde_json`, `schemars` and `thiserror`: no
+runtime, socket, store or terminal crate, and no I/O, clock, thread or process
+module in the source. Guard: `inbox_core_is_pure`.
