@@ -9,7 +9,9 @@ pub mod terminal;
 
 pub use logic::draw::draw;
 pub use logic::encode::{Modes, encode_key, encode_mouse, encode_paste};
-pub use logic::form::{Form, FormField, FormKind, session_name};
+pub use logic::form::{
+    Choice, Form, FormField, FormKind, expand, folder_choices, folder_missing, session_name,
+};
 pub use logic::model::{
     Agent, Effect, Field, Held, Input, Mode, Model, Op, PANEL_WIDTH, PREFIX, Pane, PaneState,
     Panel, Reply, SCROLLBACK, Selection, TermSize,

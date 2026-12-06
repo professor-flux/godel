@@ -160,6 +160,18 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             fx.push(Effect::Exit(Some(MISMATCHED.into())));
             return (model, fx);
         }
+        Input::Listed {
+            dir,
+            hidden,
+            entries,
+        } => {
+            lays_out = false;
+            let mode = std::mem::replace(&mut model.mode, Mode::Work);
+            model.mode = match mode {
+                Mode::Form(open) => Mode::Form(form::listed(&model, open, dir, hidden, entries)),
+                other => other,
+            };
+        }
         Input::Tick(now) => {
             model.now = now;
             on_tick(&mut model, now, &mut fx);
@@ -174,6 +186,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             return (model, fx);
         }
     }
+    ask_listing(&mut model, &mut fx);
     if lays_out {
         sync(&mut model, in_use, &mut fx);
     }
@@ -189,6 +202,18 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     fx.push(Effect::Draw);
     wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// Asks the edges for the listing the open form wants, when it is not the
+/// one asked last.
+fn ask_listing(model: &mut Model, fx: &mut Vec<Effect>) {
+    if let Mode::Form(open) = &model.mode {
+        let mut open = open.clone();
+        if let Some((dir, hidden)) = form::ask(model, &mut open) {
+            fx.push(Effect::List { dir, hidden });
+        }
+        model.mode = Mode::Form(open);
+    }
 }
 
 /// How long a row flashes after it changes, in milliseconds.

@@ -3,9 +3,11 @@
 use std::collections::BTreeSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::path::PathBuf;
+
 use mux_frontend_tui::{
-    Agent, Effect, FormField, FormKind, Input, Mode, Model, Op, PREFIX, TermSize, session_name,
-    start, step,
+    Agent, Choice, Effect, FormField, FormKind, Input, Mode, Model, Op, PREFIX, TermSize, expand,
+    folder_choices, folder_missing, session_name, start, step,
 };
 use wire::Path;
 use workspaces::{Command, Event, Folder, Kind, Label, Process, Project, Status};
@@ -329,4 +331,265 @@ fn the_agent_is_picked_not_typed() {
     assert_eq!(offered(&model), "pi");
     let (model, _) = feed(model, [key('o')]);
     assert_eq!(offered(&model), "opencode");
+}
+
+/// A frontend opened at `/home/u/here`, showing the tab of project `/g`,
+/// labelled `dev`, in folder `/repo`, with a session in `/repo`; and project
+/// `/h`, in folder `/work`, with a session in `/work/x`.
+fn with_known() -> Model {
+    let begun = start("main", false, TERM, folder("/home/u/here"))
+        .expect("a view starts")
+        .0;
+    let inputs = [
+        viewed(&["/g", "/h", "/"]),
+        project("/g", "dev", "/repo"),
+        project("/h", "api", "/work"),
+        session("/g/k1", "claude-1", "/repo"),
+        session("/h/k2", "claude-1", "/work/x"),
+        Input::Watched(Event::Live),
+    ];
+    feed(begun, inputs).0
+}
+
+/// The keys to the folder field of a new session's form.
+fn to_folder() -> Vec<Input> {
+    vec![prefix(), key('a'), code(KeyCode::Tab)]
+}
+
+/// The choices the form at hand lists, each a path and a hint.
+fn choices(model: &Model) -> Vec<(String, Option<&'static str>)> {
+    let form = model.form().expect("a form");
+    (folder_choices(model, form).into_iter())
+        .map(|Choice { path, hint }| (path, hint))
+        .collect()
+}
+
+/// The paths the form at hand lists.
+fn listed(model: &Model) -> Vec<String> {
+    choices(model).into_iter().map(|(path, _)| path).collect()
+}
+
+/// The listings `effects` ask for, each a folder and whether hidden ones
+/// are asked for.
+fn lists(effects: &[Effect]) -> Vec<(String, bool)> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::List { dir, hidden } => Some((dir.display().to_string(), *hidden)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The edges' answer of a listing of `dir`, of folders `entries`.
+fn answer(dir: &str, entries: Option<&[&str]>) -> Input {
+    Input::Listed {
+        dir: PathBuf::from(dir),
+        hidden: false,
+        entries: entries.map(|e| e.iter().map(ToString::to_string).collect()),
+    }
+}
+
+/// The folder of the start among `effects`.
+fn started_in(effects: &[Effect]) -> Option<String> {
+    match the_start(effects)? {
+        Op::Start {
+            folder: Some(at), ..
+        } => Some(at.as_path().display().to_string()),
+        _ => None,
+    }
+}
+
+fn owned(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn the_folder_list_offers_known_folders_first() {
+    let expected = vec![
+        ("/repo".to_string(), Some("(project)")),
+        ("/work".to_string(), None),
+        ("/work/x".to_string(), None),
+        ("/home/u/here".to_string(), Some("(here)")),
+    ];
+    // Before a key is typed in it, the field shows the project's folder and
+    // lists every folder known, the project's picked.
+    let (model, _) = feed(with_known(), to_folder());
+    let form = model.form().expect("a form");
+    assert_eq!((form.folder.as_str(), form.picked), ("/repo", 0));
+    assert_eq!(choices(&model), expected);
+    // Cleared, the same.
+    let (model, effects) = feed(model, [code(KeyCode::Backspace)]);
+    assert_eq!(model.form().expect("a form").folder, "");
+    assert_eq!(choices(&model), expected);
+    assert_eq!(lists(&effects), vec![], "nothing typed to list");
+    // The first key typed takes the place of the folder filled in.
+    let (model, _) = feed(with_known(), [to_folder(), typed("w")].concat());
+    assert_eq!(model.form().expect("a form").folder, "w");
+}
+
+#[test]
+fn typing_filters_by_letters_in_order() {
+    let (model, effects) = feed(with_known(), [to_folder(), typed("wx")].concat());
+    assert_eq!(listed(&model), owned(&["/work/x"]));
+    assert_eq!(lists(&effects), vec![], "letters are no path to list");
+    let (model, _) = feed(with_known(), [to_folder(), typed("WX")].concat());
+    assert_eq!(listed(&model), owned(&["/work/x"]), "case is ignored");
+    let (model, _) = feed(with_known(), [to_folder(), typed("re")].concat());
+    assert_eq!(listed(&model), owned(&["/repo", "/home/u/here"]));
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/repo".into()));
+    assert_eq!(model.mode(), &Mode::Work);
+}
+
+#[test]
+fn typing_a_path_lists_its_subfolders() {
+    let (model, effects) = feed(with_known(), [to_folder(), typed("/work/")].concat());
+    // Asked once each time the folder part changes, not on every key.
+    let asked = vec![("/".to_string(), false), ("/work".to_string(), false)];
+    assert_eq!(lists(&effects), asked);
+    // A folder known is listed as typed before any listing comes.
+    assert_eq!(listed(&model), owned(&["/work", "/work/x"]));
+    let (model, _) = feed(model, [answer("/work", Some(&["a", "b"]))]);
+    // The folder typed first, as a listing shows it is there, then the known
+    // that match, then the listing's.
+    assert_eq!(
+        listed(&model),
+        owned(&["/work", "/work/x", "/work/a", "/work/b"])
+    );
+    let (model, effects) = feed(model, typed("a"));
+    assert_eq!(lists(&effects), vec![]);
+    assert_eq!(listed(&model), owned(&["/work/a"]));
+    // A dot asks for the hidden folders too.
+    let (_, effects) = feed(model, [code(KeyCode::Backspace), key('.')]);
+    assert_eq!(lists(&effects), vec![("/work".to_string(), true)]);
+}
+
+#[test]
+fn tab_completes_the_common_part_and_arrows_pick() {
+    let (model, _) = feed(with_known(), [to_folder(), typed("/work/pro")].concat());
+    let listing = answer("/work", Some(&["project-a", "project-b", "other"]));
+    let (model, _) = feed(model, [listing, code(KeyCode::Tab)]);
+    let form = model.form().expect("a form");
+    assert_eq!(
+        (form.folder.as_str(), form.at),
+        ("/work/project-", FormField::Folder)
+    );
+    assert_eq!(
+        listed(&model),
+        owned(&["/work/project-a", "/work/project-b"])
+    );
+    assert_eq!(model.form().expect("a form").picked, 0);
+    let (model, _) = feed(model, [code(KeyCode::Down)]);
+    assert_eq!(model.form().expect("a form").picked, 1);
+    // Round the list both ways.
+    let (model, _) = feed(model, [code(KeyCode::Down), code(KeyCode::Up)]);
+    assert_eq!(model.form().expect("a form").picked, 1);
+    // Tab with nothing left to complete goes to the next field.
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(model.form().expect("a form").at, FormField::Name);
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/work/project-b".into()));
+
+    // One folder left completes whole, into it, as a shell does.
+    let (model, _) = feed(with_known(), [to_folder(), typed("/work/oth")].concat());
+    let listing = answer("/work", Some(&["project-a", "other"]));
+    let (model, effects) = feed(model, [listing, code(KeyCode::Tab)]);
+    assert_eq!(model.form().expect("a form").folder, "/work/other/");
+    assert_eq!(lists(&effects), vec![("/work/other".to_string(), false)]);
+}
+
+#[test]
+fn a_tilde_is_the_home() {
+    assert_eq!(expand(Some("/home/u"), "~"), Some(PathBuf::from("/home/u")));
+    assert_eq!(
+        expand(Some("/home/u"), "~/code"),
+        Some(PathBuf::from("/home/u/code"))
+    );
+    assert_eq!(expand(Some("/home/u"), "/srv"), Some(PathBuf::from("/srv")));
+    assert_eq!(expand(Some("/home/u"), "code"), None);
+    assert_eq!(expand(Some("/home/u"), "~other/code"), None);
+    assert_eq!(expand(None, "~/code"), None);
+
+    let model = with_known().with_user_home(Some("/home/u".into()));
+    let (model, effects) = feed(model, [to_folder(), typed("~/code")].concat());
+    // `~` alone is a folder of `/home`, as `/home/u` is.
+    let asked = vec![("/home".to_string(), false), ("/home/u".to_string(), false)];
+    assert_eq!(lists(&effects), asked);
+    // Not known to be there until its folder is listed.
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(the_start(&effects), None);
+    assert!(
+        !folder_missing(&model, model.form().expect("a form")),
+        "still asked"
+    );
+    let (model, _) = feed(model, [answer("/home/u", Some(&["code", "here"]))]);
+    assert_eq!(listed(&model)[0], "/home/u/code");
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/home/u/code".into()));
+}
+
+#[test]
+fn a_folder_that_is_not_there_blocks_enter() {
+    let (model, _) = feed(with_known(), [to_folder(), typed("/nope")].concat());
+    let (model, effects) = feed(model, [answer("/", Some(&["work"])), code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    let form = model.form().expect("the form stays");
+    assert_eq!(listed(&model), Vec::<String>::new());
+    assert!(folder_missing(&model, form));
+
+    // A folder under one that cannot be listed.
+    let (model, _) = feed(with_known(), [to_folder(), typed("/gone/x")].concat());
+    let (model, effects) = feed(model, [answer("/gone", None), code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert!(folder_missing(&model, model.form().expect("a form")));
+
+    // A path not absolute, even when its letters match a folder known.
+    let (model, effects) = feed(with_known(), [to_folder(), typed("o/k")].concat());
+    assert_eq!(lists(&effects), vec![]);
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert!(folder_missing(&model, model.form().expect("a form")));
+    let (model, _) = feed(with_known(), [to_folder(), typed("rel/path")].concat());
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert!(folder_missing(&model, model.form().expect("a form")));
+
+    // A folder known is there before any listing.
+    let (model, _) = feed(with_known(), [to_folder(), typed("/work/x")].concat());
+    assert!(!folder_missing(&model, model.form().expect("a form")));
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/work/x".into()));
+}
+
+#[test]
+fn a_late_listing_is_ignored() {
+    let mut inputs = to_folder();
+    inputs.extend(typed("/work/"));
+    inputs.extend((0..6).map(|_| code(KeyCode::Backspace)));
+    inputs.extend(typed("/repo/"));
+    let (model, _) = feed(with_known(), inputs);
+    let before = listed(&model);
+    let (model, _) = feed(model, [answer("/work", Some(&["a", "b"]))]);
+    assert_eq!(listed(&model), before);
+    assert!(!listed(&model).contains(&"/work/a".to_string()));
+    // One of hidden folders, asked for none, is late too.
+    let hidden = Input::Listed {
+        dir: PathBuf::from("/repo"),
+        hidden: true,
+        entries: Some(vec![".git".into()]),
+    };
+    let (model, _) = feed(model, [hidden]);
+    assert_eq!(listed(&model), before);
+    let (model, _) = feed(model, [answer("/repo", Some(&["src"]))]);
+    assert!(listed(&model).contains(&"/repo/src".to_string()));
+    // Late after the answer of the folder typed now, it leaves that answer
+    // as it is and asks for nothing.
+    let (model, effects) = feed(model, [answer("/work", Some(&["a"]))]);
+    assert!(listed(&model).contains(&"/repo/src".to_string()));
+    assert_eq!(lists(&effects), vec![]);
+    // With no form open, a listing changes nothing and draws nothing new.
+    let (model, _) = feed(model, [code(KeyCode::Esc)]);
+    let (model, _) = feed(model, [answer("/repo", Some(&["src"]))]);
+    assert_eq!(model.mode(), &Mode::Work);
 }

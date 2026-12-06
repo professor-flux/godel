@@ -1,7 +1,10 @@
 //! The form of a new session or project: one box with every field filled
 //! in, so the common case is the prefix, a letter and Enter. Pure, as the
-//! rest of `logic`: what the form needs from the machine reaches it through
-//! the model.
+//! rest of `logic`: the folders on disk reach it as an `Input::Listed` the
+//! edges send after an `Effect::List`, and the agents on `PATH` through the
+//! model.
+
+use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wire::Path;
@@ -16,7 +19,8 @@ pub struct Form {
     pub kind: FormKind,
     /// The agent a new session runs; a project's form keeps it unused.
     pub agent: Agent,
-    /// The folder, as typed.
+    /// The folder field's text: the folder filled in until a key is typed
+    /// in it, then what the user typed, which filters the folders listed.
     pub folder: String,
     /// The name, as typed or as it follows the agent or the folder.
     pub name: String,
@@ -24,10 +28,37 @@ pub struct Form {
     pub named: bool,
     /// The field the keys edit.
     pub at: FormField,
-    /// The folder choice picked, of those listed.
+    /// The folder picked, of [`folder_choices`].
     pub picked: usize,
     /// Why Enter made nothing, until the next key.
     pub error: Option<String>,
+    /// Whether the user typed in the folder field; until then it lists
+    /// every folder known, and the first key typed takes the place of the
+    /// folder filled in.
+    pub folder_typed: bool,
+    /// The listing asked of the edges for the folder typed, and its answer.
+    pub(crate) listing: Listing,
+}
+
+/// The listing of the folder part of what is typed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Listing {
+    /// None asked: nothing typed is a path.
+    None,
+    /// Asked of this folder, hidden ones or not, and not answered yet.
+    Asked(PathBuf, bool),
+    /// Answered: the folders in it, or none when it cannot be read.
+    Answered(PathBuf, bool, Option<Vec<String>>),
+}
+
+impl Listing {
+    /// The folder asked, and whether hidden ones were.
+    fn of(&self) -> Option<(&PathBuf, bool)> {
+        match self {
+            Listing::None => None,
+            Listing::Asked(dir, hidden) | Listing::Answered(dir, hidden, _) => Some((dir, *hidden)),
+        }
+    }
 }
 
 /// What a form makes.
@@ -48,6 +79,16 @@ pub enum FormField {
     Folder,
     /// The name.
     Name,
+}
+
+/// A folder the form offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// Its absolute path.
+    pub path: String,
+    /// What it is to the form: `(project)` for the project's own folder,
+    /// `(here)` for the folder the view was opened from.
+    pub hint: Option<&'static str>,
 }
 
 /// What a key in a form leaves.
@@ -81,6 +122,161 @@ pub fn session_name(model: &Model, project: &Path, agent: Agent) -> String {
         .unwrap_or_else(|| agent.name().to_string())
 }
 
+/// `typed` as an absolute path: `~` and `~/…` from `home`, else the text
+/// when it is absolute; none for any other.
+pub fn expand(home: Option<&str>, typed: &str) -> Option<PathBuf> {
+    let home = home.filter(|h| h.starts_with('/'));
+    match typed.strip_prefix('~') {
+        Some("") => home.map(PathBuf::from),
+        Some(rest) if rest.starts_with('/') => {
+            home.map(|h| PathBuf::from(format!("{}{rest}", h.trim_end_matches('/'))))
+        }
+        Some(_) => None,
+        None if typed.starts_with('/') => Some(PathBuf::from(typed)),
+        None => None,
+    }
+}
+
+/// `path` without the `/` it may end in, but `/` itself.
+fn normal(path: &str) -> String {
+    match path.trim_end_matches('/') {
+        "" => "/".to_string(),
+        kept => kept.to_string(),
+    }
+}
+
+/// What the folder field's text asks of the list.
+enum Typed {
+    /// Every folder known: nothing typed yet, or the field cleared.
+    All,
+    /// Folders whose path holds these letters in order.
+    Letters(String),
+    /// A path from `/` or `~`, and that path, absolute.
+    Path(String, PathBuf),
+    /// A path that is not absolute once `~` is expanded: no folder.
+    Not,
+}
+
+fn typed(model: &Model, form: &Form) -> Typed {
+    let text = form.folder.trim();
+    if !form.folder_typed || text.is_empty() {
+        return Typed::All;
+    }
+    if text.starts_with(['/', '~']) {
+        return match expand(model.user_home(), text) {
+            Some(at) => Typed::Path(text.to_string(), at),
+            None => Typed::Not,
+        };
+    }
+    if text.contains('/') {
+        Typed::Not
+    } else {
+        Typed::Letters(text.to_string())
+    }
+}
+
+/// The listing the form wants of the edges: the folder part of a path
+/// typed, the whole of it when it ends in `/`, with hidden folders when its
+/// last part starts with `.`.
+pub(crate) fn wanted(model: &Model, form: &Form) -> Option<(PathBuf, bool)> {
+    let Typed::Path(text, at) = typed(model, form) else {
+        return None;
+    };
+    // By the text, not `Path::parent`, which drops a last `.`.
+    let at = at.display().to_string();
+    let dir = &at[..=at.rfind('/')?];
+    let last = text.rsplit('/').next().unwrap_or_default();
+    Some((PathBuf::from(normal(dir)), last.starts_with('.')))
+}
+
+/// Whether `letters` are in `text` in order, case ignored.
+fn letters_in(letters: &str, text: &str) -> bool {
+    let mut text = text.chars().flat_map(char::to_lowercase);
+    letters
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|l| text.any(|t| t == l))
+}
+
+/// The folders the form offers, in its groups: for a session, its
+/// project's folder, then the folders of every project and session, then
+/// the view's own; for a project, the view's own first, then the rest; then
+/// the folders a listing of the path typed found. Each folder once, the
+/// first kept; filtered by the letters typed, in order, case ignored; a
+/// path typed that names one of them comes first.
+pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
+    let text = |folder: &Folder| folder.as_path().display().to_string();
+    let here = Choice {
+        path: text(&model.opened),
+        hint: Some("(here)"),
+    };
+    let known = (model.projects().values().map(|p| text(&p.folder)))
+        .chain(
+            (model.tree().values())
+                .filter(|p| p.kind == workspaces::Kind::Session)
+                .map(|p| text(&p.folder)),
+        )
+        .map(|path| Choice { path, hint: None });
+    let mut all: Vec<Choice> = match &form.kind {
+        FormKind::Session(project) => {
+            let own = model.projects().get(project).map(|p| Choice {
+                path: text(&p.folder),
+                hint: Some("(project)"),
+            });
+            own.into_iter().chain(known).chain([here]).collect()
+        }
+        FormKind::Project => [here].into_iter().chain(known).collect(),
+    };
+    let typed = typed(model, form);
+    if let (Listing::Answered(dir, hidden, Some(entries)), Some(asked)) =
+        (&form.listing, wanted(model, form))
+        && asked == (dir.clone(), *hidden)
+    {
+        let dir = dir.display().to_string();
+        let under = |name: &String| normal(&format!("{}/{name}", dir.trim_end_matches('/')));
+        let found = std::iter::once(normal(&dir)).chain(entries.iter().map(under));
+        all.extend(found.map(|path| Choice { path, hint: None }));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    all.retain(|c| seen.insert(c.path.clone()));
+    let exact = match &typed {
+        Typed::Path(_, at) => Some(normal(&at.display().to_string())),
+        _ => None,
+    };
+    let matches = |c: &Choice, letters: &str| {
+        Some(&c.path) == exact.as_ref()
+            || letters_in(letters, &c.path)
+            || letters_in(letters, &model.tilde_text(&c.path))
+    };
+    match &typed {
+        Typed::All => {}
+        Typed::Not => all.clear(),
+        Typed::Letters(letters) | Typed::Path(letters, _) => all.retain(|c| matches(c, letters)),
+    }
+    // Stable: the rest keep their order.
+    all.sort_by_key(|c| Some(&c.path) != exact.as_ref());
+    all
+}
+
+/// The folder Enter makes in: the choice picked.
+fn target(model: &Model, form: &Form) -> Option<String> {
+    let choices = folder_choices(model, form);
+    let at = form.picked.min(choices.len().saturating_sub(1));
+    choices.into_iter().nth(at).map(|c| c.path)
+}
+
+/// Whether the folder typed is known not to be there: a path not absolute,
+/// or nothing listed for it once its folder's listing answered.
+pub fn folder_missing(model: &Model, form: &Form) -> bool {
+    let none = || folder_choices(model, form).is_empty();
+    match typed(model, form) {
+        Typed::All => false,
+        Typed::Not => true,
+        Typed::Letters(_) => none(),
+        Typed::Path(..) => matches!(form.listing, Listing::Answered(..)) && none(),
+    }
+}
+
 /// The agents found on `PATH`, in the order the form shows them.
 fn found(model: &Model) -> Vec<Agent> {
     (Agent::all().into_iter())
@@ -102,8 +298,8 @@ pub(crate) fn session_form(model: &Model, project: Path) -> Form {
         .get(&project)
         .map_or(&model.opened, |p| &p.folder);
     let folder = folder.as_path().display().to_string();
-    Form {
-        name: session_name(model, &project, agent),
+    let form = Form {
+        name: String::new(),
         kind: FormKind::Session(project),
         agent,
         folder,
@@ -111,7 +307,10 @@ pub(crate) fn session_form(model: &Model, project: Path) -> Form {
         at: FormField::Agent,
         picked: 0,
         error: None,
-    }
+        folder_typed: false,
+        listing: Listing::None,
+    };
+    settle(model, form)
 }
 
 /// The fields of a form of `kind`, in the order Tab moves through them.
@@ -152,14 +351,71 @@ fn lettered(model: &Model, agent: Agent, letter: char) -> Agent {
     }
 }
 
-/// The form with its name following what it follows, unless typed.
-fn follow(model: &Model, mut form: Form) -> Form {
-    if !form.named
-        && let FormKind::Session(project) = &form.kind
-    {
-        form.name = session_name(model, project, form.agent);
+/// The form with the choice picked in the list, and its name following
+/// what it follows unless typed: a session's its agent, a project's the
+/// last part of its folder.
+pub(crate) fn settle(model: &Model, mut form: Form) -> Form {
+    let choices = folder_choices(model, &form).len();
+    form.picked = form.picked.min(choices.saturating_sub(1));
+    if form.named {
+        return form;
     }
+    form.name = match &form.kind {
+        FormKind::Session(project) => session_name(model, project, form.agent),
+        FormKind::Project => {
+            let folder = target(model, &form).or_else(|| {
+                expand(model.user_home(), form.folder.trim()).map(|p| p.display().to_string())
+            });
+            let folder = folder.map(|f| normal(&f)).unwrap_or_default();
+            folder.rsplit('/').next().unwrap_or_default().to_string()
+        }
+    };
     form
+}
+
+/// The folder field's text with `text` typed at its end, or in place of the
+/// folder filled in when nothing was typed in it yet.
+fn type_folder(form: &mut Form, text: impl Iterator<Item = char>) {
+    if !form.folder_typed {
+        form.folder.clear();
+        form.folder_typed = true;
+    }
+    form.folder.extend(text);
+    form.picked = 0;
+}
+
+/// What Tab completes the folder typed to, as a shell does: the part every
+/// folder listed that starts with it shares, or one alone whole and into it;
+/// none when that adds nothing.
+fn completed(model: &Model, form: &Form) -> Option<String> {
+    if !form.folder_typed {
+        return None;
+    }
+    let text = form.folder.as_str();
+    let said = |path: String| {
+        if text.starts_with('~') {
+            model.tilde_text(&path)
+        } else {
+            path
+        }
+    };
+    let starting: Vec<String> = (folder_choices(model, form).into_iter())
+        .map(|c| said(c.path))
+        .filter(|path| path.starts_with(text))
+        .collect();
+    match starting.as_slice() {
+        [] => None,
+        [one] if one == text || normal(one) == normal(text) => None,
+        [one] => Some(format!("{one}/")),
+        [first, rest @ ..] => {
+            let shared = rest.iter().fold(first.len(), |len, other| {
+                (first.char_indices().zip(other.chars()))
+                    .find(|((_, a), b)| a != b)
+                    .map_or(len.min(other.len()), |((at, _), _)| len.min(at))
+            });
+            (shared > text.len()).then(|| first[..shared].to_string())
+        }
+    }
 }
 
 /// Why a name typed is not a label.
@@ -171,9 +427,14 @@ fn not_a_name(text: &str) -> String {
 pub(crate) fn key(model: &Model, mut form: Form, key: &KeyEvent) -> Outcome {
     form.error = None;
     let typing = !key.modifiers.intersects(!KeyModifiers::SHIFT);
+    let choices = || folder_choices(model, &form).len().max(1);
     match (key.code, form.at) {
         (KeyCode::Esc, _) => return Outcome::Cancelled,
         (KeyCode::Enter, _) => return enter(model, form),
+        (KeyCode::Tab, FormField::Folder) if let Some(more) = completed(model, &form) => {
+            form.folder = more;
+            form.picked = 0;
+        }
         (KeyCode::Tab, at) => form.at = moved(&form.kind, at, 1),
         (KeyCode::BackTab, at) => form.at = moved(&form.kind, at, -1),
         (KeyCode::Left, FormField::Agent) => form.agent = step_agent(model, form.agent, -1),
@@ -181,10 +442,20 @@ pub(crate) fn key(model: &Model, mut form: Form, key: &KeyEvent) -> Outcome {
         (KeyCode::Char(c), FormField::Agent) if typing => {
             form.agent = lettered(model, form.agent, c);
         }
-        (KeyCode::Backspace, FormField::Folder) => {
-            form.folder.pop();
+        (KeyCode::Down, FormField::Folder) => form.picked = (form.picked + 1) % choices(),
+        (KeyCode::Up, FormField::Folder) => {
+            let n = choices();
+            form.picked = (form.picked + n - 1) % n;
         }
-        (KeyCode::Char(c), FormField::Folder) if typing => form.folder.push(c),
+        (KeyCode::Backspace, FormField::Folder) => {
+            if form.folder_typed {
+                form.folder.pop();
+                form.picked = 0;
+            } else {
+                type_folder(&mut form, std::iter::empty());
+            }
+        }
+        (KeyCode::Char(c), FormField::Folder) if typing => type_folder(&mut form, [c].into_iter()),
         (KeyCode::Backspace, FormField::Name) => {
             form.name.pop();
             form.named = true;
@@ -195,7 +466,7 @@ pub(crate) fn key(model: &Model, mut form: Form, key: &KeyEvent) -> Outcome {
         }
         _ => {}
     }
-    Outcome::Open(follow(model, form))
+    Outcome::Open(settle(model, form))
 }
 
 /// Text pasted into `form`: to the field at hand, but the agent, which is
@@ -204,16 +475,46 @@ pub(crate) fn paste(model: &Model, mut form: Form, text: &str) -> Form {
     let text = text.chars().filter(|c| !c.is_control());
     match form.at {
         FormField::Agent => {}
-        FormField::Folder => form.folder.extend(text),
+        FormField::Folder => type_folder(&mut form, text),
         FormField::Name => {
             form.name.extend(text);
             form.named = true;
         }
     }
-    follow(model, form)
+    settle(model, form)
 }
 
-/// Enter: what the form makes, or the form, saying why it makes nothing.
+/// The listing the edges answered: kept when it is the one the form last
+/// asked, else dropped as late.
+pub(crate) fn listed(
+    model: &Model,
+    mut form: Form,
+    dir: PathBuf,
+    hidden: bool,
+    entries: Option<Vec<String>>,
+) -> Form {
+    if form.listing.of() == Some((&dir, hidden)) {
+        form.listing = Listing::Answered(dir, hidden, entries);
+    }
+    settle(model, form)
+}
+
+/// The listing to ask of the edges for what the form now holds, if it is
+/// not the one asked last; the form then holds it as asked.
+pub(crate) fn ask(model: &Model, form: &mut Form) -> Option<(PathBuf, bool)> {
+    let wanted = wanted(model, form);
+    if form.listing.of() == wanted.as_ref().map(|(dir, hidden)| (dir, *hidden)) {
+        return None;
+    }
+    form.listing = match &wanted {
+        Some((dir, hidden)) => Listing::Asked(dir.clone(), *hidden),
+        None => Listing::None,
+    };
+    wanted
+}
+
+/// Enter: what the form makes, or the form, saying why it makes nothing. A
+/// folder not known to be there makes nothing; the field says so.
 fn enter(model: &Model, mut form: Form) -> Outcome {
     let session = matches!(form.kind, FormKind::Session(_));
     if session && found(model).is_empty() {
@@ -221,8 +522,7 @@ fn enter(model: &Model, mut form: Form) -> Outcome {
         form.error = Some(format!("no agent found on PATH: {}", all.join(", ")));
         return Outcome::Open(form);
     }
-    let Ok(folder) = Folder::parse(form.folder.trim()) else {
-        form.error = Some(format!("{:?} is not an absolute folder", form.folder));
+    let Some(folder) = target(model, &form).and_then(|t| Folder::parse(t).ok()) else {
         return Outcome::Open(form);
     };
     let Ok(label) = Label::parse(form.name.as_str()) else {

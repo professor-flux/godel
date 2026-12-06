@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
+use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 use mux::{
@@ -161,6 +162,16 @@ pub enum Input {
     Mismatched,
     /// The time, in milliseconds, sent after a [`Effect::Wake`].
     Tick(u64),
+    /// What an [`Effect::List`] found.
+    Listed {
+        /// The folder listed.
+        dir: PathBuf,
+        /// Whether hidden folders were asked for.
+        hidden: bool,
+        /// The names of its folders, sorted; none when it is not a folder
+        /// that can be read.
+        entries: Option<Vec<String>>,
+    },
 }
 
 /// What `step` asks the edges to do.
@@ -181,6 +192,14 @@ pub enum Effect {
     Notify(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
+    /// List the folders in this folder, at most 200, hidden ones only when
+    /// asked, and send what was found as an [`Input::Listed`].
+    List {
+        /// The folder.
+        dir: PathBuf,
+        /// Whether to list hidden folders too.
+        hidden: bool,
+    },
 }
 
 /// The agents a new session may run, each the word `godel bridge` takes,
@@ -663,15 +682,25 @@ impl Model {
 
     /// `folder` as a toast says it: under the user's home folder, from `~`.
     pub(crate) fn tilde(&self, folder: &Folder) -> String {
-        let text = folder.as_path().display().to_string();
+        self.tilde_text(&folder.as_path().display().to_string())
+    }
+
+    /// The folder `text` names, said from `~` when it is under the user's
+    /// home folder.
+    pub fn tilde_text(&self, text: &str) -> String {
         let Some(home) = &self.user_home else {
-            return text;
+            return text.to_string();
         };
         match text.strip_prefix(home.trim_end_matches('/')) {
             Some("") => "~".to_string(),
             Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-            _ => text,
+            _ => text.to_string(),
         }
+    }
+
+    /// The user's home folder, when the edges said one.
+    pub(crate) fn user_home(&self) -> Option<&str> {
+        self.user_home.as_deref()
     }
 
     /// The toast's text, until it ends.

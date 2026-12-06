@@ -97,6 +97,27 @@ pub fn agents_on(path: Option<&OsStr>) -> BTreeSet<&'static str> {
         .collect()
 }
 
+/// The most folders a listing names.
+const LISTED: usize = 200;
+
+/// The names of the folders in `dir`, sorted, at most 200, hidden ones only
+/// when `hidden`; none when `dir` is not a folder that can be read. A link
+/// to a folder is a folder.
+#[doc(hidden)]
+pub fn list(dir: &std::path::Path, hidden: bool) -> Option<Vec<String>> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok().map(|n| (entry, n)))
+        .filter(|(_, name)| hidden || !name.starts_with('.'))
+        .filter(|(entry, _)| entry.path().is_dir())
+        .map(|(_, name)| name)
+        .collect();
+    names.sort();
+    names.truncate(LISTED);
+    Some(names)
+}
+
 /// The sockets of the daemons the frontend calls.
 #[doc(hidden)]
 pub struct Daemons {
@@ -164,6 +185,7 @@ pub async fn edges_seen<W: Write>(
                     notify(terminal.backend_mut(), &term, &text).map_err(drew)?;
                 }
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
+                Effect::List { dir, hidden } => calls.list_folder(dir, hidden),
             }
         }
         if model.size != size {
@@ -560,6 +582,24 @@ impl Calls {
     fn admit(&self, arrived: Arrived) -> Option<Input> {
         let admitted = self.serials.admit(arrived.from.as_ref());
         admitted.then_some(arrived.input)
+    }
+
+    /// Lists `dir` on a thread that may block, and sends what it found.
+    fn list_folder(&self, dir: PathBuf, hidden: bool) {
+        let inputs = self.inputs.clone();
+        tokio::spawn(async move {
+            let at = dir.clone();
+            let entries = tokio::task::spawn_blocking(move || list(&at, hidden))
+                .await
+                .ok()
+                .flatten();
+            let listed = Input::Listed {
+                dir,
+                hidden,
+                entries,
+            };
+            let _ = inputs.send(listed.into()).await;
+        });
     }
 
     /// Sends a `Tick` `ms` from now.
