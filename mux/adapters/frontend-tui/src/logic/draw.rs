@@ -11,13 +11,15 @@ use wire::Path;
 use workspaces::Code;
 
 use super::chrome::{
-    FORM_LABEL, FormRow, OLDER, PanelLine, Placed, agent_spans, agent_text, cut, detail_at,
-    float_frame, fold_mark, foot, foot_error, foot_toast, form_rect, form_rows, form_text_x,
-    marked_row, not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label,
+    FORM_LABEL, FormRow, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, agent_spans,
+    agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot, foot_error,
+    foot_toast, form_rect, form_rows, form_text_x, key_name, marked_row, not_shown, palette_rect,
+    palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text, tab_label,
     tabs, view_label, width,
 };
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
+use super::palette::{Entry, Palette, PaletteKind, entries, picked_row as palette_pick};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
 const EMPTY_ROOT: &str = "Ctrl+Space, then w: new project";
@@ -117,13 +119,19 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let style = Style::new().add_modifier(Modifier::REVERSED);
         put(buf, screen, x, 0, &text, style);
     }
-    let takes_keys = matches!(model.mode(), Mode::Work | Mode::Line(..) | Mode::Form(_));
+    let takes_keys = matches!(
+        model.mode(),
+        Mode::Work | Mode::Line(..) | Mode::Form(_) | Mode::Palette(_)
+    );
     let line_cursor = foot_line(model, buf, screen);
     if matches!(model.mode(), Mode::Line(..)) {
         cursor = line_cursor;
     }
     if let Some(form) = model.form() {
         cursor = form_box(model, form, buf);
+    }
+    if let Some(open) = model.palette() {
+        cursor = palette_box(model, open, buf);
     }
     if let Some((x, y)) = cursor.filter(|_| takes_keys)
         && x < screen.width
@@ -159,13 +167,7 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
         FormKind::Session(_) => SESSION_FORM_FOOT,
         FormKind::Project => PROJECT_FORM_FOOT,
     };
-    Clear.render(rect, buf);
-    Block::bordered()
-        .border_style(Style::new().fg(ACCENT))
-        .title(Line::from(title).style(Style::new().add_modifier(Modifier::BOLD)))
-        .title_bottom(Line::from(keys).style(Style::new().fg(QUIET)))
-        .render(rect, buf);
-    let inner = rect.inner(Margin::new(1, 1));
+    let inner = boxed(buf, rect, Some(&title), keys);
     let x = form_text_x(model);
     let room = |from: u16| inner.right().saturating_sub(from);
     let quiet = Style::new().fg(QUIET);
@@ -280,6 +282,130 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
         }
     }
     cursor.filter(|(cx, _)| *cx < inner.right())
+}
+
+/// A box over the view, as every one is drawn: what it covers cleared, its
+/// border in the accent colour, its title bold on the top border, its keys
+/// quiet on the bottom one, all cut to the screen. Returns its inside.
+fn boxed(buf: &mut Buffer, rect: Rect, title: Option<&str>, keys: &str) -> Rect {
+    let rect = rect.intersection(*buf.area());
+    Clear.render(rect, buf);
+    let mut block = Block::bordered()
+        .border_style(Style::new().fg(ACCENT))
+        .title_bottom(Line::from(keys.to_string()).style(Style::new().fg(QUIET)));
+    if let Some(title) = title {
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        block = block.title(Line::from(title.to_string()).style(bold));
+    }
+    block.render(rect, buf);
+    rect.inner(Margin::new(1, 1))
+}
+
+/// The keys each palette's box names on its bottom border.
+const GO_TO_FOOT: &str = " \u{23ce} go \u{b7} \u{2191}\u{2193} pick \u{b7} > commands \u{b7} Esc ";
+const COMMANDS_FOOT: &str = " \u{23ce} run \u{b7} \u{2191}\u{2193} pick \u{b7} Esc ";
+
+/// The palette's box: its filter, the cursor at its end, each row with the
+/// pick reversed, a place's glyph in its state's colour and its age quiet
+/// at the right, a command's key quiet at the right and the command dim
+/// while it has nothing to act on, `nothing matches` quiet, and why Enter
+/// did nothing red. Returns where the cursor goes.
+fn palette_box(model: &Model, open: &Palette, buf: &mut Buffer) -> Option<(u16, u16)> {
+    let rect = palette_rect(model);
+    if rect.is_empty() {
+        return None;
+    }
+    let (title, keys) = match open.kind {
+        PaletteKind::GoTo => (" go to ", GO_TO_FOOT),
+        PaletteKind::Commands => (" commands ", COMMANDS_FOOT),
+    };
+    let inner = boxed(buf, rect, Some(title), keys);
+    let from = inner.x.saturating_add(1);
+    let room = inner.right().saturating_sub(from);
+    let rows = entries(model, open);
+    let lit = palette_pick(model, open);
+    let mut cursor = None;
+    for (y, row) in palette_rows(model) {
+        match row {
+            PaletteRow::Query => {
+                let shown = cut(&open.query, room.saturating_sub(1));
+                buf.set_stringn(from, y, &shown, usize::from(room), Style::new());
+                let end = from.saturating_add(width(&shown));
+                cursor = (end < inner.right()).then_some((end, y));
+            }
+            PaletteRow::Empty => {
+                let text = cut(NOTHING_MATCHES, room);
+                buf.set_stringn(from, y, text, usize::from(room), Style::new().fg(QUIET));
+            }
+            PaletteRow::Error => {
+                let text = cut(open.error.as_deref().unwrap_or_default(), room);
+                let red = Style::new().fg(Color::Red);
+                buf.set_stringn(from, y, text, usize::from(room), red);
+            }
+            PaletteRow::Entry(at) => {
+                let Some(entry) = rows.get(at) else {
+                    continue;
+                };
+                let picked = lit == Some(at);
+                let (left, right, style, glyph) = match entry {
+                    Entry::Place(path) => {
+                        let (left, right) = place_row(model, path);
+                        let glyph = model.activity(path).or_else(|| {
+                            model
+                                .is_project(path)
+                                .then(|| model.rollup(path))
+                                .flatten()
+                                .map(|(a, _)| a)
+                        });
+                        (left, right, Style::new(), glyph)
+                    }
+                    Entry::Command(key) => {
+                        let command = command_of(*key);
+                        let name = command.map_or("", |c| c.name).to_string();
+                        let dim = command.is_some_and(|c| !can_run(model, c));
+                        let style = if dim {
+                            Style::new().add_modifier(Modifier::DIM)
+                        } else {
+                            Style::new()
+                        };
+                        (name, key_name(*key), style, None)
+                    }
+                };
+                let style = if picked {
+                    style.add_modifier(Modifier::REVERSED)
+                } else {
+                    style
+                };
+                if picked {
+                    let blank = " ".repeat(usize::from(inner.width));
+                    buf.set_stringn(inner.x, y, blank, usize::from(inner.width), style);
+                }
+                let beside = if right.is_empty() {
+                    0
+                } else {
+                    width(&right) + 1
+                };
+                let left = cut(&left, room.saturating_sub(beside));
+                buf.set_stringn(from, y, &left, usize::from(room), style);
+                if let Some(activity) = glyph
+                    && !picked
+                    && room > 0
+                {
+                    tint(buf, from, y, activity);
+                }
+                if !right.is_empty() && width(&right) < room {
+                    let at = inner.right().saturating_sub(width(&right) + 1);
+                    let quiet = if picked {
+                        style
+                    } else {
+                        Style::new().fg(QUIET)
+                    };
+                    buf.set_stringn(at, y, &right, usize::from(width(&right)), quiet);
+                }
+            }
+        }
+    }
+    cursor
 }
 
 /// A drawn process's screen and mark, and its cursor if it is in focus.
@@ -646,7 +772,7 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
             (String::new(), None)
         }
-        Mode::Form(_) => (String::new(), None),
+        Mode::Form(_) | Mode::Palette(_) => (String::new(), None),
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),

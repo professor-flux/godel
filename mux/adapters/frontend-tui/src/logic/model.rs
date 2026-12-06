@@ -15,6 +15,7 @@ use workspaces::{
 };
 
 use super::form::Form;
+use super::palette::Palette;
 
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
 pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
@@ -283,6 +284,8 @@ pub enum Mode {
     /// `y` ends these projects and processes, the first and what is below
     /// it; any other key cancels.
     Confirm(Vec<Path>),
+    /// It filters or picks in a palette.
+    Palette(Palette),
 }
 
 /// The left panel, this frontend's alone.
@@ -696,6 +699,14 @@ impl Model {
     pub fn form(&self) -> Option<&Form> {
         match &self.mode {
             Mode::Form(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// The palette open, if one is.
+    pub fn palette(&self) -> Option<&Palette> {
+        match &self.mode {
+            Mode::Palette(palette) => Some(palette),
             _ => None,
         }
     }

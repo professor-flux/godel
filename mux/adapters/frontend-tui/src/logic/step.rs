@@ -25,6 +25,7 @@ use super::model::{
     Agent, Claim, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState,
     Reply, Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
 };
+use super::palette::{self, Entry, PaletteKind};
 
 /// godel's own words: the parts' names and its commands', which no view takes.
 const PARTS: [&str; 10] = [
@@ -428,6 +429,12 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
             }
             _ => model.mode = Mode::Line(field, text),
         },
+        // The prefix is no key of a box over the view.
+        Mode::Palette(open) if is_prefix(&key) => model.mode = Mode::Palette(open),
+        Mode::Palette(open) => {
+            let outcome = palette::key(model, open, &key);
+            palette_done(model, outcome, fx);
+        }
         Mode::Confirm(list) => {
             if key.code == KeyCode::Char('y')
                 && key.modifiers == KeyModifiers::NONE
@@ -442,6 +449,31 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
 fn open_menu(model: &mut Model) {
     model.menu = 0;
     model.mode = Mode::Prefix;
+}
+
+/// What a key or a click in a palette left: it stays open, is cancelled,
+/// or what it picked is gone to or run.
+fn palette_done(model: &mut Model, outcome: palette::Outcome, fx: &mut Vec<Effect>) {
+    match outcome {
+        palette::Outcome::Open(open) => model.mode = Mode::Palette(open),
+        palette::Outcome::Closed => model.mode = Mode::Work,
+        palette::Outcome::Run(Entry::Place(path)) => choose_row(model, path, fx),
+        palette::Outcome::Run(Entry::Command(c)) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
+    }
+}
+
+/// Whether a box over the view is open: Ctrl+Space is no key of it, and a
+/// press outside it closes it.
+fn overlay_open(model: &Model) -> bool {
+    matches!(model.mode, Mode::Palette(_))
+}
+
+/// Whether `at` is on the box over the view.
+fn on_overlay(at: &Spot) -> bool {
+    matches!(at, Spot::Palette(_) | Spot::PaletteBox)
 }
 
 /// A key in the menu: the arrows walk it and Enter does the item they are on,
@@ -462,7 +494,10 @@ fn in_menu(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
                 action(model, c, fx);
             }
         }
-        KeyCode::Char(c) if key.modifiers == KeyModifiers::NONE => action(model, c, fx),
+        // Shift, as a terminal may report it with `:` or `?`.
+        KeyCode::Char(c) if !key.modifiers.intersects(!KeyModifiers::SHIFT) => {
+            action(model, c, fx);
+        }
         _ => {}
     }
 }
@@ -525,12 +560,20 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
     let waiting = matches!(
         model.mode,
         Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
-    );
+    ) || overlay_open(model);
     match mouse.kind {
         MouseEventKind::Down(button) => {
             // Read from the frame the user clicked, which an error may have
             // laid out.
             let at = spot(model, mouse.column, mouse.row);
+            // A press outside a box over the view closes it; the left
+            // button's does only that, another's is then what it is.
+            if overlay_open(model) && !on_overlay(&at) {
+                model.mode = Mode::Work;
+                if button == MouseButton::Left {
+                    return;
+                }
+            }
             // Only the left button presses the frontend's own things, and
             // another leaves a drag to finish.
             if button != MouseButton::Left {
@@ -589,6 +632,14 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
     match at {
         Spot::Foot(press) => pressed(model, press, fx),
         Spot::Form(at) => form_click(model, at),
+        Spot::Palette(row) => {
+            if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                let picked = palette::pick_row(model, open, row);
+                let outcome = palette::enter(model, picked);
+                palette_done(model, outcome, fx);
+            }
+        }
+        Spot::PaletteBox => {}
         _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
         Spot::Tab(tab) => {
@@ -1065,6 +1116,8 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
                 model.error = Some("a session goes in a project: show its tab, or make one".into());
             }
         },
+        (' ', _, _) => model.mode = Mode::Palette(palette::open(model, PaletteKind::GoTo)),
+        (':', _, _) => model.mode = Mode::Palette(palette::open(model, PaletteKind::Commands)),
         ('p', _, _) => enter_panel(model),
         ('f', _, _) => model.panel.shown = !model.panel.shown,
         ('c', Some(tab), _) => fx.push(Effect::Call(Op::Close(tab))),
@@ -1272,6 +1325,11 @@ fn on_paste(model: &mut Model, text: &str, fx: &mut Vec<Effect>) {
         Mode::Form(_) => {
             if let Mode::Form(open) = std::mem::replace(&mut model.mode, Mode::Work) {
                 model.mode = Mode::Form(form::paste(model, open, text));
+            }
+        }
+        Mode::Palette(_) => {
+            if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                model.mode = Mode::Palette(palette::paste(model, open, text));
             }
         }
         Mode::Line(_, line) => line.extend(text.chars().filter(|c| !c.is_control())),

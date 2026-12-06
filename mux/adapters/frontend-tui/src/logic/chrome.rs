@@ -15,6 +15,138 @@ use workspaces::Kind;
 
 use super::form::{FormField, FormKind, fields, folder_choices, picked_row};
 use super::model::{Agent, Mode, Model, Pane, PaneState, TermSize};
+use super::palette;
+
+/// A group of the menu's keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// What makes a session, a project or a process.
+    Make,
+    /// What moves to a session, a tab, a pane or the panel.
+    GoTo,
+    /// What acts on the pane in focus.
+    Pane,
+    /// What changes the view itself.
+    View,
+}
+
+impl Group {
+    /// Its title, as the key guide and the help sheet show it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::Make => "make",
+            Group::GoTo => "go to",
+            Group::Pane => "pane",
+            Group::View => "view",
+        }
+    }
+}
+
+/// What a command needs to act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    /// Nothing: it always runs.
+    Nothing,
+    /// A tab shown.
+    Tab,
+    /// A process in focus.
+    Focus,
+}
+
+/// A key of the menu: what the key guide, the commands palette and the help
+/// sheet all say of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    /// The key pressed after the prefix.
+    pub key: char,
+    /// Its group.
+    pub group: Group,
+    /// Its short words, beside the key.
+    pub word: &'static str,
+    /// Its name in the commands palette.
+    pub name: &'static str,
+    /// What it needs to act on.
+    pub needs: Needs,
+}
+
+const fn command(
+    key: char,
+    group: Group,
+    word: &'static str,
+    name: &'static str,
+    needs: Needs,
+) -> Command {
+    Command {
+        key,
+        group,
+        word,
+        name,
+        needs,
+    }
+}
+
+/// Every key of the menu, group by group: the one table the key guide, the
+/// commands palette and the help sheet are drawn from.
+pub const COMMANDS: &[Command] = &[
+    command('a', Group::Make, "session", "new session", Needs::Nothing),
+    command('w', Group::Make, "project", "new project", Needs::Nothing),
+    command('s', Group::Make, "process", "new process", Needs::Tab),
+    command(' ', Group::GoTo, "find", "go to\u{2026}", Needs::Nothing),
+    command(
+        'j',
+        Group::GoTo,
+        "needs you",
+        "next that needs you",
+        Needs::Nothing,
+    ),
+    command('t', Group::GoTo, "next tab", "next tab", Needs::Tab),
+    command('n', Group::GoTo, "next pane", "next pane", Needs::Focus),
+    command('p', Group::GoTo, "panel", "into the panel", Needs::Nothing),
+    command('z', Group::Pane, "zoom", "zoom pane", Needs::Focus),
+    command('m', Group::Pane, "arrange", "arrange panes", Needs::Tab),
+    command('r', Group::Pane, "run again", "run again", Needs::Focus),
+    command('l', Group::Pane, "rename", "rename", Needs::Tab),
+    command('e', Group::Pane, "end", "end", Needs::Focus),
+    command(
+        'f',
+        Group::View,
+        "hide panel",
+        "show or hide the panel",
+        Needs::Nothing,
+    ),
+    command('c', Group::View, "close tab", "close tab", Needs::Tab),
+    command(
+        ':',
+        Group::View,
+        "commands",
+        "commands\u{2026}",
+        Needs::Nothing,
+    ),
+    command('q', Group::View, "quit", "quit the view", Needs::Nothing),
+];
+
+/// The command of `key`, if the menu binds it.
+pub fn command_of(key: char) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.key == key)
+}
+
+/// A key as the guide and the palettes name it: `Space` for the blank.
+pub fn key_name(key: char) -> String {
+    match key {
+        ' ' => "Space".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether `command` has what it acts on: a tab shown, or a process in
+/// focus, as it needs.
+pub fn can_run(model: &Model, command: &Command) -> bool {
+    match command.needs {
+        Needs::Nothing => true,
+        Needs::Tab => model.shown().is_some(),
+        Needs::Focus => model.focus().is_some(),
+    }
+}
 
 /// What a foot item does when pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +311,8 @@ fn items(model: &Model) -> &'static [Item] {
             FormKind::Project => PROJECT_FORM_ITEMS,
         },
         Mode::Confirm(_) => CONFIRM_ITEMS,
+        // A box names its own keys on its border.
+        Mode::Palette(_) => &[],
     }
 }
 
@@ -605,13 +739,7 @@ pub enum FormRow {
 /// small for that the list gives up its rows first, then the box is cut.
 fn form_box(model: &Model) -> Option<(Rect, Vec<(u16, FormRow)>)> {
     let form = model.form()?;
-    let TermSize { rows, cols } = model.size;
-    let (top, room) = if rows >= 5 { (1, rows - 2) } else { (0, rows) };
-    let width = if cols >= 24 {
-        (cols - 4).min(FORM_COLS)
-    } else {
-        cols
-    };
+    let room = box_rect(model.size, FORM_COLS, u16::MAX, false).height;
     let all = fields(&form.kind);
     let error = usize::from(form.error.is_some());
     let inside = usize::from(room.saturating_sub(2));
@@ -640,9 +768,8 @@ fn form_box(model: &Model) -> Option<(Rect, Vec<(u16, FormRow)>)> {
         shown.push(FormRow::Error);
     }
     let wanted = u16::try_from(shown.len() + 2).unwrap_or(u16::MAX);
-    let height = wanted.min(room);
-    shown.truncate(usize::from(height.saturating_sub(2)));
-    let rect = Rect::new((cols - width) / 2, top + (room - height) / 2, width, height);
+    let rect = box_rect(model.size, FORM_COLS, wanted, false);
+    shown.truncate(usize::from(rect.height.saturating_sub(2)));
     let rows_at = shown.into_iter().zip(rect.y + 1..).map(|(row, y)| (y, row));
     Some((rect, rows_at.collect()))
 }
@@ -719,6 +846,121 @@ fn form_spot(model: &Model, col: u16, row: u16) -> Option<FormSpot> {
     })
 }
 
+/// Where a box over the view lies on a terminal: centred across it, the
+/// screen less 4 wide up to `most` columns, or the whole screen under 24,
+/// and `wanted` rows tall, cut to the rows between the tab line and the
+/// foot, or to the screen under 5 rows; it lies `third`'s share down the
+/// room it leaves, a half for the middle.
+fn box_rect(size: TermSize, most: u16, wanted: u16, third: bool) -> Rect {
+    let TermSize { rows, cols } = size;
+    let (top, room) = if rows >= 5 { (1, rows - 2) } else { (0, rows) };
+    let width = if cols >= 24 {
+        (cols - 4).min(most)
+    } else {
+        cols
+    };
+    let height = wanted.min(room);
+    let free = room - height;
+    let down = if third { free / 3 } else { free / 2 };
+    Rect::new((cols - width) / 2, top + down, width, height)
+}
+
+/// The widest a palette's box is.
+const PALETTE_COLS: u16 = 64;
+/// The most rows a palette's box lists at once.
+const PALETTE_LIST: usize = 10;
+
+/// A row inside a palette's box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteRow {
+    /// The filter typed.
+    Query,
+    /// This row of [`palette::entries`].
+    Entry(usize),
+    /// That the filter leaves no row.
+    Empty,
+    /// Why Enter did nothing.
+    Error,
+}
+
+/// What a palette's box says when the filter leaves no row.
+pub const NOTHING_MATCHES: &str = "nothing matches";
+
+/// Where the palette's box lies, and what each row inside its border
+/// shows: the filter, then up to 10 rows, scrolled to keep the pick in
+/// them, or that none matches, then why Enter did nothing; in the top third
+/// of the view. On a small screen the list gives up its rows first.
+fn palette_box(model: &Model) -> Option<(Rect, Vec<(u16, PaletteRow)>)> {
+    let open = model.palette()?;
+    let n = palette::entries(model, open).len();
+    let error = usize::from(open.error.is_some());
+    let room = usize::from(box_rect(model.size, PALETTE_COLS, u16::MAX, true).height);
+    let inside = room.saturating_sub(2);
+    let listed = n.min(PALETTE_LIST).min(inside.saturating_sub(1 + error));
+    let picked = palette::picked_row(model, open).unwrap_or(0);
+    let first = (picked + 1)
+        .saturating_sub(listed.max(1))
+        .min(n.saturating_sub(listed));
+    let mut shown = vec![PaletteRow::Query];
+    if n == 0 {
+        shown.push(PaletteRow::Empty);
+    }
+    shown.extend((first..first + listed).map(PaletteRow::Entry));
+    if error > 0 {
+        shown.push(PaletteRow::Error);
+    }
+    let wanted = u16::try_from(shown.len() + 2).unwrap_or(u16::MAX);
+    let rect = box_rect(model.size, PALETTE_COLS, wanted, true);
+    shown.truncate(usize::from(rect.height.saturating_sub(2)));
+    let rows_at = shown.into_iter().zip(rect.y + 1..).map(|(row, y)| (y, row));
+    Some((rect, rows_at.collect()))
+}
+
+/// Where the palette's box lies; nothing while none is open.
+pub fn palette_rect(model: &Model) -> Rect {
+    palette_box(model).map_or(Rect::ZERO, |(rect, _)| rect)
+}
+
+/// The rows inside the palette's box, each with the terminal row it is on.
+pub fn palette_rows(model: &Model) -> Vec<(u16, PaletteRow)> {
+    palette_box(model).map(|(_, rows)| rows).unwrap_or_default()
+}
+
+/// What lies at (`col`, `row`) inside the palette's box, if it is inside.
+fn palette_spot(model: &Model, col: u16, row: u16) -> Option<Spot> {
+    let (rect, rows) = palette_box(model)?;
+    if !rect.contains(Position::new(col, row)) {
+        return None;
+    }
+    let inner = rect.inner(ratatui::layout::Margin::new(1, 1));
+    let at = rows.into_iter().find(|(y, _)| *y == row).map(|(_, r)| r);
+    Some(match at {
+        Some(PaletteRow::Entry(at)) if inner.contains(Position::new(col, row)) => Spot::Palette(at),
+        _ => Spot::PaletteBox,
+    })
+}
+
+/// What a go to row says of a place, at its left and its right: its state
+/// glyph, a project's that of its sessions or a session's `◆` with none,
+/// and its labels from the root; a session's age while it is not idle.
+pub fn place_row(model: &Model, path: &Path) -> (String, String) {
+    let activity = model.activity(path);
+    let glyph = match activity {
+        Some(activity) => panel_glyph(model, activity),
+        None if model.is_project(path) => model
+            .rollup(path)
+            .map_or(" ", |(rolled, _)| panel_glyph(model, rolled)),
+        None => SESSION.trim_end(),
+    };
+    let age = match activity {
+        Some(activity) if activity != Activity::Idle => {
+            model.age(path).map(age_text).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    (format!("{glyph} {}", palette::place_text(model, path)), age)
+}
+
 /// What lies at a column and row of the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -740,6 +982,10 @@ pub enum Spot {
     Line(Edge),
     /// The form's box, over what it covers.
     Form(FormSpot),
+    /// This row of the palette open.
+    Palette(usize),
+    /// The rest of the palette's box.
+    PaletteBox,
     /// Nothing that answers.
     Nothing,
 }
@@ -757,6 +1003,9 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     }
     if let Some(at) = form_spot(model, col, row) {
         return Spot::Form(at);
+    }
+    if let Some(at) = palette_spot(model, col, row) {
+        return at;
     }
     if row == 0 && area.row == 1 {
         if not_shown(model).is_some_and(|(_, x)| col >= x) {

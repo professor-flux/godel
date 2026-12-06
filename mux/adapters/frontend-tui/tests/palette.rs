@@ -1,0 +1,469 @@
+//! The two palettes: go to, every project and session, and commands, every
+//! key of the menu by name; and the one table of commands they come from.
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use hub::{Entry as HubEntry, Event as Heard, Seq, Time, Version};
+use mux_frontend_tui::logic::chrome::{
+    COMMANDS, NOTHING_MATCHES, PaletteRow, key_name, palette_rect, palette_rows,
+};
+use mux_frontend_tui::logic::palette::{Entry, PaletteKind, entries, picked_row};
+use mux_frontend_tui::{Effect, Input, Mode, Model, Op, PREFIX, TermSize, draw, start, step};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::style::Modifier;
+use serde_json::json;
+use std::num::NonZeroU64;
+use wire::{Name, Path, Topic};
+use workspaces::{Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Status};
+
+const TERM: TermSize = TermSize {
+    rows: 30,
+    cols: 100,
+};
+
+fn p(text: &str) -> Path {
+    Path::parse(text).expect("a path")
+}
+
+fn folder() -> Folder {
+    Folder::parse("/work").expect("a folder")
+}
+
+fn key(c: char) -> Input {
+    Input::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+}
+
+fn code(code: KeyCode) -> Input {
+    Input::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn prefix() -> Input {
+    Input::Key(PREFIX)
+}
+
+fn typed(text: &str) -> Vec<Input> {
+    text.chars().map(key).collect()
+}
+
+fn click(column: u16, row: u16) -> Input {
+    Input::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn feed(mut model: Model, inputs: impl IntoIterator<Item = Input>) -> (Model, Vec<Effect>) {
+    let mut all = Vec::new();
+    for input in inputs {
+        let (next, effects) = step(model, input);
+        model = next;
+        all.extend(effects);
+    }
+    (model, all)
+}
+
+fn calls(effects: &[Effect]) -> Vec<Op> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Call(op) => Some(op.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn viewed(tabs: &[&str]) -> Input {
+    let tabs: Vec<_> = tabs.iter().map(|t| json!({"path": t})).collect();
+    Input::Viewed(serde_json::from_value(json!({ "tabs": tabs })).expect("a view"))
+}
+
+fn project(path: &str, label: &str) -> Input {
+    Input::Watched(Event::Project(Project {
+        path: p(path),
+        label: Label::parse(label).expect("a label"),
+        folder: folder(),
+    }))
+}
+
+fn process(path: &str, label: &str, kind: Kind) -> Input {
+    Input::Watched(Event::Changed(Process {
+        path: p(path),
+        label: Label::parse(label).expect("a label"),
+        command: Command::new("sh"),
+        status: Status::Running,
+        kind,
+        folder: folder(),
+    }))
+}
+
+fn session(path: &str, label: &str) -> Input {
+    process(path, label, Kind::Session)
+}
+
+/// `owner`'s status, as the bridge publishes it.
+fn status(owner: &str, state: &str) -> Input {
+    Input::Heard(Heard::Published {
+        topic: Topic::new(p(owner), Name::parse("status").expect("a name")),
+        entry: HubEntry {
+            seq: Seq(1),
+            time: Time(0),
+            version: Version(NonZeroU64::MIN),
+            value: json!({ "state": state }),
+        },
+    })
+}
+
+/// Projects `dev`, with sessions `feature-a`, `old-work` and `quiet`, and
+/// `research`, with `lit-review`, each a tab, `dev`'s shown: `feature-a`
+/// working for 5 s, `lit-review` for 2 m, `old-work` for 1 h, and `quiet`
+/// with no state.
+fn world() -> Model {
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let inputs = vec![
+        viewed(&["/g", "/r", "/"]),
+        project("/g", "dev"),
+        project("/r", "research"),
+        session("/g/fa", "feature-a"),
+        session("/g/old", "old-work"),
+        session("/g/quiet", "quiet"),
+        session("/r/lr", "lit-review"),
+        Input::Watched(Event::Live),
+        Input::Heard(Heard::Live(Seq(1))),
+        Input::Tick(1),
+        status("/g/old", "working"),
+        Input::Tick(3_480_001),
+        status("/r/lr", "working"),
+        Input::Tick(3_595_001),
+        status("/g/fa", "working"),
+        Input::Tick(3_600_001),
+    ];
+    feed(model, inputs).0
+}
+
+fn palette_entries(model: &Model) -> Vec<Entry> {
+    entries(model, model.palette().expect("a palette open"))
+}
+
+fn place(path: &str) -> Entry {
+    Entry::Place(p(path))
+}
+
+fn drawn(model: &Model) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(TERM.cols, TERM.rows)).expect("a terminal");
+    terminal.draw(|frame| draw(model, frame)).expect("a draw");
+    terminal.backend().buffer().clone()
+}
+
+/// The text of row `y` of `buffer`, from column `x` for `cols`.
+fn text_at(buffer: &Buffer, x: u16, y: u16, cols: u16) -> String {
+    (x..x + cols).map(|x| buffer[(x, y)].symbol()).collect()
+}
+
+/// The terminal row the palette shows `row` on.
+fn row_of(model: &Model, row: &PaletteRow) -> u16 {
+    palette_rows(model)
+        .into_iter()
+        .find(|(_, r)| r == row)
+        .map(|(y, _)| y)
+        .expect("a row shown")
+}
+
+/// What the user can see change after a key: the mode, the tab shown, the
+/// focus, the panel, the zoom, the error, and the calls and exits.
+fn seen(model: &Model, effects: &[Effect]) -> String {
+    let zoom = model.shown().and_then(|tab| model.zoom_of(tab));
+    let done: Vec<_> = effects
+        .iter()
+        .filter(|e| !matches!(e, Effect::Draw | Effect::Wake(_)))
+        .collect();
+    format!(
+        "{:?} {:?} {:?} {:?} {zoom:?} {:?} {done:?}",
+        model.mode(),
+        model.shown(),
+        model.focus(),
+        model.panel(),
+        model.error(),
+    )
+}
+
+/// A frontend showing `dev`, with a session and a plain process drawn, and
+/// the focus exited, so every command has something to act on.
+fn with_everything() -> Model {
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let (model, _) = feed(
+        model,
+        [
+            viewed(&["/g", "/"]),
+            project("/g", "dev"),
+            session("/g/fa", "feature-a"),
+            process("/g/sh", "sh", Kind::Plain),
+            Input::Watched(Event::Live),
+        ],
+    );
+    let focus = model.focus().expect("a focus").clone();
+    feed(model, [Input::Output(focus, Output::Exited(Code::Exit(0)))]).0
+}
+
+#[test]
+fn every_command_is_bound_and_every_binding_a_command() {
+    let keys: Vec<char> = COMMANDS.iter().map(|c| c.key).collect();
+    for c in ' '..='~' {
+        let model = with_everything();
+        let before = seen(&model, &[]);
+        let (model, effects) = feed(model, [prefix(), key(c)]);
+        let after = seen(&model, &effects);
+        assert_eq!(
+            before != after,
+            keys.contains(&c),
+            "{c:?}: {before} then {after}"
+        );
+    }
+}
+
+#[test]
+fn space_after_the_prefix_opens_go_to() {
+    let (model, _) = feed(world(), [prefix(), key(' ')]);
+    let open = model.palette().expect("a palette open");
+    assert_eq!(open.kind, PaletteKind::GoTo);
+    assert_eq!(open.query, "");
+}
+
+#[test]
+fn colon_opens_commands() {
+    let (model, _) = feed(world(), [prefix(), key(':')]);
+    let open = model.palette().expect("a palette open");
+    assert_eq!(open.kind, PaletteKind::Commands);
+}
+
+#[test]
+fn go_to_lists_projects_and_sessions_newest_change_first() {
+    let (model, _) = feed(world(), [prefix(), key(' ')]);
+    assert_eq!(model.age(&p("/g/fa")), Some(5_000));
+    let listed = palette_entries(&model);
+    let sessions: Vec<_> = (listed.iter())
+        .filter(|e| !matches!(e, Entry::Place(path) if path.segments().len() == 1))
+        .cloned()
+        .collect();
+    assert_eq!(
+        sessions,
+        vec![
+            place("/g/fa"),
+            place("/r/lr"),
+            place("/g/old"),
+            place("/g/quiet")
+        ]
+    );
+    assert!(listed.contains(&place("/g")) && listed.contains(&place("/r")));
+    assert_eq!(listed.len(), 6);
+    // Each row its glyph, its labels from the root, and its age.
+    let buffer = drawn(&model);
+    let rect = palette_rect(&model);
+    let y = row_of(&model, &PaletteRow::Entry(1));
+    let row = text_at(&buffer, rect.x, y, rect.width);
+    assert!(row.contains("dev/feature-a"), "{row:?}");
+    assert!(row.trim_end().ends_with("5s \u{2502}"), "{row:?}");
+}
+
+#[test]
+fn letters_filter_in_order_ignoring_case() {
+    let (model, _) = feed(world(), [prefix(), key(' '), key('F'), key('a')]);
+    let listed = palette_entries(&model);
+    assert!(listed.contains(&place("/g/fa")), "{listed:?}");
+    assert!(!listed.contains(&place("/r/lr")), "{listed:?}");
+    let (model, _) = feed(model, typed("zzz"));
+    assert_eq!(palette_entries(&model), vec![]);
+    let buffer = drawn(&model);
+    let rect = palette_rect(&model);
+    let y = row_of(&model, &PaletteRow::Empty);
+    assert!(text_at(&buffer, rect.x, y, rect.width).contains(NOTHING_MATCHES));
+}
+
+#[test]
+fn enter_on_a_session_shows_its_tab_and_focuses_it() {
+    let inputs = [
+        vec![prefix(), key(' ')],
+        typed("lit"),
+        vec![code(KeyCode::Enter)],
+    ];
+    let (model, _) = feed(world(), inputs.concat());
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.shown(), Some(&p("/r")));
+    assert_eq!(model.focus(), Some(&p("/r/lr")));
+}
+
+#[test]
+fn enter_on_a_project_shows_its_tab() {
+    let inputs = [
+        vec![prefix(), key(' ')],
+        typed("research"),
+        vec![code(KeyCode::Enter)],
+    ];
+    let (model, _) = feed(world(), inputs.concat());
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.shown(), Some(&p("/r")));
+}
+
+#[test]
+fn a_gt_switches_to_commands_and_backspace_returns() {
+    let (model, _) = feed(world(), [prefix(), key(' '), key('>')]);
+    let open = model.palette().expect("a palette open");
+    assert_eq!(
+        (open.kind, open.query.as_str()),
+        (PaletteKind::Commands, "")
+    );
+    assert!(open.from_go_to);
+    let (model, _) = feed(model, [key('z'), code(KeyCode::Backspace)]);
+    assert_eq!(model.palette().expect("open").kind, PaletteKind::Commands);
+    let (model, _) = feed(model, [code(KeyCode::Backspace)]);
+    let open = model.palette().expect("a palette open");
+    assert_eq!((open.kind, open.query.as_str()), (PaletteKind::GoTo, ""));
+    // Typed after a letter, `>` is a letter of the filter.
+    let (model, _) = feed(model, [key('d'), key('>')]);
+    let open = model.palette().expect("a palette open");
+    assert_eq!((open.kind, open.query.as_str()), (PaletteKind::GoTo, "d>"));
+}
+
+#[test]
+fn commands_list_every_command_with_its_key_but_commands() {
+    let (model, _) = feed(world(), [prefix(), key(':')]);
+    let wanted: Vec<Entry> = (COMMANDS.iter())
+        .filter(|c| c.key != ':')
+        .map(|c| Entry::Command(c.key))
+        .collect();
+    assert_eq!(palette_entries(&model), wanted);
+    let buffer = drawn(&model);
+    let rect = palette_rect(&model);
+    let shown: Vec<_> = (palette_rows(&model).into_iter())
+        .filter_map(|(y, row)| match row {
+            PaletteRow::Entry(at) => Some((y, at)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shown.len(), 10, "at most ten rows");
+    let named: Vec<_> = COMMANDS.iter().filter(|c| c.key != ':').collect();
+    for (y, at) in shown {
+        let row = text_at(&buffer, rect.x, y, rect.width);
+        let command = named[at];
+        assert!(row.contains(command.name), "{row:?}");
+        let end = format!("{} \u{2502}", key_name(command.key));
+        assert!(row.trim_end().ends_with(&end), "{row:?}");
+    }
+}
+
+#[test]
+fn enter_on_a_command_runs_it() {
+    let inputs = [
+        vec![prefix(), key(':')],
+        typed("zoom"),
+        vec![code(KeyCode::Enter)],
+    ];
+    let (model, _) = feed(world(), inputs.concat());
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.zoom_of(&p("/g")), Some(&p("/g/fa")));
+    let inputs = [
+        vec![prefix(), key(':')],
+        typed("new sess"),
+        vec![code(KeyCode::Enter)],
+    ];
+    let (model, _) = feed(world(), inputs.concat());
+    assert!(model.form().is_some(), "{:?}", model.mode());
+}
+
+/// Review focus 1: a pick that leaves the list while the palette is open
+/// goes nowhere, says so, and no other row takes its place.
+#[test]
+fn a_palette_pick_that_goes_jumps_nowhere() {
+    let (model, _) = feed(world(), [prefix(), key(' ')]);
+    let mut model = model;
+    while model.palette().expect("open").picked != Some(place("/r/lr")) {
+        model = feed(model, [code(KeyCode::Down)]).0;
+    }
+    let (model, _) = feed(model, [Input::Watched(Event::Ended(p("/r/lr")))]);
+    let open = model.palette().expect("open");
+    assert_eq!(picked_row(&model, open), None, "nothing lit in its place");
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    let open = model.palette().expect("open still");
+    assert_eq!(open.error.as_deref(), Some("lit-review is gone"));
+    assert_eq!(open.picked, None);
+    let buffer = drawn(&model);
+    let rect = palette_rect(&model);
+    let y = row_of(&model, &PaletteRow::Error);
+    assert!(text_at(&buffer, rect.x, y, rect.width).contains("lit-review is gone"));
+    // Enter again picks no other row.
+    let (model, _) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert!(model.palette().is_some());
+}
+
+/// Review focus 2: a command with nothing to act on is dim, makes no call,
+/// and says why.
+#[test]
+fn a_command_with_nothing_in_focus_says_so() {
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    assert_eq!(model.shown(), None);
+    let inputs = [vec![prefix(), key(':')], typed("zoom")];
+    let (model, _) = feed(model, inputs.concat());
+    assert_eq!(palette_entries(&model), vec![Entry::Command('z')]);
+    let buffer = drawn(&model);
+    let rect = palette_rect(&model);
+    let y = row_of(&model, &PaletteRow::Entry(0));
+    let x = (rect.x..rect.right())
+        .find(|x| buffer[(*x, y)].symbol() == "z")
+        .expect("its name drawn");
+    assert!(buffer[(x, y)].modifier.contains(Modifier::DIM));
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    let open = model.palette().expect("open still");
+    assert_eq!(open.error.as_deref(), Some("nothing in focus"));
+    let buffer = drawn(&model);
+    let y = row_of(&model, &PaletteRow::Error);
+    assert!(text_at(&buffer, rect.x, y, rect.width).contains("nothing in focus"));
+}
+
+#[test]
+fn esc_and_a_click_outside_cancel() {
+    let (model, _) = feed(world(), [prefix(), key(' '), code(KeyCode::Esc)]);
+    assert_eq!(model.mode(), &Mode::Work);
+    let (model, _) = feed(model, [prefix(), key(' ')]);
+    let rect = palette_rect(&model);
+    // On a panel row, which a click would otherwise choose.
+    let (model, effects) = feed(model, [click(2, rect.bottom() + 2)]);
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(calls(&effects), vec![]);
+    // Ctrl+Space while open is ignored.
+    let (model, _) = feed(model, [prefix(), key(' '), prefix()]);
+    assert!(model.palette().is_some());
+}
+
+#[test]
+fn a_click_on_a_row_runs_it() {
+    let (model, _) = feed(world(), [prefix(), key(' ')]);
+    let at = palette_entries(&model)
+        .iter()
+        .position(|e| *e == place("/r/lr"))
+        .expect("listed");
+    let y = row_of(&model, &PaletteRow::Entry(at));
+    let x = palette_rect(&model).x + 3;
+    let (model, _) = feed(model, [click(x, y)]);
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.shown(), Some(&p("/r")));
+    assert_eq!(model.focus(), Some(&p("/r/lr")));
+}
+
+#[test]
+fn the_go_to_box_as_drawn() {
+    let (model, _) = feed(world(), [prefix(), key(' '), code(KeyCode::Down)]);
+    insta::assert_snapshot!(format!("{}", drawn_backend(&model)));
+}
+
+fn drawn_backend(model: &Model) -> TestBackend {
+    let mut terminal = Terminal::new(TestBackend::new(TERM.cols, TERM.rows)).expect("a terminal");
+    terminal.draw(|frame| draw(model, frame)).expect("a draw");
+    terminal.backend().clone()
+}
