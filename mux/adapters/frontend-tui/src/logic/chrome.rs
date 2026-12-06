@@ -1114,6 +1114,82 @@ pub fn menu_rows(model: &Model) -> Vec<(u16, usize)> {
     (rect.y + 1..).zip(0..n.min(inside)).collect()
 }
 
+/// A line of the empty view's card: its words, its keys, and the menu key
+/// a click on it runs.
+type CardLine = (&'static str, &'static str, char);
+
+/// The card of an empty project's tab: a session first.
+const PROJECT_CARD: &[CardLine] = &[
+    ("new session", "Ctrl+Space a", 'a'),
+    ("new project", "Ctrl+Space w", 'w'),
+    ("find", "Ctrl+Space Space", ' '),
+];
+/// The card away from a project, where a session cannot go: a project first.
+const ROOT_CARD: &[CardLine] = &[
+    ("new project", "Ctrl+Space w", 'w'),
+    ("find", "Ctrl+Space Space", ' '),
+];
+/// The least view the card is drawn in; a smaller one says its first
+/// action on one line.
+const CARD_ROOM: (u16, u16) = (30, 7);
+
+/// Whether the tab shown draws nothing and hides nothing.
+fn empty_view(model: &Model) -> bool {
+    model.layout().is_none_or(|l| l.drawn.is_empty()) && model.hidden().is_empty()
+}
+
+/// The empty view's card: its title and its lines, a project's or else the
+/// root's; none while the tab shown draws or hides something.
+pub fn card_text(model: &Model) -> Option<(&'static str, &'static [CardLine])> {
+    if !empty_view(model) {
+        return None;
+    }
+    let in_project = model.shown().and_then(|t| model.project_of(t)).is_some();
+    Some(if in_project {
+        (" no sessions here yet ", PROJECT_CARD)
+    } else {
+        (" no projects yet ", ROOT_CARD)
+    })
+}
+
+/// Where the card lies: centred in the view, as wide as its widest line,
+/// words and keys two apart, with a blank and the border each side, or its
+/// title; a blank row above and below its lines. None in a view under 30
+/// by 7.
+fn card_box(model: &Model) -> Option<(Rect, &'static [CardLine])> {
+    let (title, lines) = card_text(model)?;
+    let area = model.area();
+    let (cols, rows) = (area.cols.get(), area.rows.get());
+    if cols < CARD_ROOM.0 || rows < CARD_ROOM.1 {
+        return None;
+    }
+    let widest = (lines.iter())
+        .map(|(words, keys, _)| width(words) + 2 + width(keys))
+        .max()
+        .unwrap_or(0);
+    let wide = (widest + 4).max(width(title) + 2).min(cols);
+    let n = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let high = (n + 4).min(rows);
+    let x = area.col + (cols - wide) / 2;
+    let y = area.row + (rows - high) / 2;
+    Some((Rect::new(x, y, wide, high), lines))
+}
+
+/// Where the empty view's card lies; nothing while there is none.
+pub fn card_rect(model: &Model) -> Rect {
+    card_box(model).map_or(Rect::ZERO, |(rect, _)| rect)
+}
+
+/// Each line of the card with the row it is on and the key it runs.
+pub fn card_lines(model: &Model) -> Vec<(u16, char)> {
+    let Some((rect, lines)) = card_box(model) else {
+        return Vec::new();
+    };
+    (rect.y + 2..)
+        .zip(lines.iter().map(|(_, _, key)| *key))
+        .collect()
+}
+
 /// The groups of the menu, in the order the guide and the sheet show them.
 pub const GROUPS: [Group; 4] = [Group::Make, Group::GoTo, Group::Pane, Group::View];
 
@@ -1218,6 +1294,8 @@ pub enum Spot {
     MenuBox,
     /// The panel below its rows.
     PanelSpace,
+    /// A line of the empty view's card.
+    Card(char),
     /// Nothing that answers.
     Nothing,
 }
@@ -1249,6 +1327,12 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
             Some((_, at)) if inside.contains(Position::new(col, row)) => Spot::Menu(at),
             _ => Spot::MenuBox,
         };
+    }
+    let card = card_rect(model).inner(ratatui::layout::Margin::new(1, 1));
+    if let Some((_, key)) = (card_lines(model).into_iter()).find(|(y, _)| *y == row)
+        && card.contains(at)
+    {
+        return Spot::Card(key);
     }
     if guide_rect(model).contains(at) {
         let key = guide_items(model)

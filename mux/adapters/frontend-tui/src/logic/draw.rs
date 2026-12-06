@@ -18,6 +18,7 @@ use super::chrome::{
     palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text,
     tab_label, tabs, view_label, width,
 };
+use super::chrome::{card_lines, card_rect, card_text};
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::menu::menu_items;
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
@@ -86,6 +87,7 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let area = model.area();
         let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
         let text = match model.hidden().len() {
+            0 if !card_rect(model).is_empty() => String::new(),
             // A session goes in a project, so away from one: make one.
             0 if model.shown().and_then(|t| model.project_of(t)).is_none() => {
                 EMPTY_ROOT.to_string()
@@ -95,6 +97,7 @@ pub fn draw(model: &Model, frame: &mut Frame) {
             n => format!("{n} hidden: press Ctrl+Space, then p, to find them"),
         };
         put(buf, bounds, 1, 0, &text, Style::new().fg(ACCENT));
+        card(model, buf);
     }
     let (tiled, floating) = layout.as_ref().map_or((&[][..], &[][..]), |l| {
         l.drawn.split_at(l.drawn.len().saturating_sub(l.floating))
@@ -444,6 +447,21 @@ fn guide(model: &Model, buf: &mut Buffer) {
         let (x, y) = (cell.x - inner.x, cell.y - inner.y);
         put(buf, inner, x, y, &key_text, key_style);
         put(buf, inner, x + width(&key_text), y, &words, words_style);
+    }
+}
+
+/// The empty view's card: its title on its border, and each line's words
+/// at its left and keys in the accent colour at its right.
+fn card(model: &Model, buf: &mut Buffer) {
+    let rect = card_rect(model);
+    let Some((title, lines)) = card_text(model).filter(|_| !rect.is_empty()) else {
+        return;
+    };
+    let inner = boxed(buf, rect, Some(title), "");
+    for ((words, keys, _), (y, _)) in lines.iter().zip(card_lines(model)) {
+        put(buf, inner, 1, y - inner.y, words, Style::new());
+        let x = inner.width.saturating_sub(width(keys) + 1);
+        put(buf, inner, x, y - inner.y, keys, Style::new().fg(ACCENT));
     }
 }
 

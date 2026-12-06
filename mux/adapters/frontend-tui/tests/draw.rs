@@ -111,6 +111,15 @@ fn shown(model: &Model, rows: u16, cols: u16) -> String {
 
 const RUNNING: Status = Status::Running;
 
+fn click(column: u16, row: u16) -> Input {
+    Input::Mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
 #[test]
 fn the_example_tab() {
     let model = showing(
@@ -405,21 +414,70 @@ fn the_foot_bar_is_always_drawn() {
 }
 
 #[test]
-fn an_empty_tab_says_what_to_press() {
-    // `/` asks for a project, and a project's tab for a session in it.
-    let model = showing(24, 100, &["/"], vec![]);
-    // At 60 columns the foot has no room for the word `project`.
-    for cols in [60, 100] {
-        let text = shown(&model, 24, cols);
-        assert!(text.contains("Ctrl+Space, then w: new project"), "{text}");
-    }
-    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
-    for cols in [60, 100] {
-        let text = shown(&model, 24, cols);
-        assert!(text.contains("Ctrl+Space, then a: new session"), "{text}");
+fn an_empty_tab_too_small_for_the_card_says_what_to_press() {
+    // `/` asks for a project, and a project's tab for a session in it; a
+    // view under 30 by 7 has no room for the card.
+    for (rows, cols) in [(24, 53), (8, 100)] {
+        let model = showing(rows, cols, &["/"], vec![]);
+        let text = shown(&model, rows, cols);
+        assert!(text.contains("Ctrl+Space, then w: new proj"), "{text}");
+        let model = showing(rows, cols, &["/g"], vec![project("/g", "godel")]);
+        let text = shown(&model, rows, cols);
+        assert!(text.contains("Ctrl+Space, then a: new sess"), "{text}");
+        assert!(!text.contains("no sessions here yet"), "{text}");
     }
     let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-    assert!(!shown(&model, 24, 100).contains("then w"));
+    let text = shown(&model, 24, 100);
+    assert!(!text.contains("then w") && !text.contains("no projects yet"));
+}
+
+#[test]
+fn an_empty_project_shows_the_card() {
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains(" no sessions here yet "), "{text}");
+    for line in ["new session", "Ctrl+Space a", "new project", "Ctrl+Space w"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(text.contains("Ctrl+Space Space"), "{text}");
+    insta::assert_snapshot!(text);
+}
+
+#[test]
+fn the_root_card_offers_a_project() {
+    let model = showing(24, 100, &["/"], vec![]);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains(" no projects yet "), "{text}");
+    assert!(text.contains("new project") && text.contains("Ctrl+Space w"));
+    assert!(text.contains("find") && text.contains("Ctrl+Space Space"));
+    assert!(!text.contains("new session"), "{text}");
+    let lines = mux_frontend_tui::logic::chrome::card_lines(&model);
+    let keys: Vec<char> = lines.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, ['w', ' ']);
+}
+
+#[test]
+fn a_click_on_a_card_line_runs_it() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let rect = card_rect(&model);
+    // Centred in the view.
+    let area = model.area();
+    let (before, after) = (rect.x - area.col, area.col + area.cols.get() - rect.right());
+    assert!(before.abs_diff(after) <= 1, "{before} and {after}");
+    let lines = card_lines(&model);
+    let keys: Vec<char> = lines.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, ['a', 'w', ' ']);
+    for (y, key) in lines {
+        assert_eq!(spot(&model, rect.x + 3, y), Spot::Card(key));
+    }
+    let (y, _) = card_lines(&model)[0];
+    let model = feed(model, [click(rect.x + 3, y)]);
+    assert!(model.form().is_some(), "new session: {:?}", model.mode());
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let (y, _) = card_lines(&model)[2];
+    let model = feed(model, [click(rect.x + 3, y)]);
+    assert!(model.palette().is_some(), "find: {:?}", model.mode());
 }
 
 #[test]

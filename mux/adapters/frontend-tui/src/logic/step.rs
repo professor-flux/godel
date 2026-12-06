@@ -775,6 +775,10 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
         Spot::PaletteBox | Spot::HelpBox | Spot::MenuBox => {}
+        Spot::Card(c) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
         Spot::Menu(row) => {
             if let Mode::Menu(open) = std::mem::replace(&mut model.mode, Mode::Work) {
                 let outcome = menu::run(model, open, Some(row));

@@ -1146,6 +1146,57 @@ fn the_form_fits_a_small_terminal() {
     assert_eq!(rect.height, 2 + 3 + 4, "three fields and four folders");
 }
 
+/// Review focus 4: on any terminal down to 1 by 1, the card, the key
+/// guide, both palettes, the keys sheet and a menu each lie on the screen
+/// and draw nothing past it; under 30 by 7 the card is one line.
+#[test]
+fn every_overlay_fits_a_small_terminal() {
+    use mux_frontend_tui::logic::chrome::{
+        card_rect, guide_rect, help_rect, menu_rect, palette_rect, tabs,
+    };
+    let right = |column: u16, row: u16| {
+        Input::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    for (rows, cols) in (1..=14u16).flat_map(|r| (1..=70u16).map(move |c| (r, c))) {
+        let size = TermSize { rows, cols };
+        let screen = Rect::new(0, 0, cols, rows);
+        let empty = feed(in_project(&[]), [Input::Resized(size)]).0;
+        let rect = card_rect(&empty);
+        assert_eq!(rect.intersection(screen), rect, "card {size:?}: {rect:?}");
+        let area = empty.area();
+        if area.cols.get() < 30 || area.rows.get() < 7 {
+            assert!(rect.is_empty(), "{size:?}: {rect:?}");
+        }
+        let _ = drawn(&empty, size);
+        let tab = tabs(&empty).first().map_or((0, 0), |(_, x, _)| (*x + 1, 0));
+        let opened: [(&str, Vec<Input>); 5] = [
+            ("guide", vec![prefix()]),
+            ("go to", vec![prefix(), key(' ')]),
+            ("commands", vec![prefix(), key(':')]),
+            ("keys", vec![prefix(), key('?')]),
+            ("menu", vec![right(tab.0, tab.1)]),
+        ];
+        for (what, inputs) in opened {
+            let model = feed(in_project(&[]), [Input::Resized(size)]).0;
+            let (model, _) = feed(model, inputs);
+            for rect in [
+                guide_rect(&model),
+                palette_rect(&model),
+                help_rect(&model),
+                menu_rect(&model),
+            ] {
+                assert_eq!(rect.intersection(screen), rect, "{what} {size:?}: {rect:?}");
+            }
+            let _ = drawn(&model, size);
+        }
+    }
+}
+
 /// With more folders than 8, the list shows 8 rows, and scrolls to keep the
 /// one picked in them.
 #[test]

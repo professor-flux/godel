@@ -1,0 +1,30 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: text
+---
+" main   godel                                                                                       "
+"  /                    │                                                                            "
+"  godel                │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                       ┌ no sessions here yet ─────┐                        "
+"                       │                       │                           │                        "
+"                       │                       │ new session  Ctrl+Space a │                        "
+"                       │                       │ new project  Ctrl+Space w │                        "
+"                       │                       │ find     Ctrl+Space Space │                        "
+"                       │                       │                           │                        "
+"                       │                       └───────────────────────────┘                        "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+" Ctrl+Space  menu  a  session  Space  find  :  commands  ?  keys                                    "
+
+cursor: 0,0
