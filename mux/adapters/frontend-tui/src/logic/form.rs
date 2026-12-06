@@ -151,8 +151,8 @@ pub fn session_name(model: &Model, project: &Path, agent: Agent) -> String {
 /// The labels the makes and starts under way under `parent` claim.
 fn claimed<'a>(model: &'a Model, parent: &'a Path) -> impl Iterator<Item = &'a str> {
     (model.claimed.iter())
-        .filter(move |(under, _)| under == parent)
-        .map(|(_, label)| label.as_str())
+        .filter(move |claim| claim.parent == *parent)
+        .map(|claim| claim.label.as_str())
 }
 
 /// Whether a child of `parent`, a process or a project, has `label`, or a

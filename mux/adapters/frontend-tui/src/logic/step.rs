@@ -22,8 +22,8 @@ use super::chrome::{FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, sc
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::form::{self, FormField, Outcome};
 use super::model::{
-    Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
-    Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
+    Agent, Claim, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState,
+    Reply, Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -209,8 +209,8 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
 /// their labels from here.
 fn unclaim_shown(model: &mut Model) {
     let Model { claimed, tree, .. } = model;
-    claimed.retain(|(parent, label)| {
-        let shown = |path: &Path, of: &Label| path.parent() == *parent && of == label;
+    claimed.retain(|claim| {
+        let shown = |path: &Path, of: &Label| path.parent() == claim.parent && *of == claim.label;
         !(tree.processes.iter()).any(|(path, p)| shown(path, &p.label))
             && !(tree.projects.iter()).any(|(path, p)| shown(path, &p.label))
     });
@@ -1178,7 +1178,11 @@ fn in_form(model: &mut Model, open: form::Form, key: &KeyEvent, fx: &mut Vec<Eff
         Outcome::Open(open) => model.mode = Mode::Form(open),
         Outcome::Cancelled => {}
         Outcome::Make { label, folder } => {
-            model.claimed.push((Path::root(), label.clone()));
+            model.claimed.push(Claim {
+                parent: Path::root(),
+                label: label.clone(),
+                answered: false,
+            });
             fx.push(Effect::Call(Op::Make { label, folder }));
         }
         Outcome::Start {
@@ -1188,7 +1192,11 @@ fn in_form(model: &mut Model, open: form::Form, key: &KeyEvent, fx: &mut Vec<Eff
             agent,
         } => {
             model.agent = agent;
-            model.claimed.push((project.clone(), label.clone()));
+            model.claimed.push(Claim {
+                parent: project.clone(),
+                label: label.clone(),
+                answered: false,
+            });
             // Laid out as the seat, by its label, as it will be once started.
             let new = stand_in(model, &project);
             let size = model
@@ -1360,6 +1368,9 @@ fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
                     }
                 }
                 model.tree = tree;
+                // A make or start answered that this tree does not show
+                // went before it was read: only one under way claims still.
+                model.claimed.retain(|c| !c.answered);
                 arrive(model);
             }
             model.retries.remove(&Held::Tree);
@@ -1408,17 +1419,22 @@ fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
 }
 
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
-    // A make or start refused or failed claims its label no more.
+    // A make or start refused or failed claims its label no more; one
+    // answered claims it until the tree shows it.
     let claim = match &op {
         Op::Start { parent, label, .. } => Some((parent.clone(), label)),
         Op::Make { label, .. } => Some((Path::root(), label)),
         _ => None,
     };
     if let Some((parent, label)) = claim
-        && !matches!(reply, Reply::Value(_))
-        && let Some(at) = (model.claimed.iter()).position(|c| c.0 == parent && c.1 == *label)
+        && let Some(at) = (model.claimed.iter())
+            .position(|c| c.parent == parent && c.label == *label && !c.answered)
     {
-        model.claimed.remove(at);
+        if matches!(reply, Reply::Value(_)) {
+            model.claimed[at].answered = true;
+        } else {
+            model.claimed.remove(at);
+        }
     }
     if let Op::LatestReport(path) = &op {
         report_answered(model, path, &reply);

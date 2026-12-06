@@ -12,8 +12,8 @@ use ratatui::style::Modifier;
 use std::path::PathBuf;
 
 use mux_frontend_tui::{
-    Agent, Choice, Effect, FormField, FormKind, Input, Mode, Model, Op, PREFIX, TermSize, draw,
-    expand, folder_choices, folder_missing, session_name, start, step,
+    Agent, Choice, Effect, FormField, FormKind, Held, Input, Mode, Model, Op, PREFIX, TermSize,
+    draw, expand, folder_choices, folder_missing, session_name, start, step,
 };
 use wire::Path;
 use workspaces::{Command, Event, Folder, Kind, Label, Process, Project, Status};
@@ -347,6 +347,49 @@ fn a_start_under_way_takes_its_name() {
     assert_eq!(model.form().expect("a form").name, "claude-2");
     let (model, _) = feed(model, [code(KeyCode::Esc), gone, prefix(), key('a')]);
     assert_eq!(model.form().expect("a form").name, "claude-1");
+}
+
+/// A start answered that the tree never showed, as when the watch was lost
+/// and the session ended before it came back, claims its name no more once
+/// a fresh tree arrives; a start still under way then keeps its claim.
+#[test]
+fn a_fresh_tree_ends_the_claims_of_starts_answered() {
+    use KeyCode::{Backspace, Char, Enter, Tab};
+    let (model, effects) = feed(in_project(&[]), [prefix(), key('a'), code(KeyCode::Enter)]);
+    let first = the_start(&effects).expect("a start");
+    let value = serde_json::to_value(Process {
+        path: p("/g/k1"),
+        label: Label::parse("claude-1").expect("a label"),
+        command: bridge("claude"),
+        status: Status::Running,
+        kind: Kind::Session,
+        folder: folder("/repo"),
+    })
+    .expect("a value");
+    let answered = Input::Answer(first, mux_frontend_tui::Reply::Value(value));
+    // A second start, not answered yet.
+    let (model, effects) = feed(model, [answered, prefix(), key('a'), code(KeyCode::Enter)]);
+    assert!(the_start(&effects).is_some(), "{effects:?}");
+    let resync = [
+        Input::Lost(Held::Tree),
+        Input::Watched(Event::Project(Project {
+            path: p("/g"),
+            label: Label::parse("dev").expect("a label"),
+            folder: folder("/repo"),
+        })),
+        Input::Watched(Event::Live),
+    ];
+    let (model, _) = feed(model, resync);
+    let (model, _) = feed(model, [prefix(), key('a')]);
+    // claude-1 is free; claude-2 is still under way.
+    assert_eq!(model.form().expect("a form").name, "claude-1");
+    let keys = [Tab, Tab, Backspace, Char('2'), Enter].map(code);
+    let (model, effects) = feed(model, keys);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(
+        model.form().expect("the form stays").error.as_deref(),
+        Some("\"claude-2\" is taken: pick another name")
+    );
 }
 
 /// The form offers the agent of the last session this frontend asked to

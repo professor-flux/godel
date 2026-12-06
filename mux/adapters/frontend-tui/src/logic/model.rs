@@ -207,6 +207,17 @@ pub enum Effect {
 /// been cut.
 pub const LISTED: usize = 200;
 
+/// A label a make or start the form asked for claims.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Claim {
+    /// The parent it goes under.
+    pub(crate) parent: Path,
+    pub(crate) label: Label,
+    /// Whether workspaces answered the call with a value, so only the tree
+    /// still owes it.
+    pub(crate) answered: bool,
+}
+
 /// The agents a new session may run, each the word `godel bridge` takes,
 /// in the order the form shows them; the first is offered until one is
 /// started.
@@ -489,10 +500,10 @@ pub struct Model {
     /// The project the user made with the form, pending, whose session form
     /// opens once the tree shows it.
     pub(crate) offering: Option<Path>,
-    /// The labels a make or start the form asked for claims, each with the
-    /// parent it goes under, until workspaces refuses it or the tree shows
-    /// it, so a second form does not offer them.
-    pub(crate) claimed: Vec<(Path, Label)>,
+    /// The labels a make or start the form asked for claims, until
+    /// workspaces refuses it, the tree shows it, or, once answered, a fresh
+    /// tree comes, so a second form does not offer them.
+    pub(crate) claimed: Vec<Claim>,
     pub(crate) screens: BTreeMap<Path, Pane>,
     pub(crate) mode: Mode,
     pub(crate) panel: Panel,
