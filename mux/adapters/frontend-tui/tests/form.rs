@@ -8,6 +8,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
+use ratatui::style::Modifier;
 use std::path::PathBuf;
 
 use mux_frontend_tui::{
@@ -1068,6 +1069,82 @@ fn the_form_fits_a_small_terminal() {
     let rect = form_rect(&model);
     assert_eq!((rect.x, rect.width), (10, 60));
     assert_eq!(rect.height, 2 + 3 + 4, "three fields and four folders");
+}
+
+/// With more folders than 8, the list shows 8 rows, and scrolls to keep the
+/// one picked in them.
+#[test]
+fn the_list_shows_at_most_eight_rows() {
+    let mut inputs: Vec<Input> = (0..10)
+        .map(|n| session(&format!("/g/s{n}"), &format!("s{n}"), &format!("/f{n}")))
+        .collect();
+    inputs.extend(to_folder());
+    let (model, _) = feed(with_known(), inputs);
+    assert!(listed(&model).len() > 8, "{:?}", listed(&model));
+    let rows = |model: &Model| -> Vec<usize> {
+        (form_rows(model).into_iter())
+            .filter_map(|(_, r)| match r {
+                FormRow::Choice(at) => Some(at),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(rows(&model), (0..8).collect::<Vec<_>>());
+    let last = listed(&model).len() - 1;
+    let (model, _) = feed(model, [code(KeyCode::Up)]);
+    assert_eq!(
+        model.form().expect("a form").picked.as_ref(),
+        listed(&model).last()
+    );
+    assert_eq!(rows(&model), (last - 7..=last).collect::<Vec<_>>());
+}
+
+/// The box lies below the tab line and above the foot, on any terminal of
+/// 5 rows or more.
+#[test]
+fn the_box_lies_between_the_tab_line_and_the_foot() {
+    for (rows, cols) in (5..=30u16).flat_map(|r| (24..=100u16).map(move |c| (r, c))) {
+        let size = TermSize { rows, cols };
+        let model = feed(with_known(), [Input::Resized(size)]).0;
+        let (model, _) = feed(model, to_folder());
+        let rect = form_rect(&model);
+        assert!(rect.y >= 1, "{size:?}: {rect:?} over the tab line");
+        assert!(rect.bottom() < rows, "{size:?}: {rect:?} over the foot");
+    }
+}
+
+/// A path typed from `~` filters to the folders under the home it names.
+#[test]
+fn a_path_from_the_home_filters_to_it() {
+    let model = with_known().with_user_home(Some("/home/u".into()));
+    let (model, _) = feed(model, [to_folder(), typed("~/he")].concat());
+    assert_eq!(listed(&model), owned(&["/home/u/here"]));
+    let (_, effects) = feed(model, [code(KeyCode::Down), code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/home/u/here".into()));
+}
+
+/// With no agent found, every agent drawn is dim and says `not found`, the
+/// one the form holds too.
+#[test]
+fn with_no_agent_found_every_agent_is_dim() {
+    let model = in_project(&[]).with_agents_found(BTreeSet::new());
+    let (model, _) = feed(model, [prefix(), key('a')]);
+    let (buffer, _) = drawn(&model, TERM);
+    let y = row_of(&model, &FormRow::Agents);
+    let inside = form_rect(&model).right() - 1;
+    let shown: Vec<_> = (agent_spans(&model).into_iter())
+        .filter(|(_, x, _)| *x < inside)
+        .collect();
+    assert!(shown.len() >= 2, "{shown:?}");
+    for (agent, x, _) in shown {
+        let cell = &buffer[(x, y)];
+        assert!(cell.modifier.contains(Modifier::DIM), "{}", agent.name());
+        assert!(
+            !cell.modifier.contains(Modifier::REVERSED),
+            "{}",
+            agent.name()
+        );
+    }
 }
 
 #[test]

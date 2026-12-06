@@ -213,12 +213,14 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
                     if at >= inner.right() {
                         break;
                     }
-                    let style = if agent == form.agent {
-                        Style::new().add_modifier(Modifier::REVERSED)
-                    } else if model.agent_found(agent) {
-                        Style::new()
-                    } else {
+                    // One not found is dim, even the one the form holds when
+                    // none is found, as it cannot be picked.
+                    let style = if !model.agent_found(agent) {
                         Style::new().add_modifier(Modifier::DIM)
+                    } else if agent == form.agent {
+                        Style::new().add_modifier(Modifier::REVERSED)
+                    } else {
+                        Style::new()
                     };
                     let text = cut(&agent_text(model, agent), room(at).min(cols));
                     buf.set_stringn(at, y, text, usize::from(room(at)), style);
