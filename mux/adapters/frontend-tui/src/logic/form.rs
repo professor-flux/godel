@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wire::Path;
 use workspaces::{Folder, Label};
 
-use super::model::{Agent, Model};
+use super::model::{Agent, LISTED, Model};
 
 /// A form being filled in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,18 +46,42 @@ pub struct Form {
 pub(crate) enum Listing {
     /// None asked: nothing typed is a path.
     None,
-    /// Asked of this folder, hidden ones or not, and not answered yet.
-    Asked(PathBuf, bool),
+    /// Asked of this folder, of the names with this start, and not answered
+    /// yet.
+    Asked(Want),
     /// Answered: the folders in it, or none when it cannot be read.
-    Answered(PathBuf, bool, Option<Vec<String>>),
+    Answered(Want, Option<Vec<String>>),
+}
+
+/// A listing asked: a folder, and the start of the names in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Want {
+    pub(crate) dir: PathBuf,
+    pub(crate) start: String,
+}
+
+impl Want {
+    /// Whether the names this listing asks for hold every one `other`
+    /// does: of the same folder, `other`'s start goes on from this one's,
+    /// and a hidden name `other` asks for is one this asks for too.
+    fn holds(&self, other: &Want) -> bool {
+        self.dir == other.dir
+            && other.start.starts_with(&self.start)
+            && (!self.start.is_empty() || !other.start.starts_with('.'))
+    }
 }
 
 impl Listing {
-    /// The folder asked, and whether hidden ones were.
-    fn of(&self) -> Option<(&PathBuf, bool)> {
+    /// Whether the listing asked, or answered, serves `want`: answered, its
+    /// names do unless the edges may have cut them and more is typed.
+    fn serves(&self, want: &Want) -> bool {
         match self {
-            Listing::None => None,
-            Listing::Asked(dir, hidden) | Listing::Answered(dir, hidden, _) => Some((dir, *hidden)),
+            Listing::None => false,
+            Listing::Asked(asked) => asked.holds(want),
+            Listing::Answered(asked, entries) => {
+                let cut = entries.as_ref().is_some_and(|e| e.len() >= LISTED);
+                asked.holds(want) && (asked.start == want.start || !cut)
+            }
         }
     }
 }
@@ -152,8 +176,8 @@ enum Typed {
     All,
     /// Folders whose path holds these letters in order.
     Letters(String),
-    /// A path from `/` or `~`, and that path, absolute.
-    Path(String, PathBuf),
+    /// A path from `/` or `~`, made absolute.
+    Path(PathBuf),
     /// A path that is not absolute once `~` is expanded: no folder.
     Not,
 }
@@ -165,7 +189,7 @@ fn typed(model: &Model, form: &Form) -> Typed {
     }
     if text.starts_with(['/', '~']) {
         return match expand(model.user_home(), text) {
-            Some(at) => Typed::Path(text.to_string(), at),
+            Some(at) => Typed::Path(at),
             None => Typed::Not,
         };
     }
@@ -177,17 +201,19 @@ fn typed(model: &Model, form: &Form) -> Typed {
 }
 
 /// The listing the form wants of the edges: the folder part of a path
-/// typed, the whole of it when it ends in `/`, with hidden folders when its
-/// last part starts with `.`.
-pub(crate) fn wanted(model: &Model, form: &Form) -> Option<(PathBuf, bool)> {
-    let Typed::Path(text, at) = typed(model, form) else {
+/// typed, the whole of it when it ends in `/`, of the names that start with
+/// its last part.
+pub(crate) fn wanted(model: &Model, form: &Form) -> Option<Want> {
+    let Typed::Path(at) = typed(model, form) else {
         return None;
     };
     // By the text, not `Path::parent`, which drops a last `.`.
     let at = at.display().to_string();
-    let dir = &at[..=at.rfind('/')?];
-    let last = text.rsplit('/').next().unwrap_or_default();
-    Some((PathBuf::from(normal(dir)), last.starts_with('.')))
+    let cut = at.rfind('/')?;
+    Some(Want {
+        dir: PathBuf::from(normal(&at[..=cut])),
+        start: at[cut + 1..].to_string(),
+    })
 }
 
 /// Whether `letters` are in `text` in order, case ignored.
@@ -229,11 +255,11 @@ pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
         FormKind::Project => [here].into_iter().chain(known).collect(),
     };
     let typed = typed(model, form);
-    if let (Listing::Answered(dir, hidden, Some(entries)), Some(asked)) =
+    if let (Listing::Answered(asked, Some(entries)), Some(want)) =
         (&form.listing, wanted(model, form))
-        && asked == (dir.clone(), *hidden)
+        && form.listing.serves(&want)
     {
-        let dir = dir.display().to_string();
+        let dir = asked.dir.display().to_string();
         let under = |name: &String| normal(&format!("{}/{name}", dir.trim_end_matches('/')));
         let found = std::iter::once(normal(&dir)).chain(entries.iter().map(under));
         all.extend(found.map(|path| Choice { path, hint: None }));
@@ -244,7 +270,7 @@ pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
         Typed::All => {}
         Typed::Not => all.clear(),
         Typed::Letters(letters) => all.retain(|c| letters_in(letters, &c.path)),
-        Typed::Path(_, at) => {
+        Typed::Path(at) => {
             let start = at.display().to_string();
             let exact = normal(&start);
             all.retain(|c| c.path == exact || c.path.starts_with(&start));
@@ -265,7 +291,7 @@ fn row_in(model: &Model, form: &Form, choices: &[Choice]) -> Option<usize> {
         return Some(row);
     }
     match typed(model, form) {
-        Typed::Path(_, path) => at(&normal(&path.display().to_string())),
+        Typed::Path(path) => at(&normal(&path.display().to_string())),
         Typed::Not => None,
         Typed::All | Typed::Letters(_) => (!choices.is_empty()).then_some(0),
     }
@@ -542,11 +568,12 @@ pub(crate) fn listed(
     model: &Model,
     mut form: Form,
     dir: PathBuf,
-    hidden: bool,
+    start: String,
     entries: Option<Vec<String>>,
 ) -> Form {
-    if form.listing.of() == Some((&dir, hidden)) {
-        form.listing = Listing::Answered(dir, hidden, entries);
+    let want = Want { dir, start };
+    if form.listing == Listing::Asked(want.clone()) {
+        form.listing = Listing::Answered(want, entries);
         if form.error.as_deref() == Some(LOOKING) {
             form.error = None;
         }
@@ -554,18 +581,21 @@ pub(crate) fn listed(
     settle(model, form)
 }
 
-/// The listing to ask of the edges for what the form now holds, if it is
-/// not the one asked last; the form then holds it as asked.
-pub(crate) fn ask(model: &Model, form: &mut Form) -> Option<(PathBuf, bool)> {
-    let wanted = wanted(model, form);
-    if form.listing.of() == wanted.as_ref().map(|(dir, hidden)| (dir, *hidden)) {
-        return None;
+/// The listing to ask of the edges for what the form now holds, a folder
+/// and the start of the names in it, unless the one asked last serves it;
+/// the form then holds it as asked.
+pub(crate) fn ask(model: &Model, form: &mut Form) -> Option<(PathBuf, String)> {
+    match wanted(model, form) {
+        None => {
+            form.listing = Listing::None;
+            None
+        }
+        Some(want) if form.listing.serves(&want) => None,
+        Some(want) => {
+            form.listing = Listing::Asked(want.clone());
+            Some((want.dir, want.start))
+        }
     }
-    form.listing = match &wanted {
-        Some((dir, hidden)) => Listing::Asked(dir.clone(), *hidden),
-        None => Listing::None,
-    };
-    wanted
 }
 
 /// What the form says on Enter while the listing that would show the path

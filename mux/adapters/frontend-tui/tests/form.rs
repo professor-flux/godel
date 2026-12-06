@@ -374,23 +374,33 @@ fn listed(model: &Model) -> Vec<String> {
     choices(model).into_iter().map(|(path, _)| path).collect()
 }
 
-/// The listings `effects` ask for, each a folder and whether hidden ones
-/// are asked for.
-fn lists(effects: &[Effect]) -> Vec<(String, bool)> {
+/// The listings `effects` ask for, each a folder and the start of the
+/// names asked for.
+fn lists(effects: &[Effect]) -> Vec<(String, String)> {
     effects
         .iter()
         .filter_map(|e| match e {
-            Effect::List { dir, hidden } => Some((dir.display().to_string(), *hidden)),
+            Effect::List { dir, start } => Some((dir.display().to_string(), start.clone())),
             _ => None,
         })
         .collect()
 }
 
+/// A listing of `dir` asked for names starting `start`.
+fn asked(dir: &str, start: &str) -> (String, String) {
+    (dir.to_string(), start.to_string())
+}
+
 /// The edges' answer of a listing of `dir`, of folders `entries`.
 fn answer(dir: &str, entries: Option<&[&str]>) -> Input {
+    answer_from(dir, "", entries)
+}
+
+/// The edges' answer of a listing of `dir`, of folders starting `start`.
+fn answer_from(dir: &str, start: &str, entries: Option<&[&str]>) -> Input {
     Input::Listed {
         dir: PathBuf::from(dir),
-        hidden: false,
+        start: start.to_string(),
         entries: entries.map(|e| e.iter().map(ToString::to_string).collect()),
     }
 }
@@ -454,8 +464,7 @@ fn typing_filters_by_letters_in_order() {
 fn typing_a_path_lists_its_subfolders() {
     let (model, effects) = feed(with_known(), [to_folder(), typed("/work/")].concat());
     // Asked once each time the folder part changes, not on every key.
-    let asked = vec![("/".to_string(), false), ("/work".to_string(), false)];
-    assert_eq!(lists(&effects), asked);
+    assert_eq!(lists(&effects), vec![asked("/", ""), asked("/work", "")]);
     // A folder known is listed as typed before any listing comes.
     assert_eq!(listed(&model), owned(&["/work", "/work/x"]));
     let (model, _) = feed(model, [answer("/work", Some(&["a", "b"]))]);
@@ -468,9 +477,10 @@ fn typing_a_path_lists_its_subfolders() {
     let (model, effects) = feed(model, typed("a"));
     assert_eq!(lists(&effects), vec![]);
     assert_eq!(listed(&model), owned(&["/work/a"]));
-    // A dot asks for the hidden folders too.
+    // A dot asks for the hidden folders, which a listing of no start leaves
+    // out.
     let (_, effects) = feed(model, [code(KeyCode::Backspace), key('.')]);
-    assert_eq!(lists(&effects), vec![("/work".to_string(), true)]);
+    assert_eq!(lists(&effects), vec![asked("/work", ".")]);
 }
 
 #[test]
@@ -506,7 +516,7 @@ fn tab_completes_the_common_part_and_arrows_pick() {
     let listing = answer("/work", Some(&["project-a", "other"]));
     let (model, effects) = feed(model, [listing, code(KeyCode::Tab)]);
     assert_eq!(model.form().expect("a form").folder, "/work/other/");
-    assert_eq!(lists(&effects), vec![("/work/other".to_string(), false)]);
+    assert_eq!(lists(&effects), vec![asked("/work/other", "")]);
 }
 
 #[test]
@@ -524,8 +534,10 @@ fn a_tilde_is_the_home() {
     let model = with_known().with_user_home(Some("/home/u".into()));
     let (model, effects) = feed(model, [to_folder(), typed("~/code")].concat());
     // `~` alone is a folder of `/home`, as `/home/u` is.
-    let asked = vec![("/home".to_string(), false), ("/home/u".to_string(), false)];
-    assert_eq!(lists(&effects), asked);
+    assert_eq!(
+        lists(&effects),
+        vec![asked("/home", "u"), asked("/home/u", "")]
+    );
     // Not known to be there until its folder is listed.
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(the_start(&effects), None);
@@ -671,6 +683,27 @@ fn tab_on_an_empty_folder_field_moves_on() {
     assert_eq!((form.at, form.folder.as_str()), (FormField::Name, "wo"));
 }
 
+/// A listing the edges cut at 200 is asked again, of the names that start
+/// with the part typed, so a folder past the cut is there.
+#[test]
+fn a_listing_cut_is_asked_again_by_the_part_typed() {
+    let (model, effects) = feed(with_known(), [to_folder(), typed("/big/")].concat());
+    assert_eq!(lists(&effects).last(), Some(&asked("/big", "")));
+    let first: Vec<String> = (0..200).map(|n| format!("a{n:03}")).collect();
+    let first: Vec<&str> = first.iter().map(String::as_str).collect();
+    let (model, effects) = feed(model, [answer("/big", Some(&first))]);
+    assert_eq!(lists(&effects), vec![]);
+    let (model, effects) = feed(model, typed("z"));
+    assert_eq!(lists(&effects), vec![asked("/big", "z")]);
+    let (model, effects) = feed(model, [answer_from("/big", "z", Some(&["zeta"])), key('e')]);
+    assert_eq!(listed(&model), owned(&["/big/zeta"]));
+    // Not cut, it holds every name that starts with more typed.
+    assert_eq!(lists(&effects), vec![]);
+    let (_, effects) = feed(model, [typed("ta"), vec![code(KeyCode::Enter)]].concat());
+    assert_eq!(lists(&effects), vec![]);
+    assert_eq!(started_in(&effects), Some("/big/zeta".into()));
+}
+
 #[test]
 fn a_late_listing_is_ignored() {
     let mut inputs = to_folder();
@@ -683,12 +716,7 @@ fn a_late_listing_is_ignored() {
     assert_eq!(listed(&model), before);
     assert!(!listed(&model).contains(&"/work/a".to_string()));
     // One of hidden folders, asked for none, is late too.
-    let hidden = Input::Listed {
-        dir: PathBuf::from("/repo"),
-        hidden: true,
-        entries: Some(vec![".git".into()]),
-    };
-    let (model, _) = feed(model, [hidden]);
+    let (model, _) = feed(model, [answer_from("/repo", ".", Some(&[".git"]))]);
     assert_eq!(listed(&model), before);
     let (model, _) = feed(model, [answer("/repo", Some(&["src"]))]);
     assert!(listed(&model).contains(&"/repo/src".to_string()));

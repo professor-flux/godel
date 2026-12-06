@@ -162,13 +162,13 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         }
         Input::Listed {
             dir,
-            hidden,
+            start,
             entries,
         } => {
             lays_out = false;
             let mode = std::mem::replace(&mut model.mode, Mode::Work);
             model.mode = match mode {
-                Mode::Form(open) => Mode::Form(form::listed(&model, open, dir, hidden, entries)),
+                Mode::Form(open) => Mode::Form(form::listed(&model, open, dir, start, entries)),
                 other => other,
             };
         }
@@ -209,8 +209,8 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
 fn ask_listing(model: &mut Model, fx: &mut Vec<Effect>) {
     if let Mode::Form(open) = &model.mode {
         let mut open = open.clone();
-        if let Some((dir, hidden)) = form::ask(model, &mut open) {
-            fx.push(Effect::List { dir, hidden });
+        if let Some((dir, start)) = form::ask(model, &mut open) {
+            fx.push(Effect::List { dir, start });
         }
         model.mode = Mode::Form(open);
     }

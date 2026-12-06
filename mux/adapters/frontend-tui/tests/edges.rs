@@ -1025,27 +1025,42 @@ fn agents_are_found_on_the_path() {
     assert!(agents_on(None).is_empty());
 }
 
-/// A listing names the subfolders of a folder, sorted, not its files, nor
-/// its hidden folders unless asked; a folder that cannot be read lists
-/// nothing, and a listing holds at most 200.
+/// A listing names the subfolders of a folder whose names start with the
+/// part asked, sorted, not its files, nor its hidden folders unless that
+/// part starts with `.`; a folder that cannot be read lists nothing, and a
+/// listing holds at most 200, of those that start with the part asked.
 #[test]
 fn a_listing_names_subfolders_only() {
     let dir = tempfile::tempdir().expect("a dir");
-    for name in ["beta", "alpha", ".hidden"] {
+    for name in ["beta", "alpha", ".hidden", "alto"] {
         std::fs::create_dir(dir.path().join(name)).expect("a folder");
     }
     std::fs::write(dir.path().join("file"), "x").expect("a file");
+    std::fs::write(dir.path().join("also"), "x").expect("a file");
     let names = |v: &[&str]| Some(v.iter().map(ToString::to_string).collect::<Vec<_>>());
-    assert_eq!(list(dir.path(), false), names(&["alpha", "beta"]));
-    assert_eq!(list(dir.path(), true), names(&[".hidden", "alpha", "beta"]));
-    assert_eq!(list(&dir.path().join("file"), false), None);
-    assert_eq!(list(&dir.path().join("gone"), false), None);
+    assert_eq!(list(dir.path(), ""), names(&["alpha", "alto", "beta"]));
+    assert_eq!(list(dir.path(), "al"), names(&["alpha", "alto"]));
+    assert_eq!(list(dir.path(), "."), names(&[".hidden"]));
+    assert_eq!(list(&dir.path().join("file"), ""), None);
+    assert_eq!(list(&dir.path().join("gone"), ""), None);
     let many = tempfile::tempdir().expect("a dir");
-    for n in 0..205 {
+    for n in 0..250 {
         std::fs::create_dir(many.path().join(format!("d{n:03}"))).expect("a folder");
     }
-    let listed = list(many.path(), false).expect("a listing");
+    let listed = list(many.path(), "").expect("a listing");
     assert_eq!((listed.len(), listed[0].as_str()), (200, "d000"));
+    // Past the cut, by the part typed.
+    assert_eq!(
+        list(many.path(), "d24"),
+        names(
+            &(240..250)
+                .map(|n| format!("d{n}"))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        )
+    );
 }
 
 /// A folder typed in the form is listed by the edges, and the listing

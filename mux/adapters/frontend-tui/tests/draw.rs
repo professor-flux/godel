@@ -1338,7 +1338,7 @@ fn a_missing_folder_and_a_reason_are_said_in_red() {
     inputs.extend("/nope".chars().map(key));
     inputs.push(Input::Listed {
         dir: "/".into(),
-        hidden: false,
+        start: String::new(),
         entries: Some(vec!["home".into()]),
     });
     let model = feed(for_a_form(), inputs);

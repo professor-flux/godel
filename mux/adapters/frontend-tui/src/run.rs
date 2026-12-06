@@ -24,7 +24,7 @@ use wire_rpc_socket::{Client, Error, socket_path};
 use workspaces::{Folder, Size};
 
 use crate::logic::draw::draw;
-use crate::logic::model::{Agent, Effect, Held, Input, Model, Op, Reply, TermSize};
+use crate::logic::model::{Agent, Effect, Held, Input, LISTED, Model, Op, Reply, TermSize};
 use crate::logic::step::{start, step};
 use crate::terminal::{Restore, copy, install_panic_hook, notify};
 
@@ -97,19 +97,19 @@ pub fn agents_on(path: Option<&OsStr>) -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// The most folders a listing names.
-const LISTED: usize = 200;
-
-/// The names of the folders in `dir`, sorted, at most 200, hidden ones only
-/// when `hidden`; none when `dir` is not a folder that can be read. A link
-/// to a folder is a folder.
+/// The names of the folders in `dir` that start with `start`, sorted, at
+/// most [`LISTED`], hidden ones only when `start` starts with `.`; none when
+/// `dir` is not a folder that can be read. A name is checked before the
+/// entry is, and the cut comes after both, so a folder past it is listed
+/// by a longer start. A link to a folder is a folder.
 #[doc(hidden)]
-pub fn list(dir: &std::path::Path, hidden: bool) -> Option<Vec<String>> {
+pub fn list(dir: &std::path::Path, start: &str) -> Option<Vec<String>> {
+    let hidden = start.starts_with('.');
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok().map(|n| (entry, n)))
-        .filter(|(_, name)| hidden || !name.starts_with('.'))
+        .filter(|(_, name)| name.starts_with(start) && (hidden || !name.starts_with('.')))
         .filter(|(entry, _)| entry.path().is_dir())
         .map(|(_, name)| name)
         .collect();
@@ -185,7 +185,7 @@ pub async fn edges_seen<W: Write>(
                     notify(terminal.backend_mut(), &term, &text).map_err(drew)?;
                 }
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
-                Effect::List { dir, hidden } => calls.list_folder(dir, hidden),
+                Effect::List { dir, start } => calls.list_folder(dir, start),
             }
         }
         if model.size != size {
@@ -585,17 +585,17 @@ impl Calls {
     }
 
     /// Lists `dir` on a thread that may block, and sends what it found.
-    fn list_folder(&self, dir: PathBuf, hidden: bool) {
+    fn list_folder(&self, dir: PathBuf, start: String) {
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
-            let at = dir.clone();
-            let entries = tokio::task::spawn_blocking(move || list(&at, hidden))
+            let (at, from) = (dir.clone(), start.clone());
+            let entries = tokio::task::spawn_blocking(move || list(&at, &from))
                 .await
                 .ok()
                 .flatten();
             let listed = Input::Listed {
                 dir,
-                hidden,
+                start,
                 entries,
             };
             let _ = inputs.send(listed.into()).await;

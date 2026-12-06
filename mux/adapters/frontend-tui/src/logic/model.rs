@@ -166,10 +166,10 @@ pub enum Input {
     Listed {
         /// The folder listed.
         dir: PathBuf,
-        /// Whether hidden folders were asked for.
-        hidden: bool,
-        /// The names of its folders, sorted; none when it is not a folder
-        /// that can be read.
+        /// The start of the names asked for.
+        start: String,
+        /// The names of its folders that start with `start`, sorted, at
+        /// most [`LISTED`]; none when it is not a folder that can be read.
         entries: Option<Vec<String>>,
     },
 }
@@ -192,15 +192,20 @@ pub enum Effect {
     Notify(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
-    /// List the folders in this folder, at most 200, hidden ones only when
-    /// asked, and send what was found as an [`Input::Listed`].
+    /// List the folders in this folder whose names start with `start`, at
+    /// most [`LISTED`], hidden ones only when `start` starts with `.`, and
+    /// send what was found as an [`Input::Listed`].
     List {
         /// The folder.
         dir: PathBuf,
-        /// Whether to list hidden folders too.
-        hidden: bool,
+        /// The start of the names to list.
+        start: String,
     },
 }
+
+/// The most folders a listing names; one that names this many may have
+/// been cut.
+pub const LISTED: usize = 200;
 
 /// The agents a new session may run, each the word `godel bridge` takes,
 /// in the order the form shows them; the first is offered until one is
