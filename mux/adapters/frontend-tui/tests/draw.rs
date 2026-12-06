@@ -293,15 +293,15 @@ fn a_wide_typed_line_keeps_off_the_keys() {
     let model = || showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let wide = "\u{65e5}".repeat(20);
     let typing = feed(model(), [Input::Key(PREFIX), key('s'), Input::Paste(wide)]);
-    // A label wider than its room gives way too: `folder of abcdefghij: `.
+    // A label wider than its room gives way too: `rename abcdefghijklm: `.
     let long_label = feed(
-        model(),
-        [
-            Input::Key(PREFIX),
-            key('w'),
-            Input::Paste("abcdefghij".into()),
-            code(KeyCode::Enter),
-        ],
+        showing(
+            24,
+            40,
+            &["/"],
+            vec![changed("/abcdefghijklm", &["sh"], RUNNING)],
+        ),
+        [Input::Key(PREFIX), key('l')],
     );
     // A character with a variation selector is wider than its chars.
     let hearts = "\u{2764}\u{fe0f}".repeat(20);
@@ -355,16 +355,9 @@ fn a_cut_label_ends_in_an_ellipsis() {
         .into_iter()
         .flat_map(|n| (36..=46).map(move |c| (n, c)))
     {
-        let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-        let model = feed(
-            model,
-            [
-                Input::Key(PREFIX),
-                key('w'),
-                Input::Paste(name.into()),
-                code(KeyCode::Enter),
-            ],
-        );
+        let at = format!("/{name}");
+        let model = showing(24, cols, &["/"], vec![changed(&at, &["sh"], RUNNING)]);
+        let model = feed(model, [Input::Key(PREFIX), key('l')]);
         assert!(model.error().is_none(), "{name}");
         let foot = row(&buffer(&model, 24, cols), 23);
         assert!(foot.contains('\u{2026}'), "{name} at {cols}: {foot:?}");
@@ -661,7 +654,7 @@ fn the_widest_foot_fits_30_columns() {
         assert_eq!(foot(cols + 1, inputs), format!("{keys:<0$}", width + 1));
     }
     for (inputs, left, keys) in [
-        (then('w'), "project name: ", " Enter  ok  Esc"),
+        (then('s'), "start in /: ", " Enter  ok  Esc"),
         (then('e'), "end a? ", " y  end  other"),
     ] {
         assert_eq!(foot(22, inputs.clone()), whole_foot(22, left, keys));

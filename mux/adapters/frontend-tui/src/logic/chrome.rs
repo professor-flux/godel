@@ -204,9 +204,11 @@ pub fn foot_error(model: &Model) -> Option<&str> {
     }
 }
 
-/// The toast the foot shows: in `Work`, while no error is shown.
+/// The toast the foot shows: in `Work`, or beside a form, as one offered
+/// after the project it confirms, while no error is shown.
 pub fn foot_toast(model: &Model) -> Option<&str> {
-    let work = *model.mode() == Mode::Work && foot_error(model).is_none();
+    let mode = matches!(model.mode(), Mode::Work | Mode::Form(_));
+    let work = mode && foot_error(model).is_none();
     work.then(|| model.toast()).flatten()
 }
 

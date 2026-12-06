@@ -1019,7 +1019,7 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
-        ('w', _, _) => model.mode = Mode::Line(Field::ProjectLabel, String::new()),
+        ('w', _, _) => model.mode = Mode::Form(form::project_form(model)),
         ('a', shown, _) => match shown.and_then(|tab| model.project_of(&tab)) {
             Some(project) => model.mode = Mode::Form(form::session_form(model, project)),
             None => {
@@ -1121,30 +1121,10 @@ fn label_typed(model: &mut Model, text: &str) -> Option<Label> {
     label
 }
 
-/// The folder typed, or why it is not one.
-fn folder_typed(model: &mut Model, text: &str) -> Option<Folder> {
-    let folder = Folder::parse(text).ok();
-    if folder.is_none() {
-        model.error = Some(format!("{text:?} is not an absolute folder"));
-    }
-    folder
-}
-
 /// The line typed is done.
 fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) {
     match field {
         Field::Process(tab) => start_line(model, &tab, text, fx),
-        Field::ProjectLabel => {
-            if let Some(label) = label_typed(model, text) {
-                let folder = model.opened.as_path().display().to_string();
-                model.mode = Mode::Line(Field::ProjectFolder(label), folder);
-            }
-        }
-        Field::ProjectFolder(label) => {
-            if let Some(folder) = folder_typed(model, text) {
-                fx.push(Effect::Call(Op::Make { label, folder }));
-            }
-        }
         Field::Rename(path) => {
             if let Some(label) = label_typed(model, text)
                 && label.as_str() != model.label_of(&path)
@@ -1279,10 +1259,18 @@ fn runs_again(old: Option<&Process>, new: &Process) -> bool {
         && old.is_some_and(|o| matches!(o.status, Status::Exited(_) | Status::Saved))
 }
 
-/// What was pending, if the tree now shows it: its row flashes.
+/// What was pending, if the tree now shows it: its row flashes, and a
+/// project the user made with the form offers the form of a session in it,
+/// unless the user went on to another mode.
 fn arrive(model: &mut Model) {
     if let Some(path) = model.pending.take_if(|p| model.tree.holds(p)) {
         flash(model, &path);
+        if model.offering.take_if(|o| *o == path).is_some()
+            && model.mode == Mode::Work
+            && model.is_project(&path)
+        {
+            model.mode = Mode::Form(form::session_form(model, path.clone()));
+        }
         model.arrived = Some(path);
     }
 }
@@ -1443,6 +1431,7 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
                         }
                         None => {}
                     }
+                    model.offering = matches!(made, Some(Made::Project)).then(|| path.clone());
                     model.pending = Some(path);
                     arrive(model);
                 }

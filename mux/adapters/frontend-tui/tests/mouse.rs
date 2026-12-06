@@ -5,8 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use mux::View;
 use mux_frontend_tui::logic::chrome::{MENU_ITEMS, Spot, foot, spot, tabs};
 use mux_frontend_tui::{
-    Effect, Field, FormField, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw, encode_mouse,
-    start, step,
+    Effect, Field, FormField, FormKind, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw,
+    encode_mouse, start, step,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -279,11 +279,8 @@ fn a_long_tab_line_does_not_overflow() {
 fn a_foot_button_does_what_its_key_does() {
     let at = column_of(&two_panes(), "w");
     let model = feed(two_panes(), [press(at, ROWS - 1)]);
-    assert_eq!(
-        *model.mode(),
-        Mode::Line(Field::ProjectLabel, String::new()),
-        "the button asks for the name"
-    );
+    let form = model.form().expect("the button opens the form");
+    assert_eq!(form.kind, FormKind::Project);
     let at = column_of(&two_panes(), "Ctrl+Space");
     let model = feed(two_panes(), [press(at, ROWS - 1)]);
     assert_eq!(*model.mode(), Mode::Prefix);

@@ -68,6 +68,15 @@ fn offered(model: &Model) -> &'static str {
     form.agent.name()
 }
 
+/// The keys of the form of a new project in the view's own folder that name
+/// it `label`, and leave it open at its name.
+fn project_named(label: &str) -> Vec<Input> {
+    let mut inputs = vec![prefix(), key('w'), code(KeyCode::Tab)];
+    inputs.extend((0..32).map(|_| code(KeyCode::Backspace)));
+    inputs.extend(label.chars().map(key));
+    inputs
+}
+
 /// The keys of the form of a new session that name it `label`, and leave
 /// it open at its name.
 fn session_named(label: &str) -> Vec<Input> {
@@ -1546,16 +1555,11 @@ fn a_session_away_from_a_project_starts_nothing() {
 #[test]
 fn a_project_is_made_with_a_folder_and_opens_its_tab() {
     let (model, _) = showing(&[("/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('w')];
-    inputs.extend("godel".chars().map(key));
-    inputs.push(code(KeyCode::Enter));
-    let (model, effects) = feed(model, inputs);
+    let (model, effects) = feed(model, project_named("godel"));
     assert_eq!(calls(&effects), vec![]);
     let label = Label::parse("godel").expect("a label");
-    assert_eq!(
-        model.mode(),
-        &Mode::Line(Field::ProjectFolder(label.clone()), "/work".into())
-    );
+    let form = model.form().expect("a form");
+    assert_eq!((form.name.as_str(), form.folder.as_str()), ("godel", ""));
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
     let make = Op::Make {
         label,
@@ -1716,7 +1720,7 @@ fn tabs_stay_until_the_tree_is_live() {
 #[test]
 fn a_pending_project_keeps_its_tab() {
     let model = in_project(&[("/g/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('w'), key('n'), code(KeyCode::Enter)];
+    let mut inputs = project_named("n");
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     let make = calls(&effects)
@@ -2640,12 +2644,14 @@ fn the_panel_opens_and_ends_a_project() {
 #[test]
 fn a_label_with_an_unseen_character_is_refused_at_the_prompt() {
     let (model, _) = showing(&[("/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('w'), key('a')];
+    let mut inputs = project_named("a");
     inputs.extend([Input::Paste("\u{200b}".into()), code(KeyCode::Enter)]);
     let (model, effects) = feed(model, inputs);
     assert_eq!(calls(&effects), vec![]);
-    assert_eq!(model.mode(), &Mode::Work);
-    let error = model.error().expect("a message at the foot");
+    let error = model
+        .form()
+        .and_then(|f| f.error.clone())
+        .expect("a reason in the form");
     assert!(error.contains("unseen"), "{error}");
 }
 
@@ -3065,7 +3071,7 @@ fn a_new_session_in_a_tab_with_no_seat_starts_where_it_is_drawn() {
 fn a_give_way_cancels_a_waiting_show() {
     let (model, _) = feed(wide(), [viewed(&["/p/a", "/p"])]);
     assert_eq!(model.shown(), Some(&p("/p/a")));
-    let mut inputs = vec![prefix(), key('w'), key('n'), code(KeyCode::Enter)];
+    let mut inputs = project_named("n");
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     let make = calls(&effects)

@@ -313,6 +313,24 @@ pub(crate) fn session_form(model: &Model, project: Path) -> Form {
     settle(model, form)
 }
 
+/// The form of a new project: at its folder, which lists the view's own
+/// folder first, picked; and the name that follows the folder.
+pub(crate) fn project_form(model: &Model) -> Form {
+    let form = Form {
+        name: String::new(),
+        kind: FormKind::Project,
+        agent: model.agent,
+        folder: String::new(),
+        named: false,
+        at: FormField::Folder,
+        picked: 0,
+        error: None,
+        folder_typed: false,
+        listing: Listing::None,
+    };
+    settle(model, form)
+}
+
 /// The fields of a form of `kind`, in the order Tab moves through them.
 fn fields(kind: &FormKind) -> &'static [FormField] {
     match kind {

@@ -898,8 +898,11 @@ async fn a_project_reaches_workspaces() {
         press(KeyCode::Char(' '), KeyModifiers::CONTROL),
         press(KeyCode::Char('w'), none),
     ];
+    // To its name, which follows the folder picked, `work`, and named anew.
+    typed.push(press(KeyCode::Tab, none));
+    typed.extend((0.."work".len()).map(|_| press(KeyCode::Backspace, none)));
     typed.extend("my work".chars().map(|c| press(KeyCode::Char(c), none)));
-    typed.extend([press(KeyCode::Enter, none), press(KeyCode::Enter, none)]);
+    typed.push(press(KeyCode::Enter, none));
     for key in typed {
         keys.send(key).await.expect("the frontend reads keys");
     }

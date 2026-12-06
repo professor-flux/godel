@@ -496,8 +496,6 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),
-                Field::ProjectLabel => "project name: ".to_string(),
-                Field::ProjectFolder(label) => format!("folder of {label}: "),
                 Field::Rename(path) => format!("rename {}: ", model.label_of(path)),
             };
             (label, Some(text.as_str()))

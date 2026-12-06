@@ -237,10 +237,6 @@ impl Agent {
 pub enum Field {
     /// A new process under this path: its label, then its command.
     Process(Path),
-    /// A new project's label.
-    ProjectLabel,
-    /// The folder of a new project of this label.
-    ProjectFolder(Label),
     /// The new label of this project or process.
     Rename(Path),
 }
@@ -485,6 +481,9 @@ pub struct Model {
     pub(crate) pending: Option<Path>,
     /// What was pending and the tree now shows, to give focus to if drawn.
     pub(crate) arrived: Option<Path>,
+    /// The project the user made with the form, pending, whose session form
+    /// opens once the tree shows it.
+    pub(crate) offering: Option<Path>,
     pub(crate) screens: BTreeMap<Path, Pane>,
     pub(crate) mode: Mode,
     pub(crate) panel: Panel,
@@ -611,6 +610,7 @@ impl Model {
             giving_way: BTreeMap::new(),
             pending: None,
             arrived: None,
+            offering: None,
             screens: BTreeMap::new(),
             mode: Mode::Work,
             panel: Panel {

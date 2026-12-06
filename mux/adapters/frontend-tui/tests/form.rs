@@ -593,3 +593,150 @@ fn a_late_listing_is_ignored() {
     let (model, _) = feed(model, [answer("/repo", Some(&["src"]))]);
     assert_eq!(model.mode(), &Mode::Work);
 }
+
+/// A frontend opened at `/work`, showing `/`, with project `/g`, labelled
+/// `dev`, in folder `/repo`.
+fn at_root() -> Model {
+    let begun = start("main", false, TERM, folder("/work"))
+        .expect("a view starts")
+        .0;
+    let inputs = [
+        viewed(&["/", "/g"]),
+        project("/g", "dev", "/repo"),
+        Input::Watched(Event::Live),
+    ];
+    feed(begun, inputs).0
+}
+
+/// The make among `effects`, as a label and a folder.
+fn the_make(effects: &[Effect]) -> Option<(String, String)> {
+    calls(effects).into_iter().find_map(|op| match op {
+        Op::Make { label, folder: at } => Some((
+            label.as_str().to_string(),
+            at.as_path().display().to_string(),
+        )),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_project_is_made_from_a_folder_picked() {
+    let (model, effects) = feed(at_root(), [prefix(), key('w')]);
+    assert_eq!(calls(&effects), vec![]);
+    let form = model.form().expect("a form");
+    assert_eq!(form.kind, FormKind::Project);
+    assert_eq!((form.at, form.picked), (FormField::Folder, 0));
+    assert_eq!((form.name.as_str(), form.named), ("work", false));
+    assert_eq!(
+        choices(&model),
+        vec![
+            ("/work".to_string(), Some("(here)")),
+            ("/repo".to_string(), None)
+        ]
+    );
+    let (model, _) = feed(model, [code(KeyCode::Down)]);
+    let form = model.form().expect("a form");
+    assert_eq!((form.picked, form.name.as_str()), (1, "repo"));
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(the_make(&effects), Some(("repo".into(), "/repo".into())));
+    assert_eq!(model.mode(), &Mode::Work);
+
+    // Tab goes round its two fields: the folder, then the name.
+    let (model, _) = feed(at_root(), [prefix(), key('w'), code(KeyCode::Tab)]);
+    assert_eq!(model.form().expect("a form").at, FormField::Name);
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(model.form().expect("a form").at, FormField::Folder);
+
+    // A folder typed and listed names it too.
+    let mut inputs = vec![prefix(), key('w')];
+    inputs.extend(typed("/srv/shop-api"));
+    inputs.push(answer("/srv", Some(&["shop-api"])));
+    let (model, _) = feed(at_root(), inputs);
+    assert_eq!(model.form().expect("a form").name, "shop-api");
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(
+        the_make(&effects),
+        Some(("shop-api".into(), "/srv/shop-api".into()))
+    );
+}
+
+#[test]
+fn a_typed_project_name_stays() {
+    let mut inputs = vec![prefix(), key('w'), code(KeyCode::Tab)];
+    inputs.extend((0.."work".len()).map(|_| code(KeyCode::Backspace)));
+    inputs.extend(typed("api"));
+    inputs.extend([back_tab(), code(KeyCode::Down)]);
+    let (model, _) = feed(at_root(), inputs);
+    let form = model.form().expect("a form");
+    assert_eq!((form.at, form.picked), (FormField::Folder, 1));
+    assert_eq!((form.name.as_str(), form.named), ("api", true));
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(the_make(&effects), Some(("api".into(), "/repo".into())));
+}
+
+/// What workspaces answers a make that drew `/q7`, of `label` in `at`.
+fn made(label: &str, at: &str) -> Input {
+    let make = Op::Make {
+        label: Label::parse(label).expect("a label"),
+        folder: folder(at),
+    };
+    let value = serde_json::json!({"path": "/q7", "label": label, "folder": at});
+    Input::Answer(make, mux_frontend_tui::Reply::Value(value))
+}
+
+#[test]
+fn after_a_project_is_made_a_session_is_offered() {
+    let (model, effects) = feed(at_root(), [prefix(), key('w'), code(KeyCode::Enter)]);
+    assert_eq!(the_make(&effects), Some(("work".into(), "/work".into())));
+    let (model, _) = feed(model, [made("work", "/work")]);
+    assert_eq!(model.mode(), &Mode::Work, "offered once the tree shows it");
+    let (model, _) = feed(model, [project("/q7", "work", "/work")]);
+    let form = model.form().expect("a session offered");
+    assert_eq!(form.kind, FormKind::Session(p("/q7")));
+    assert_eq!(
+        (form.folder.as_str(), form.name.as_str()),
+        ("/work", "claude-1")
+    );
+    assert_eq!(
+        model.toast(),
+        Some("made work \u{b7} /work"),
+        "the toast stays"
+    );
+
+    // Esc skips it.
+    let (skipped, effects) = feed(model, [code(KeyCode::Esc)]);
+    assert_eq!((calls(&effects), skipped.mode()), (vec![], &Mode::Work));
+
+    // Enter starts it in the new project.
+    let inputs = [
+        prefix(),
+        key('w'),
+        code(KeyCode::Enter),
+        made("work", "/work"),
+        project("/q7", "work", "/work"),
+        code(KeyCode::Enter),
+    ];
+    let (_, effects) = feed(at_root(), inputs);
+    let Some(Op::Start {
+        parent, folder: at, ..
+    }) = the_start(&effects)
+    else {
+        panic!("a start: {effects:?}")
+    };
+    assert_eq!((parent, at), (p("/q7"), Some(folder("/work"))));
+
+    // Not over a mode the user went on to, and not for a project another
+    // made.
+    let inputs = [
+        prefix(),
+        key('w'),
+        code(KeyCode::Enter),
+        made("work", "/work"),
+        prefix(),
+        project("/q7", "work", "/work"),
+    ];
+    let (model, _) = feed(at_root(), inputs);
+    assert_eq!(model.mode(), &Mode::Prefix);
+    let (model, _) = feed(at_root(), [project("/q8", "other", "/srv")]);
+    assert_eq!(model.mode(), &Mode::Work);
+}
