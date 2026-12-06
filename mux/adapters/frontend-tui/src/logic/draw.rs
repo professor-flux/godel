@@ -312,8 +312,12 @@ fn panel(model: &Model, buf: &mut Buffer) {
         let at = fold_mark(depth).end;
         // The glyph, unless a deep row's cut left it out or put its `…`
         // there: a glyph kept always has a column after it.
+        // On the row the keys select, the glyph is the row's, so the band is
+        // whole; its shape still says the state.
+        let selected = is_marked && moving;
         if let Some(activity) = model.activity(&path)
             && at + 1 < width(&left)
+            && !selected
         {
             tint_apart(buf, (at, bounds.y + y), bounds.width, activity, flashes);
         }
@@ -327,7 +331,9 @@ fn panel(model: &Model, buf: &mut Buffer) {
             Style::new().fg(QUIET)
         };
         put(buf, bounds, x, y, &right, quiet);
-        if let Some((rolled, _)) = model.rollup(&path).filter(|_| model.is_project(&path)) {
+        if let Some((rolled, _)) = model.rollup(&path).filter(|_| model.is_project(&path))
+            && !selected
+        {
             tint_apart(buf, (x, bounds.y + y), bounds.width, rolled, flashes);
         }
     }

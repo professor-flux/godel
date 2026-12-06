@@ -333,7 +333,7 @@ fn the_marks_use_only_ansi_colours() {
 }
 
 #[test]
-fn a_marked_row_reads_when_the_panel_selects_it() {
+fn a_selected_rows_mark_is_part_of_its_band() {
     let (model, _) = feed(working(), [status("/g/s1", "waiting")]);
     // Into the panel, and down to `s1`'s row: selected, so reversed.
     let (model, _) = feed(model, [Input::Key(PREFIX), key('p')]);
@@ -355,6 +355,15 @@ fn a_marked_row_reads_when_the_panel_selects_it() {
         buf[(x + 2, y)].modifier.contains(Modifier::REVERSED),
         "the row is selected"
     );
+    // The mark is part of the selected band, as the rest of the row.
+    let mark = &buf[(x, y)];
+    assert_eq!(mark.fg, buf[(x + 2, y)].fg);
+    assert!(mark.modifier.contains(Modifier::REVERSED));
+    // Off the selection, once its flash is over, the mark has its colour
+    // again.
+    let esc = Input::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    let (model, _) = feed(model, [esc, Input::Tick(10_000)]);
+    let buf = buffer(&model);
     let mark = &buf[(x, y)];
     assert_eq!((mark.fg, mark.bg), (Color::Red, Color::Reset));
     assert!(!mark.modifier.contains(Modifier::REVERSED));
