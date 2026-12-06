@@ -766,6 +766,82 @@ fn a_late_or_odd_report_answer_is_ignored() {
     }
 }
 
+/// `owner`'s status `value` at the hub's sequence `seq`.
+fn said_at_seq(owner: &str, value: Value, seq: u64) -> Input {
+    Input::Heard(Heard::Published {
+        topic: topic(owner, "status"),
+        entry: Entry {
+            seq: Seq(seq),
+            time: Time(0),
+            version: Version(NonZeroU64::MIN),
+            value,
+        },
+    })
+}
+
+/// The hub's answer to `latest` of a report at the hub's sequence `seq`.
+fn report_at_seq(summary: &str, seq: u64) -> Reply {
+    Reply::Value(json!({
+        "seq": seq,
+        "time": 0,
+        "version": 1,
+        "value": {"summary": summary},
+    }))
+}
+
+#[test]
+fn a_done_that_owes_its_report_shows_no_summary() {
+    let missing = json!({"state": "done", "report": "missing"});
+    let (model, effects) = feed(working(), [said("/h/t1", missing)]);
+    assert!(model.is_unseen(&p("/h/t1")));
+    assert!(fetched(&effects).is_empty(), "{effects:?}");
+    // An answer that comes anyway shows nothing.
+    let answer = Input::Answer(Op::LatestReport(p("/h/t1")), report("an older turn's"));
+    let (model, _) = feed(model, [answer]);
+    assert_eq!(model.summary(&p("/h/t1")), None);
+    assert_eq!(line_after(&model, "t1"), "");
+}
+
+#[test]
+fn a_report_from_before_the_turn_is_ignored() {
+    let working = json!({"state": "working", "worked": false});
+    let done = json!({"state": "done", "report": "ok"});
+    let (model, _) = feed(
+        working_idle_t1(),
+        [
+            said_at_seq("/h/t1", working, 10),
+            said_at_seq("/h/t1", done, 12),
+        ],
+    );
+    let latest = |seq| {
+        Input::Answer(
+            Op::LatestReport(p("/h/t1")),
+            report_at_seq(&format!("report {seq}"), seq),
+        )
+    };
+    // At or before the turn's start: an older turn's.
+    let (model, _) = feed(model, [latest(5), latest(10)]);
+    assert_eq!(model.summary(&p("/h/t1")), None);
+    assert_eq!(line_after(&model, "t1"), "");
+    // After it: this turn's.
+    let (model, _) = feed(model, [latest(11)]);
+    assert_eq!(model.summary(&p("/h/t1")), Some("report 11"));
+}
+
+/// As [`working`], but `t1` idle.
+fn working_idle_t1() -> Model {
+    feed(
+        two_projects(),
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "working"),
+            status("/h/t1", "idle"),
+            live(),
+        ],
+    )
+    .0
+}
+
 /// The flash's background.
 const FLASHED: ratatui::style::Color = ratatui::style::Color::DarkGray;
 

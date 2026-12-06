@@ -1488,15 +1488,29 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
 }
 
 /// The hub answered `latest` of the report of the session at `path`: its
-/// summary is kept while the session is still done and unseen. Anything
-/// else, a value that is no report's, a refusal or a failure, says nothing:
+/// summary is kept while the session is still done and unseen, its done not
+/// owing the report, and the report not at or before its turn's start.
+/// Anything else, a value that is no report's, a refusal or a failure, says
+/// nothing:
 /// the detail line is a nicety, and the view works without the hub.
 fn report_answered(model: &mut Model, path: &Path, reply: &Reply) {
-    let done = model.activity(path) == Some(Activity::Done) && model.is_unseen(path);
-    let summary = match reply {
-        Reply::Value(entry) => entry.get("value").and_then(|v| v.get("summary")),
-        Reply::Refused(_) | Reply::Failed(_) | Reply::Mismatched => None,
+    let done = model.activity(path) == Some(Activity::Done)
+        && model.is_unseen(path)
+        && !model.unreported.contains(path);
+    let entry = match reply {
+        Reply::Value(entry) => entry,
+        Reply::Refused(_) | Reply::Failed(_) | Reply::Mismatched => return,
     };
+    let seq = entry.get("seq").and_then(serde_json::Value::as_u64);
+    let older = match (model.turns.get(path), seq) {
+        (Some(turn), Some(seq)) => seq <= turn.0,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let summary = entry
+        .get("value")
+        .and_then(|v| v.get("summary"))
+        .filter(|_| !older);
     if let Some(summary) = summary.and_then(serde_json::Value::as_str).filter(|_| done) {
         model.summaries.insert(path.clone(), summary.to_string());
     }
@@ -1856,7 +1870,9 @@ fn on_heard(model: &mut Model, event: hub::Event) {
             Activity::read(&entry.value).map(|activity| Stated {
                 activity,
                 time: entry.time,
+                seq: entry.seq,
                 waiting_on: Activity::waiting_on(&entry.value),
+                owes_report: Activity::owes_report(&entry.value),
             }),
         ),
         hub::Event::Removed { topic, .. } if is_status(&topic) => (topic.owner, None),
@@ -1871,6 +1887,7 @@ fn on_heard(model: &mut Model, event: hub::Event) {
             let owners: BTreeSet<&Path> = held.keys().chain(heard.keys()).collect();
             for owner in owners {
                 let old = held.get(owner).copied();
+                turned(model, owner, old, heard.get(owner));
                 let new = heard.get(owner).map(|s| (s.activity, s.time));
                 moved(model, owner, old, new, news);
             }
@@ -1892,6 +1909,7 @@ fn on_heard(model: &mut Model, event: hub::Event) {
         return;
     }
     let old = model.activities.get(&owner).copied();
+    turned(model, &owner, old, heard.as_ref());
     moved(
         model,
         &owner,
@@ -1908,6 +1926,26 @@ fn on_heard(model: &mut Model, event: hub::Event) {
         None => model.activities.remove(&owner),
     };
     settle_statuses(model);
+}
+
+/// What a status heard of `path`, which held `old`, says of its report: a
+/// done that owes it is kept so, and a move into working from neither
+/// working nor waiting starts a turn, whose status's sequence is kept, so a
+/// report at or before it, as the bridge judges one, is an older turn's.
+fn turned(model: &mut Model, path: &Path, old: Option<Activity>, stated: Option<&Stated>) {
+    if stated.is_some_and(|s| s.owes_report) {
+        model.unreported.insert(path.clone());
+    } else {
+        model.unreported.remove(path);
+    }
+    let Some(stated) = stated else {
+        model.turns.remove(path);
+        return;
+    };
+    let busy = |a: Option<Activity>| matches!(a, Some(Activity::Working | Activity::Waiting));
+    if stated.activity == Activity::Working && !busy(old) {
+        model.turns.insert(path.clone(), stated.seq);
+    }
 }
 
 /// The ages a snapshot gives, the view's clock and the hub's never compared:
@@ -1982,7 +2020,7 @@ fn tell(model: &mut Model, path: &Path, activity: Activity, time: hub::Time) {
     if matches!(activity, Activity::Done | Activity::Failed) {
         model.unseen.insert(path.clone());
     }
-    if activity == Activity::Done {
+    if activity == Activity::Done && !model.unreported.contains(path) {
         model.fetching.push(path.clone());
     }
     let key = (path.clone(), activity);
@@ -2014,6 +2052,8 @@ fn settle_statuses(model: &mut Model) {
         model.changed.remove(path);
         model.waiting.remove(path);
         model.summaries.remove(path);
+        model.unreported.remove(path);
+        model.turns.remove(path);
         model.flashes.remove(path);
         model.toast.take_if(|t| t.about.as_ref() == Some(path));
         model.nudged.retain(|(p, _), _| p != path);

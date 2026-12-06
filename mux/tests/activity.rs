@@ -133,6 +133,19 @@ fn a_waiting_status_names_the_tool_it_waits_on() {
 }
 
 #[test]
+fn a_done_status_says_whether_it_owes_its_report() {
+    let missing = json!({"state": "done", "report": "missing"});
+    assert!(Activity::owes_report(&missing));
+    assert!(!Activity::owes_report(
+        &json!({"state": "done", "report": "ok"})
+    ));
+    // Only a done one, and a done that says nothing owes nothing.
+    assert!(!Activity::owes_report(&json!({"state": "done"})));
+    let working = json!({"state": "working", "report": "missing"});
+    assert!(!Activity::owes_report(&working));
+}
+
+#[test]
 fn working_spins_through_ten_frames_eight_a_second() {
     let frames: Vec<&str> = (0..10).map(|i| Activity::spinner(i * 125)).collect();
     assert_eq!(frames, mux::SPINNER);

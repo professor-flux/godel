@@ -51,6 +51,13 @@ impl Activity {
         Some(status.get("waiting_on")?.as_str()?.to_string())
     }
 
+    /// Whether a done status says the turn owes the report it did not send:
+    /// its `report` is `missing`; false for any other state.
+    pub fn owes_report(status: &Value) -> bool {
+        Activity::read(status) == Some(Activity::Done)
+            && status.get("report").and_then(Value::as_str) == Some("missing")
+    }
+
     /// Its mark: one character, its own, read without colour.
     pub fn glyph(self) -> &'static str {
         match self {

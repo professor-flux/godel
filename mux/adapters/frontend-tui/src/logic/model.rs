@@ -523,6 +523,11 @@ pub struct Model {
     /// The sessions this step heard turn done unseen, whose latest report is
     /// asked for at its end.
     pub(crate) fetching: Vec<Path>,
+    /// The sessions whose done status says the turn owes its report.
+    pub(crate) unreported: BTreeSet<Path>,
+    /// The hub's sequence of the status each session's turn began with, when
+    /// heard: a report at or before it is an older turn's.
+    pub(crate) turns: BTreeMap<Path, hub::Seq>,
     /// The time, on the view's clock, each row's flash ends.
     pub(crate) flashes: BTreeMap<Path, u64>,
     /// The toast at the foot, until it ends or a newer replaces it.
@@ -547,6 +552,10 @@ pub(crate) struct Stated {
     pub(crate) activity: Activity,
     /// The hub's time of it.
     pub(crate) time: hub::Time,
+    /// The hub's sequence of it.
+    pub(crate) seq: hub::Seq,
+    /// Whether it is a done that owes its report.
+    pub(crate) owes_report: bool,
     /// The tool it waits on, when it is waiting and names one.
     pub(crate) waiting_on: Option<String>,
 }
@@ -608,6 +617,8 @@ impl Model {
             woken: None,
             summaries: BTreeMap::new(),
             fetching: Vec::new(),
+            unreported: BTreeSet::new(),
+            turns: BTreeMap::new(),
             flashes: BTreeMap::new(),
             toast: None,
             user_home: None,
