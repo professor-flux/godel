@@ -146,6 +146,19 @@ fn a_done_status_says_whether_it_owes_its_report() {
 }
 
 #[test]
+fn a_working_status_says_whether_it_starts_a_turn() {
+    let prompted = json!({"state": "working", "worked": false});
+    assert!(Activity::starts_turn(&prompted));
+    // A tool ran: the same turn goes on.
+    let ran = json!({"state": "working", "worked": true});
+    assert!(!Activity::starts_turn(&ran));
+    // Only a working one, and one that says nothing of `worked` starts none.
+    assert!(!Activity::starts_turn(&json!({"state": "working"})));
+    let waiting = json!({"state": "waiting", "waiting_on": "Bash", "worked": false});
+    assert!(!Activity::starts_turn(&waiting));
+}
+
+#[test]
 fn working_spins_through_ten_frames_eight_a_second() {
     let frames: Vec<&str> = (0..10).map(|i| Activity::spinner(i * 125)).collect();
     assert_eq!(frames, mux::SPINNER);

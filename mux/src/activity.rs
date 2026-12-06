@@ -58,6 +58,13 @@ impl Activity {
             && status.get("report").and_then(Value::as_str) == Some("missing")
     }
 
+    /// Whether a working status starts a turn: its `worked` is false, which
+    /// the bridge publishes only on a prompt; false for any other state.
+    pub fn starts_turn(status: &Value) -> bool {
+        Activity::read(status) == Some(Activity::Working)
+            && status.get("worked").and_then(Value::as_bool) == Some(false)
+    }
+
     /// Its mark: one character, its own, read without colour.
     pub fn glyph(self) -> &'static str {
         match self {

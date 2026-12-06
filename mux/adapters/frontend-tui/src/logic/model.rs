@@ -552,8 +552,8 @@ pub(crate) struct Stated {
     pub(crate) activity: Activity,
     /// The hub's time of it.
     pub(crate) time: hub::Time,
-    /// The hub's sequence of it.
-    pub(crate) seq: hub::Seq,
+    /// The hub's sequence of it, when it starts a turn.
+    pub(crate) starts: Option<hub::Seq>,
     /// Whether it is a done that owes its report.
     pub(crate) owes_report: bool,
     /// The tool it waits on, when it is waiting and names one.

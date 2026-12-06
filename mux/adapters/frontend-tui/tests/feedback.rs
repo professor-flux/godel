@@ -930,6 +930,59 @@ fn a_report_from_before_the_turn_is_ignored() {
     assert_eq!(model.summary(&p("/h/t1")), Some("report 11"));
 }
 
+#[test]
+fn a_turn_after_an_interrupted_one_ignores_the_older_report() {
+    let prompted = json!({"state": "working", "worked": false});
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "working"),
+            said_at_seq("/h/t1", prompted.clone(), 10),
+            live(),
+        ],
+    );
+    // The turn is cut short, no done; its report came at 12. The next
+    // prompt starts a turn, still working, and it ends sending none.
+    let (model, effects) = feed(
+        model,
+        [
+            said_at_seq("/h/t1", prompted, 20),
+            said_at_seq("/h/t1", json!({"state": "done", "report": "ok"}), 22),
+        ],
+    );
+    assert_eq!(fetched(&effects), [p("/h/t1")]);
+    let latest = Input::Answer(
+        Op::LatestReport(p("/h/t1")),
+        report_at_seq("the cut turn's", 12),
+    );
+    let (model, _) = feed(model, [latest]);
+    assert_eq!(model.summary(&p("/h/t1")), None);
+    assert_eq!(line_after(&model, "t1"), "");
+}
+
+#[test]
+fn a_view_opened_mid_turn_trusts_the_report() {
+    let ran = json!({"state": "working", "worked": true});
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "working"),
+            said_at_seq("/h/t1", ran, 42),
+            live(),
+            said_at_seq("/h/t1", json!({"state": "done", "report": "ok"}), 44),
+        ],
+    );
+    // The report came at 40, before the tool that ran at 42.
+    let latest = Input::Answer(
+        Op::LatestReport(p("/h/t1")),
+        report_at_seq("this turn's", 40),
+    );
+    let (model, _) = feed(model, [latest]);
+    assert_eq!(model.summary(&p("/h/t1")), Some("this turn's"));
+}
+
 /// As [`working`], but `t1` idle.
 fn working_idle_t1() -> Model {
     feed(

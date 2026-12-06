@@ -1870,7 +1870,7 @@ fn on_heard(model: &mut Model, event: hub::Event) {
             Activity::read(&entry.value).map(|activity| Stated {
                 activity,
                 time: entry.time,
-                seq: entry.seq,
+                starts: Activity::starts_turn(&entry.value).then_some(entry.seq),
                 waiting_on: Activity::waiting_on(&entry.value),
                 owes_report: Activity::owes_report(&entry.value),
             }),
@@ -1887,7 +1887,7 @@ fn on_heard(model: &mut Model, event: hub::Event) {
             let owners: BTreeSet<&Path> = held.keys().chain(heard.keys()).collect();
             for owner in owners {
                 let old = held.get(owner).copied();
-                turned(model, owner, old, heard.get(owner));
+                turned(model, owner, heard.get(owner));
                 let new = heard.get(owner).map(|s| (s.activity, s.time));
                 moved(model, owner, old, new, news);
             }
@@ -1909,7 +1909,7 @@ fn on_heard(model: &mut Model, event: hub::Event) {
         return;
     }
     let old = model.activities.get(&owner).copied();
-    turned(model, &owner, old, heard.as_ref());
+    turned(model, &owner, heard.as_ref());
     moved(
         model,
         &owner,
@@ -1928,23 +1928,26 @@ fn on_heard(model: &mut Model, event: hub::Event) {
     settle_statuses(model);
 }
 
-/// What a status heard of `path`, which held `old`, says of its report: a
-/// done that owes it is kept so, and a move into working from neither
-/// working nor waiting starts a turn, whose status's sequence is kept, so a
-/// report at or before it, as the bridge judges one, is an older turn's.
-fn turned(model: &mut Model, path: &Path, old: Option<Activity>, stated: Option<&Stated>) {
+/// What a status heard of `path` says of its report: a done that owes it is
+/// kept so, and a status that starts a turn, whatever came before it, has
+/// its sequence kept, so a report at or before it, as the bridge judges one,
+/// is an older turn's.
+fn turned(model: &mut Model, path: &Path, stated: Option<&Stated>) {
     if stated.is_some_and(|s| s.owes_report) {
         model.unreported.insert(path.clone());
     } else {
         model.unreported.remove(path);
     }
-    let Some(stated) = stated else {
-        model.turns.remove(path);
-        return;
-    };
-    let busy = |a: Option<Activity>| matches!(a, Some(Activity::Working | Activity::Waiting));
-    if stated.activity == Activity::Working && !busy(old) {
-        model.turns.insert(path.clone(), stated.seq);
+    match stated {
+        None => {
+            model.turns.remove(path);
+        }
+        Some(Stated {
+            starts: Some(seq), ..
+        }) => {
+            model.turns.insert(path.clone(), *seq);
+        }
+        Some(_) => {}
     }
 }
 
