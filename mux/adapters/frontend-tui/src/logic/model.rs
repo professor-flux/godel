@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
+use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent};
 use mux::{
@@ -12,6 +13,8 @@ use wire::Path;
 use workspaces::{
     Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
 };
+
+use super::form::Form;
 
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
 pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
@@ -159,6 +162,21 @@ pub enum Input {
     Mismatched,
     /// The time, in milliseconds, sent after a [`Effect::Wake`].
     Tick(u64),
+    /// What an [`Effect::List`] found.
+    Listed {
+        /// The folder listed.
+        dir: PathBuf,
+        /// The start of the names asked for.
+        start: String,
+        /// `dir` as the disk spells it: its last parts in the disk's case,
+        /// where a disk that ignores case took the user's; `dir` when it
+        /// cannot be read.
+        real: PathBuf,
+        /// The names of its folders that start with `start`, case ignored,
+        /// sorted, at most [`LISTED`]; none when it is not a folder that can
+        /// be read.
+        entries: Option<Vec<String>>,
+    },
 }
 
 /// What `step` asks the edges to do.
@@ -179,10 +197,35 @@ pub enum Effect {
     Notify(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
+    /// List the folders in this folder whose names start with `start`, case
+    /// ignored, at most [`LISTED`], hidden ones only when `start` starts
+    /// with `.`, and send what was found, with the folder as the disk spells
+    /// it, as an [`Input::Listed`].
+    List {
+        /// The folder.
+        dir: PathBuf,
+        /// The start of the names to list.
+        start: String,
+    },
+}
+
+/// The most folders a listing names; one that names this many may have
+/// been cut.
+pub const LISTED: usize = 200;
+
+/// A label a make or start the form asked for claims.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Claim {
+    /// The parent it goes under.
+    pub(crate) parent: Path,
+    pub(crate) label: Label,
+    /// Whether workspaces answered the call with a value, so only the tree
+    /// still owes it.
+    pub(crate) answered: bool,
 }
 
 /// The agents a new session may run, each the word `godel bridge` takes,
-/// in the order Tab moves through them; the first is offered until one is
+/// in the order the form shows them; the first is offered until one is
 /// started.
 const AGENTS: [&str; 4] = ["claude", "pi", "opencode", "codex"];
 
@@ -204,6 +247,11 @@ impl Agent {
         let mut after = AGENTS.iter().skip_while(|a| **a != self.0).skip(1);
         Agent(after.next().copied().unwrap_or(AGENTS[0]))
     }
+
+    /// Every agent, in the order the form shows them.
+    pub fn all() -> [Agent; 4] {
+        AGENTS.map(Agent)
+    }
 }
 
 /// What a line typed at the foot is for.
@@ -211,17 +259,6 @@ impl Agent {
 pub enum Field {
     /// A new process under this path: its label, then its command.
     Process(Path),
-    /// A new project's label.
-    ProjectLabel,
-    /// The folder of a new project of this label.
-    ProjectFolder(Label),
-    /// The label of a new session in this project.
-    SessionLabel(Path),
-    /// The folder of a new session of this label in this project.
-    SessionFolder(Path, Label),
-    /// The agent of a new session of this label and folder in this project,
-    /// chosen by Tab rather than typed, so its line stays empty.
-    SessionAgent(Path, Label, Folder, Agent),
     /// The new label of this project or process.
     Rename(Path),
 }
@@ -241,6 +278,8 @@ pub enum Mode {
     Resize,
     /// It edits the line typed at the foot.
     Line(Field, String),
+    /// It fills in the form of a new session or project.
+    Form(Form),
     /// `y` ends these projects and processes, the first and what is below
     /// it; any other key cancels.
     Confirm(Vec<Path>),
@@ -464,6 +503,13 @@ pub struct Model {
     pub(crate) pending: Option<Path>,
     /// What was pending and the tree now shows, to give focus to if drawn.
     pub(crate) arrived: Option<Path>,
+    /// The project the user made with the form, pending, whose session form
+    /// opens once the tree shows it.
+    pub(crate) offering: Option<Path>,
+    /// The labels a make or start the form asked for claims, until
+    /// workspaces refuses it, the tree shows it, or, once answered, a fresh
+    /// tree comes, so a second form does not offer them.
+    pub(crate) claimed: Vec<Claim>,
     pub(crate) screens: BTreeMap<Path, Pane>,
     pub(crate) mode: Mode,
     pub(crate) panel: Panel,
@@ -534,6 +580,9 @@ pub struct Model {
     pub(crate) toast: Option<Toast>,
     /// The user's home folder, shown as `~` in a toast.
     pub(crate) user_home: Option<String>,
+    /// The agents the edges found on `PATH`; none when never told, which
+    /// counts every agent found.
+    pub(crate) found: Option<BTreeSet<&'static str>>,
 }
 
 /// A short message at the foot that acknowledges what happened.
@@ -587,6 +636,8 @@ impl Model {
             giving_way: BTreeMap::new(),
             pending: None,
             arrived: None,
+            offering: None,
+            claimed: Vec::new(),
             screens: BTreeMap::new(),
             mode: Mode::Work,
             panel: Panel {
@@ -622,6 +673,30 @@ impl Model {
             flashes: BTreeMap::new(),
             toast: None,
             user_home: None,
+            found: None,
+        }
+    }
+
+    /// The model with `found` as the agents on `PATH`, by the word `godel
+    /// bridge` takes; the edges look, since the logic reads no environment.
+    pub fn with_agents_found(mut self, found: BTreeSet<&'static str>) -> Model {
+        self.found = Some(found);
+        self
+    }
+
+    /// Whether `agent` was found on `PATH`: every agent is while the edges
+    /// never said.
+    pub fn agent_found(&self, agent: Agent) -> bool {
+        self.found
+            .as_ref()
+            .is_none_or(|found| found.contains(agent.name()))
+    }
+
+    /// The form being filled in, if one is open.
+    pub fn form(&self) -> Option<&Form> {
+        match &self.mode {
+            Mode::Form(form) => Some(form),
+            _ => None,
         }
     }
 
@@ -634,15 +709,25 @@ impl Model {
 
     /// `folder` as a toast says it: under the user's home folder, from `~`.
     pub(crate) fn tilde(&self, folder: &Folder) -> String {
-        let text = folder.as_path().display().to_string();
+        self.tilde_text(&folder.as_path().display().to_string())
+    }
+
+    /// The folder `text` names, said from `~` when it is under the user's
+    /// home folder.
+    pub fn tilde_text(&self, text: &str) -> String {
         let Some(home) = &self.user_home else {
-            return text;
+            return text.to_string();
         };
         match text.strip_prefix(home.trim_end_matches('/')) {
             Some("") => "~".to_string(),
             Some(rest) if rest.starts_with('/') => format!("~{rest}"),
-            _ => text,
+            _ => text.to_string(),
         }
+    }
+
+    /// The user's home folder, when the edges said one.
+    pub(crate) fn user_home(&self) -> Option<&str> {
+        self.user_home.as_deref()
     }
 
     /// The toast's text, until it ends.

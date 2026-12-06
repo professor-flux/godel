@@ -291,7 +291,7 @@ fn told(outcome: &install::Outcome, exe: &std::path::Path) -> (u8, String, Strin
         install::Outcome::Installed { notes, logs } => {
             let mut out: String = notes.iter().map(|n| format!("note: {n}\n")).collect();
             out.push_str(&format!(
-                "godel is running: {}\n  open it:   godel\n  a session: Ctrl+Space, then a, a name and the folder\n  errors:    {logs}\n  upgrade:   build the new godel, then godel install\n",
+                "godel is running: {}\n  open it:   godel\n  a session: Ctrl+Space, then a, then Enter\n  errors:    {logs}\n  upgrade:   build the new godel, then godel install\n",
                 exe.display()
             ));
             (0, out, String::new())
@@ -351,6 +351,21 @@ mod tests {
     fn version_shows_the_commit_only_when_known() {
         assert_eq!(version("0.1.0", Some("a954913")), "godel 0.1.0 (a954913)");
         assert_eq!(version("0.1.0", None), "godel 0.1.0");
+    }
+
+    /// An install says how to start a session: the prefix, `a`, then Enter,
+    /// as the view's form takes them.
+    #[test]
+    fn an_install_says_how_to_start_a_session() {
+        let installed = install::Outcome::Installed {
+            notes: vec![],
+            logs: "the log".into(),
+        };
+        let (_, out, _) = told(&installed, std::path::Path::new("/h/bin/godel"));
+        assert!(
+            out.contains("\n  a session: Ctrl+Space, then a, then Enter\n"),
+            "{out}"
+        );
     }
 
     #[test]

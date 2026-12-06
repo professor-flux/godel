@@ -18,11 +18,12 @@ use workspaces::{
     Refused, Size, Status,
 };
 
-use super::chrome::{MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
+use super::chrome::{FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
+use super::form::{self, FormField, Outcome};
 use super::model::{
-    Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
-    Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
+    Agent, Claim, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState,
+    Reply, Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -159,6 +160,20 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             fx.push(Effect::Exit(Some(MISMATCHED.into())));
             return (model, fx);
         }
+        Input::Listed {
+            dir,
+            start,
+            real,
+            entries,
+        } => {
+            lays_out = false;
+            let mode = std::mem::replace(&mut model.mode, Mode::Work);
+            let want = form::Want { dir, start };
+            model.mode = match mode {
+                Mode::Form(open) => Mode::Form(form::listed(&model, open, want, real, entries)),
+                other => other,
+            };
+        }
         Input::Tick(now) => {
             model.now = now;
             on_tick(&mut model, now, &mut fx);
@@ -173,6 +188,8 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             return (model, fx);
         }
     }
+    ask_listing(&mut model, &mut fx);
+    unclaim_shown(&mut model);
     if lays_out {
         sync(&mut model, in_use, &mut fx);
     }
@@ -188,6 +205,29 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     fx.push(Effect::Draw);
     wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// Drops the claims of the makes and starts the tree now shows, which hold
+/// their labels from here.
+fn unclaim_shown(model: &mut Model) {
+    let Model { claimed, tree, .. } = model;
+    claimed.retain(|claim| {
+        let shown = |path: &Path, of: &Label| path.parent() == claim.parent && *of == claim.label;
+        !(tree.processes.iter()).any(|(path, p)| shown(path, &p.label))
+            && !(tree.projects.iter()).any(|(path, p)| shown(path, &p.label))
+    });
+}
+
+/// Asks the edges for the listing the open form wants, when it is not the
+/// one asked last.
+fn ask_listing(model: &mut Model, fx: &mut Vec<Effect>) {
+    if let Mode::Form(open) = &model.mode {
+        let mut open = open.clone();
+        if let Some((dir, start)) = form::ask(model, &mut open) {
+            fx.push(Effect::List { dir, start });
+        }
+        model.mode = Mode::Form(open);
+    }
 }
 
 /// How long a row flashes after it changes, in milliseconds.
@@ -374,20 +414,7 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         Mode::InPanel => in_panel(model, &key, fx),
         Mode::Arrange => in_arrange(model, &key, fx),
         Mode::Resize => in_resize(model, &key, fx),
-        // The agent is chosen, not typed: Tab moves it, and keys typed do nothing.
-        Mode::Line(Field::SessionAgent(project, label, folder, agent), text) => {
-            let agent = if key.code == KeyCode::Tab {
-                agent.next()
-            } else {
-                agent
-            };
-            let field = Field::SessionAgent(project, label, folder, agent);
-            match key.code {
-                KeyCode::Enter => line_done(model, field, &text, fx),
-                KeyCode::Esc => {}
-                _ => model.mode = Mode::Line(field, text),
-            }
-        }
+        Mode::Form(open) => in_form(model, open, &key, fx),
         Mode::Line(field, mut text) => match key.code {
             KeyCode::Enter => line_done(model, field, &text, fx),
             KeyCode::Esc => {}
@@ -495,7 +522,10 @@ fn enter_panel(model: &mut Model) {
 /// What the mouse did. A press answers where it lands; a drag and a release
 /// follow the press that began them, wherever they land.
 fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
-    let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
+    let waiting = matches!(
+        model.mode,
+        Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
+    );
     match mouse.kind {
         MouseEventKind::Down(button) => {
             // Read from the frame the user clicked, which an error may have
@@ -552,11 +582,14 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
 
 /// A press at `at`: of the left button anywhere, or of another on a pane,
 /// where only the left selects. While a line or a confirmation waits, only
-/// the foot answers.
+/// the foot answers; while a form is open, the foot and the form do, and a
+/// press anywhere else cancels it.
 fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
     let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
     match at {
         Spot::Foot(press) => pressed(model, press, fx),
+        Spot::Form(at) => form_click(model, at),
+        _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
         Spot::Tab(tab) => {
             model.mode = Mode::Work;
@@ -625,6 +658,31 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
     }
+}
+
+/// A press in the form's box: on an agent found, it is picked; on a field's
+/// row, the keys go to that field; on a folder listed, it is picked.
+fn form_click(model: &mut Model, at: FormSpot) {
+    let Mode::Form(mut open) = std::mem::replace(&mut model.mode, Mode::Work) else {
+        return;
+    };
+    open.error = None;
+    match at {
+        FormSpot::Agent(agent) => {
+            open.at = FormField::Agent;
+            if model.agent_found(agent) {
+                open.agent = agent;
+            }
+        }
+        FormSpot::Field(field) => open.at = field,
+        FormSpot::Choice(at) => {
+            open.at = FormField::Folder;
+            let choices = form::folder_choices(model, &open);
+            open.picked = choices.into_iter().nth(at).map(|c| c.path);
+        }
+        FormSpot::Inside => {}
+    }
+    model.mode = Mode::Form(form::settle(model, open));
 }
 
 /// Whether the mode arranges or sizes the tab shown, so a press on a pane
@@ -1000,9 +1058,9 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
-        ('w', _, _) => model.mode = Mode::Line(Field::ProjectLabel, String::new()),
+        ('w', _, _) => model.mode = Mode::Form(form::project_form(model)),
         ('a', shown, _) => match shown.and_then(|tab| model.project_of(&tab)) {
-            Some(project) => model.mode = Mode::Line(Field::SessionLabel(project), String::new()),
+            Some(project) => model.mode = Mode::Form(form::session_form(model, project)),
             None => {
                 model.error = Some("a session goes in a project: show its tab, or make one".into());
             }
@@ -1102,47 +1160,45 @@ fn label_typed(model: &mut Model, text: &str) -> Option<Label> {
     label
 }
 
-/// The folder typed, or why it is not one.
-fn folder_typed(model: &mut Model, text: &str) -> Option<Folder> {
-    let folder = Folder::parse(text).ok();
-    if folder.is_none() {
-        model.error = Some(format!("{text:?} is not an absolute folder"));
-    }
-    folder
-}
-
 /// The line typed is done.
 fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) {
     match field {
         Field::Process(tab) => start_line(model, &tab, text, fx),
-        Field::ProjectLabel => {
-            if let Some(label) = label_typed(model, text) {
-                let folder = model.opened.as_path().display().to_string();
-                model.mode = Mode::Line(Field::ProjectFolder(label), folder);
+        Field::Rename(path) => {
+            if let Some(label) = label_typed(model, text)
+                && label.as_str() != model.label_of(&path)
+            {
+                fx.push(Effect::Call(Op::Rename { path, label }));
             }
         }
-        Field::ProjectFolder(label) => {
-            if let Some(folder) = folder_typed(model, text) {
-                fx.push(Effect::Call(Op::Make { label, folder }));
-            }
+    }
+}
+
+/// A key in the form: it stays open, is cancelled, or makes what it says.
+fn in_form(model: &mut Model, open: form::Form, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    match form::key(model, open, key) {
+        Outcome::Open(open) => model.mode = Mode::Form(open),
+        Outcome::Cancelled => {}
+        Outcome::Make { label, folder } => {
+            model.claimed.push(Claim {
+                parent: Path::root(),
+                label: label.clone(),
+                answered: false,
+            });
+            fx.push(Effect::Call(Op::Make { label, folder }));
         }
-        Field::SessionLabel(project) => {
-            if let Some(label) = label_typed(model, text) {
-                let folder = model.tree.projects.get(&project).map_or_else(
-                    || model.opened.as_path().display().to_string(),
-                    |p| p.folder.as_path().display().to_string(),
-                );
-                model.mode = Mode::Line(Field::SessionFolder(project, label), folder);
-            }
-        }
-        Field::SessionFolder(project, label) => {
-            if let Some(folder) = folder_typed(model, text) {
-                let field = Field::SessionAgent(project, label, folder, model.agent);
-                model.mode = Mode::Line(field, String::new());
-            }
-        }
-        Field::SessionAgent(project, label, folder, agent) => {
+        Outcome::Start {
+            project,
+            label,
+            folder,
+            agent,
+        } => {
             model.agent = agent;
+            model.claimed.push(Claim {
+                parent: project.clone(),
+                label: label.clone(),
+                answered: false,
+            });
             // Laid out as the seat, by its label, as it will be once started.
             let new = stand_in(model, &project);
             let size = model
@@ -1157,13 +1213,6 @@ fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) 
                 folder: Some(folder),
                 size,
             }));
-        }
-        Field::Rename(path) => {
-            if let Some(label) = label_typed(model, text)
-                && label.as_str() != model.label_of(&path)
-            {
-                fx.push(Effect::Call(Op::Rename { path, label }));
-            }
         }
     }
 }
@@ -1220,7 +1269,11 @@ fn start_line(model: &mut Model, workspace: &Path, text: &str, fx: &mut Vec<Effe
 fn on_paste(model: &mut Model, text: &str, fx: &mut Vec<Effect>) {
     match &mut model.mode {
         Mode::Work => send(model, |m| Some(encode_paste(text, m)), fx),
-        Mode::Line(Field::SessionAgent(..), _) => {}
+        Mode::Form(_) => {
+            if let Mode::Form(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                model.mode = Mode::Form(form::paste(model, open, text));
+            }
+        }
         Mode::Line(_, line) => line.extend(text.chars().filter(|c| !c.is_control())),
         _ => {}
     }
@@ -1257,10 +1310,18 @@ fn runs_again(old: Option<&Process>, new: &Process) -> bool {
         && old.is_some_and(|o| matches!(o.status, Status::Exited(_) | Status::Saved))
 }
 
-/// What was pending, if the tree now shows it: its row flashes.
+/// What was pending, if the tree now shows it: its row flashes, and a
+/// project the user made with the form offers the form of a session in it,
+/// unless the user went on to another mode.
 fn arrive(model: &mut Model) {
     if let Some(path) = model.pending.take_if(|p| model.tree.holds(p)) {
         flash(model, &path);
+        if model.offering.take_if(|o| *o == path).is_some()
+            && model.mode == Mode::Work
+            && model.is_project(&path)
+        {
+            model.mode = Mode::Form(form::session_form(model, path.clone()));
+        }
         model.arrived = Some(path);
     }
 }
@@ -1309,6 +1370,9 @@ fn on_watched(model: &mut Model, event: Event, fx: &mut Vec<Effect>) {
                     }
                 }
                 model.tree = tree;
+                // A make or start answered that this tree does not show
+                // went before it was read: only one under way claims still.
+                model.claimed.retain(|c| !c.answered);
                 arrive(model);
             }
             model.retries.remove(&Held::Tree);
@@ -1357,6 +1421,23 @@ fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
 }
 
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
+    // A make or start refused or failed claims its label no more; one
+    // answered claims it until the tree shows it.
+    let claim = match &op {
+        Op::Start { parent, label, .. } => Some((parent.clone(), label)),
+        Op::Make { label, .. } => Some((Path::root(), label)),
+        _ => None,
+    };
+    if let Some((parent, label)) = claim
+        && let Some(at) = (model.claimed.iter())
+            .position(|c| c.parent == parent && c.label == *label && !c.answered)
+    {
+        if matches!(reply, Reply::Value(_)) {
+            model.claimed[at].answered = true;
+        } else {
+            model.claimed.remove(at);
+        }
+    }
     if let Op::LatestReport(path) = &op {
         report_answered(model, path, &reply);
         return;
@@ -1421,6 +1502,7 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
                         }
                         None => {}
                     }
+                    model.offering = matches!(made, Some(Made::Project)).then(|| path.clone());
                     model.pending = Some(path);
                     arrive(model);
                 }

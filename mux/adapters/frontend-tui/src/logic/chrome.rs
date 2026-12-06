@@ -13,7 +13,8 @@ use wire::Path;
 
 use workspaces::Kind;
 
-use super::model::{Field, Mode, Model, Pane, PaneState};
+use super::form::{FormField, FormKind, fields, folder_choices, picked_row};
+use super::model::{Agent, Mode, Model, Pane, PaneState, TermSize};
 
 /// What a foot item does when pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,9 +134,16 @@ const LINE_ITEMS: &[Item] = &[
     item("Enter", "ok", Press::Key(KeyCode::Enter)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
-const AGENT_ITEMS: &[Item] = &[
-    item("Tab", "next agent", Press::Key(KeyCode::Tab)),
+/// The foot of a form: its keys, each pressed as the key.
+const SESSION_FORM_ITEMS: &[Item] = &[
     item("Enter", "start", Press::Key(KeyCode::Enter)),
+    item("Tab", "next field", Press::Key(KeyCode::Tab)),
+    item("Esc", "cancel", Press::Key(KeyCode::Esc)),
+];
+const PROJECT_FORM_ITEMS: &[Item] = &[
+    item("Enter", "make", Press::Key(KeyCode::Enter)),
+    item("\u{2191}\u{2193}", "pick", Press::Nothing),
+    item("Tab", "next field", Press::Key(KeyCode::Tab)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
 const CONFIRM_ITEMS: &[Item] = &[
@@ -165,8 +173,11 @@ fn items(model: &Model) -> &'static [Item] {
         Mode::InPanel => PANEL_ITEMS,
         Mode::Arrange => ARRANGE_ITEMS,
         Mode::Resize => RESIZE_ITEMS,
-        Mode::Line(Field::SessionAgent(..), _) => AGENT_ITEMS,
         Mode::Line(..) => LINE_ITEMS,
+        Mode::Form(form) => match form.kind {
+            FormKind::Session(_) => SESSION_FORM_ITEMS,
+            FormKind::Project => PROJECT_FORM_ITEMS,
+        },
         Mode::Confirm(_) => CONFIRM_ITEMS,
     }
 }
@@ -193,9 +204,11 @@ pub fn foot_error(model: &Model) -> Option<&str> {
     }
 }
 
-/// The toast the foot shows: in `Work`, while no error is shown.
+/// The toast the foot shows: in `Work`, or beside a form, as one offered
+/// after the project it confirms, while no error is shown.
 pub fn foot_toast(model: &Model) -> Option<&str> {
-    let work = *model.mode() == Mode::Work && foot_error(model).is_none();
+    let mode = matches!(model.mode(), Mode::Work | Mode::Form(_));
+    let work = mode && foot_error(model).is_none();
     work.then(|| model.toast()).flatten()
 }
 
@@ -252,8 +265,11 @@ pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
         })
         .collect();
     let total: u16 = placed.iter().map(|p| p.width).sum();
-    let beside =
-        foot_note(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
+    let beside = foot_note(model).is_some()
+        || matches!(
+            model.mode(),
+            Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
+        );
     let mut x = if beside {
         cols.saturating_sub(total)
     } else {
@@ -561,6 +577,148 @@ pub fn not_shown(model: &Model) -> Option<(String, u16)> {
     })
 }
 
+/// The widest a form's box is.
+const FORM_COLS: u16 = 60;
+/// The most folders a form's box lists at once.
+const FORM_LIST: usize = 8;
+/// The columns of a form field's label, `folder` and the blank after it.
+pub const FORM_LABEL: u16 = 8;
+
+/// A row inside a form's box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FormRow {
+    /// The agents, to pick from.
+    Agents,
+    /// The folder or the name field.
+    Field(FormField),
+    /// This folder of [`folder_choices`], listed under the folder field
+    /// while it is at hand.
+    Choice(usize),
+    /// Why Enter made nothing.
+    Error,
+}
+
+/// Where the form's box lies, and what each of its rows inside the border
+/// shows: none while no form is open. The box is centred, 60 columns wide or
+/// the screen less 4, and as many rows as its fields, up to 8 folders listed
+/// and its reason need, between the tab line and the foot; on a screen too
+/// small for that the list gives up its rows first, then the box is cut.
+fn form_box(model: &Model) -> Option<(Rect, Vec<(u16, FormRow)>)> {
+    let form = model.form()?;
+    let TermSize { rows, cols } = model.size;
+    let (top, room) = if rows >= 5 { (1, rows - 2) } else { (0, rows) };
+    let width = if cols >= 24 {
+        (cols - 4).min(FORM_COLS)
+    } else {
+        cols
+    };
+    let all = fields(&form.kind);
+    let error = usize::from(form.error.is_some());
+    let inside = usize::from(room.saturating_sub(2));
+    let choices = if form.at == FormField::Folder {
+        folder_choices(model, form).len()
+    } else {
+        0
+    };
+    let listed = (choices.min(FORM_LIST)).min(inside.saturating_sub(all.len() + error));
+    // The list scrolls just enough to keep the folder picked in it.
+    let picked = picked_row(model, form).unwrap_or(0);
+    let first = (picked + 1)
+        .saturating_sub(listed.max(1))
+        .min(choices.saturating_sub(listed));
+    let mut shown = Vec::new();
+    for field in all {
+        shown.push(match field {
+            FormField::Agent => FormRow::Agents,
+            other => FormRow::Field(*other),
+        });
+        if *field == FormField::Folder {
+            shown.extend((first..first + listed).map(FormRow::Choice));
+        }
+    }
+    if error > 0 {
+        shown.push(FormRow::Error);
+    }
+    let wanted = u16::try_from(shown.len() + 2).unwrap_or(u16::MAX);
+    let height = wanted.min(room);
+    shown.truncate(usize::from(height.saturating_sub(2)));
+    let rect = Rect::new((cols - width) / 2, top + (room - height) / 2, width, height);
+    let rows_at = shown.into_iter().zip(rect.y + 1..).map(|(row, y)| (y, row));
+    Some((rect, rows_at.collect()))
+}
+
+/// Where the form's box lies; nothing while no form is open.
+pub fn form_rect(model: &Model) -> Rect {
+    form_box(model).map_or(Rect::ZERO, |(rect, _)| rect)
+}
+
+/// The rows inside the form's box, each with the terminal row it is on.
+pub fn form_rows(model: &Model) -> Vec<(u16, FormRow)> {
+    form_box(model).map(|(_, rows)| rows).unwrap_or_default()
+}
+
+/// The column a form field's text starts at: past the border, a blank and
+/// the label.
+pub fn form_text_x(model: &Model) -> u16 {
+    form_rect(model).x.saturating_add(2 + FORM_LABEL)
+}
+
+/// What the agents row says of `agent`: its name, and `not found` after it
+/// when it is not on `PATH`.
+pub fn agent_text(model: &Model, agent: Agent) -> String {
+    if model.agent_found(agent) {
+        agent.name().to_string()
+    } else {
+        format!("{} not found", agent.name())
+    }
+}
+
+/// Each agent on the agents row, with its first column and its columns,
+/// two blanks between them.
+pub fn agent_spans(model: &Model) -> Vec<(Agent, u16, u16)> {
+    let mut x = form_text_x(model);
+    (Agent::all().into_iter())
+        .map(|agent| {
+            let cols = width(&agent_text(model, agent));
+            let at = x;
+            x = x.saturating_add(cols).saturating_add(2);
+            (agent, at, cols)
+        })
+        .collect()
+}
+
+/// What lies at a cell of the form's box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormSpot {
+    /// An agent's name.
+    Agent(Agent),
+    /// A field's row.
+    Field(FormField),
+    /// This folder listed.
+    Choice(usize),
+    /// The rest of the box.
+    Inside,
+}
+
+/// What lies at (`col`, `row`) inside the form's box, if it is inside it.
+fn form_spot(model: &Model, col: u16, row: u16) -> Option<FormSpot> {
+    let (rect, rows) = form_box(model)?;
+    if !rect.contains(Position::new(col, row)) {
+        return None;
+    }
+    let at = rows.into_iter().find(|(y, _)| *y == row).map(|(_, r)| r);
+    Some(match at {
+        Some(FormRow::Agents) => (agent_spans(model).into_iter())
+            .find(|(_, x, cols)| (*x..x.saturating_add(*cols)).contains(&col))
+            .map_or(FormSpot::Field(FormField::Agent), |(agent, ..)| {
+                FormSpot::Agent(agent)
+            }),
+        Some(FormRow::Field(field)) => FormSpot::Field(field),
+        Some(FormRow::Choice(at)) => FormSpot::Choice(at),
+        Some(FormRow::Error) | None => FormSpot::Inside,
+    })
+}
+
 /// What lies at a column and row of the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -580,6 +738,8 @@ pub enum Spot {
     Border(Path),
     /// A line between tiled panes.
     Line(Edge),
+    /// The form's box, over what it covers.
+    Form(FormSpot),
     /// Nothing that answers.
     Nothing,
 }
@@ -594,6 +754,9 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
             .into_iter()
             .find(|p| (p.x..p.x.saturating_add(p.width)).contains(&col));
         return item.map_or(Spot::Nothing, |p| Spot::Foot(p.item.press));
+    }
+    if let Some(at) = form_spot(model, col, row) {
+        return Spot::Form(at);
     }
     if row == 0 && area.row == 1 {
         if not_shown(model).is_some_and(|(_, x)| col >= x) {

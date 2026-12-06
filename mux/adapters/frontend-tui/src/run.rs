@@ -1,8 +1,10 @@
 //! The frontend's edges: `run` turns what the user's terminal and the daemons
 //! send into `Input`s for `step`, and carries out the `Effect`s it asks for.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +24,7 @@ use wire_rpc_socket::{Client, Error, socket_path};
 use workspaces::{Folder, Size};
 
 use crate::logic::draw::draw;
-use crate::logic::model::{Effect, Held, Input, Model, Op, Reply, TermSize};
+use crate::logic::model::{Agent, Effect, Held, Input, LISTED, Model, Op, Reply, TermSize};
 use crate::logic::step::{start, step};
 use crate::terminal::{Restore, copy, install_panic_hook, notify};
 
@@ -50,7 +52,9 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
         *size.as_ref().unwrap_or(&fallback),
         opened,
     )?;
-    let model = model.with_user_home(std::env::var("HOME").ok());
+    let model = model
+        .with_user_home(std::env::var("HOME").ok())
+        .with_agents_found(agents_on(std::env::var_os("PATH").as_deref()));
     size.map_err(|e| format!("cannot read the terminal's size: {e}"))?;
     let daemons = Daemons {
         mux: socket_path("mux").map_err(|e| e.to_string())?,
@@ -75,6 +79,83 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
     drop(restore);
     drop(hook);
     ran
+}
+
+/// The agents, by the word `godel bridge` takes, that `path`, a `PATH`,
+/// holds: an executable file of that name in one of its absolute folders.
+/// One not absolute, as an empty one is, names a folder by where the view
+/// runs, so it is skipped.
+#[doc(hidden)]
+pub fn agents_on(path: Option<&OsStr>) -> BTreeSet<&'static str> {
+    let folders: Vec<PathBuf> = path
+        .map(|p| {
+            std::env::split_paths(p)
+                .filter(|f| f.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default();
+    let runs = |file: PathBuf| {
+        std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    (Agent::all().into_iter())
+        .map(Agent::name)
+        .filter(|name| folders.iter().any(|folder| runs(folder.join(name))))
+        .collect()
+}
+
+/// `dir` as the disk spells it: each last part the same as the real
+/// path's but for case takes the real path's case, so a folder typed in
+/// another case on a disk that ignores case is stored as the disk has it.
+/// The parts from the last link on, which the real path resolves, stay as
+/// given, and so does all of `dir` when it cannot be resolved or the result
+/// is not the same folder.
+#[doc(hidden)]
+pub fn real(dir: &std::path::Path) -> PathBuf {
+    let Ok(resolved) = std::fs::canonicalize(dir) else {
+        return dir.to_path_buf();
+    };
+    let given: Vec<_> = dir.components().collect();
+    let found: Vec<_> = resolved.components().collect();
+    let same = |a: &std::path::Component, b: &std::path::Component| {
+        let (a, b) = (a.as_os_str(), b.as_os_str());
+        a == b
+            || matches!((a.to_str(), b.to_str()), (Some(a), Some(b)) if a.to_lowercase() == b.to_lowercase())
+    };
+    let shared = (given.iter().rev())
+        .zip(found.iter().rev())
+        .take_while(|(a, b)| !matches!(a, std::path::Component::RootDir) && same(a, b))
+        .count();
+    let mut cased: PathBuf = given[..given.len() - shared].iter().collect();
+    cased.extend(&found[found.len() - shared..]);
+    if cased != dir && std::fs::canonicalize(&cased).is_ok_and(|c| c == resolved) {
+        cased
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+/// The names of the folders in `dir` that start with `start`, case
+/// ignored, sorted, at most [`LISTED`], hidden ones only when `start` starts
+/// with `.`; none when `dir` is not a folder that can be read. A name is
+/// checked before the entry is, and the cut comes after both, so a folder
+/// past it is listed by a longer start. A link to a folder is a folder.
+#[doc(hidden)]
+pub fn list(dir: &std::path::Path, start: &str) -> Option<Vec<String>> {
+    let hidden = start.starts_with('.');
+    let start = start.to_lowercase();
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok().map(|n| (entry, n)))
+        .filter(|(_, name)| {
+            name.to_lowercase().starts_with(&start) && (hidden || !name.starts_with('.'))
+        })
+        .filter(|(entry, _)| entry.path().is_dir())
+        .map(|(_, name)| name)
+        .collect();
+    names.sort();
+    names.truncate(LISTED);
+    Some(names)
 }
 
 /// The sockets of the daemons the frontend calls.
@@ -144,6 +225,7 @@ pub async fn edges_seen<W: Write>(
                     notify(terminal.backend_mut(), &term, &text).map_err(drew)?;
                 }
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
+                Effect::List { dir, start } => calls.list_folder(dir, start),
             }
         }
         if model.size != size {
@@ -540,6 +622,26 @@ impl Calls {
     fn admit(&self, arrived: Arrived) -> Option<Input> {
         let admitted = self.serials.admit(arrived.from.as_ref());
         admitted.then_some(arrived.input)
+    }
+
+    /// Lists `dir` on a thread that may block, and sends what it found.
+    fn list_folder(&self, dir: PathBuf, start: String) {
+        let inputs = self.inputs.clone();
+        tokio::spawn(async move {
+            let (at, from) = (dir.clone(), start.clone());
+            let found = tokio::task::spawn_blocking(move || (real(&at), list(&at, &from))).await;
+            let (real, entries) = match found {
+                Ok((real, entries)) => (real, entries),
+                Err(_) => (dir.clone(), None),
+            };
+            let listed = Input::Listed {
+                dir,
+                start,
+                real,
+                entries,
+            };
+            let _ = inputs.send(listed.into()).await;
+        });
     }
 
     /// Sends a `Tick` `ms` from now.

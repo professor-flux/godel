@@ -98,8 +98,9 @@ cargo install --locked --git https://github.com/professor-flux/godel godel
 ```
 
 In the view, `Ctrl+Space` opens the menu; the bar at the foot shows every key,
-and every key can be clicked. Make a project, start a session in it, and work as
-you normally would. Then ask the agent for something like:
+and every key can be clicked. Make a project (`Ctrl+Space`, then `w`, then
+Enter), start a session in it (`Ctrl+Space`, then `a`, then Enter), and work
+as you normally would. Then ask the agent for something like:
 
 > For every PR you open, track its status, why it is blocked, and the
 > reviewer's feedback. Then build me a live board of it in a new pane.

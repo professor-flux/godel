@@ -61,29 +61,29 @@ fn started(effects: &[Effect]) -> Command {
         .expect("a start")
 }
 
-/// The agent the form offers, at its agent step for session `s` in `/g`,
-/// whose line holds no text.
+/// The agent the form offers, its folder `/repo`.
 fn offered(model: &Model) -> &'static str {
-    match model.mode() {
-        Mode::Line(Field::SessionAgent(project, label, folder, agent), text) => {
-            assert_eq!((project, label.as_str()), (&p("/g"), "s"));
-            assert_eq!(folder.as_path().display().to_string(), "/repo");
-            assert!(text.is_empty(), "{text:?}");
-            agent.name()
-        }
-        other => panic!("{other:?}"),
-    }
+    let form = model.form().expect("a form");
+    assert_eq!(form.folder, "/repo");
+    form.agent.name()
 }
 
-/// The keys to a new session `s`'s agent step, its label and folder taken.
-fn to_agent() -> Vec<Input> {
-    vec![
-        prefix(),
-        key('a'),
-        key('s'),
-        code(KeyCode::Enter),
-        code(KeyCode::Enter),
-    ]
+/// The keys of the form of a new project in the view's own folder that name
+/// it `label`, and leave it open at its name.
+fn project_named(label: &str) -> Vec<Input> {
+    let mut inputs = vec![prefix(), key('w'), code(KeyCode::Tab)];
+    inputs.extend((0..32).map(|_| code(KeyCode::Backspace)));
+    inputs.extend(label.chars().map(key));
+    inputs
+}
+
+/// The keys of the form of a new session that name it `label`, and leave
+/// it open at its name.
+fn session_named(label: &str) -> Vec<Input> {
+    let mut inputs = vec![prefix(), key('a'), code(KeyCode::Tab), code(KeyCode::Tab)];
+    inputs.extend((0..32).map(|_| code(KeyCode::Backspace)));
+    inputs.extend(label.chars().map(key));
+    inputs
 }
 
 fn changed(path: &str, status: Status) -> Input {
@@ -1472,18 +1472,10 @@ fn a_seat_takes_the_arranged_place_of_the_last() {
 #[test]
 fn a_session_starts_in_its_project_with_its_folder_and_is_seated() {
     let model = in_project(&[("/g/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('a')];
-    inputs.extend("api".chars().map(key));
-    inputs.push(code(KeyCode::Enter));
-    let (model, effects) = feed(model, inputs);
+    let (model, effects) = feed(model, session_named("api"));
     assert_eq!(calls(&effects), vec![]);
-    let label = Label::parse("api").expect("a label");
-    assert_eq!(
-        model.mode(),
-        &Mode::Line(Field::SessionFolder(p("/g"), label), "/repo".into())
-    );
-    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
-    assert_eq!(calls(&effects), vec![]);
+    let form = model.form().expect("a form");
+    assert_eq!((form.name.as_str(), form.folder.as_str()), ("api", "/repo"));
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(started(&effects), bridge("claude"));
     let start = calls(&effects)
@@ -1519,24 +1511,25 @@ fn a_session_starts_in_its_project_with_its_folder_and_is_seated() {
     assert_eq!(asked, Some(area_of(&model, &p("/g/k3"))), "the seat's area");
 }
 
-/// The agent step follows the folder: Tab moves to the next agent and from
-/// the last to the first, a key typed or a paste changes nothing, and Enter
-/// starts the session as `godel bridge <agent>`.
+/// The form opens at its agent: the right arrow moves to the next agent
+/// and from the last to the first, a key that names none or a paste changes
+/// nothing, and Enter starts the session as `godel bridge <agent>`.
 #[test]
 fn a_session_runs_the_agent_chosen() {
-    let (model, effects) = feed(in_project(&[("/g/a", RUNNING)]), to_agent());
+    let inputs = [prefix(), key('a')];
+    let (model, effects) = feed(in_project(&[("/g/a", RUNNING)]), inputs);
     assert_eq!(calls(&effects), vec![]);
     assert_eq!(offered(&model), "claude");
-    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
     assert_eq!(offered(&model), "pi");
-    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
     assert_eq!(offered(&model), "opencode");
-    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
     assert_eq!(offered(&model), "codex");
-    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
     assert_eq!(offered(&model), "claude");
     let typed = [
-        code(KeyCode::Tab),
+        code(KeyCode::Right),
         key('x'),
         code(KeyCode::Backspace),
         Input::Paste("claude".into()),
@@ -1547,25 +1540,6 @@ fn a_session_runs_the_agent_chosen() {
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(started(&effects), bridge("pi"));
     assert_eq!(model.mode(), &Mode::Work);
-}
-
-/// The form offers the agent of the last session this frontend asked to
-/// start, `claude` until it asks; an agent chosen and then cancelled is not
-/// kept.
-#[test]
-fn the_agent_last_started_is_offered_first() {
-    let mut cancelled = to_agent();
-    cancelled.extend([code(KeyCode::Tab), code(KeyCode::Esc)]);
-    let (model, effects) = feed(in_project(&[("/g/a", RUNNING)]), cancelled);
-    assert_eq!((calls(&effects), model.mode()), (vec![], &Mode::Work));
-    let (model, _) = feed(model, to_agent());
-    assert_eq!(offered(&model), "claude");
-    let (model, effects) = feed(model, [code(KeyCode::Tab), code(KeyCode::Enter)]);
-    assert_eq!(started(&effects), bridge("pi"));
-    let (model, _) = feed(model, to_agent());
-    assert_eq!(offered(&model), "pi");
-    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
-    assert_eq!(started(&effects), bridge("pi"));
 }
 
 /// A session goes in a project, so away from one it asks for one.
@@ -1581,16 +1555,11 @@ fn a_session_away_from_a_project_starts_nothing() {
 #[test]
 fn a_project_is_made_with_a_folder_and_opens_its_tab() {
     let (model, _) = showing(&[("/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('w')];
-    inputs.extend("godel".chars().map(key));
-    inputs.push(code(KeyCode::Enter));
-    let (model, effects) = feed(model, inputs);
+    let (model, effects) = feed(model, project_named("godel"));
     assert_eq!(calls(&effects), vec![]);
     let label = Label::parse("godel").expect("a label");
-    assert_eq!(
-        model.mode(),
-        &Mode::Line(Field::ProjectFolder(label.clone()), "/work".into())
-    );
+    let form = model.form().expect("a form");
+    assert_eq!((form.name.as_str(), form.folder.as_str()), ("godel", ""));
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
     let make = Op::Make {
         label,
@@ -1609,25 +1578,18 @@ fn a_project_is_made_with_a_folder_and_opens_its_tab() {
 #[test]
 fn a_bad_session_name_starts_nothing() {
     let model = in_project(&[("/g/a", RUNNING)]);
-    let inputs = [prefix(), key('a'), key(' '), code(KeyCode::Enter)];
+    let mut inputs = session_named(" ");
+    inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     assert_eq!(calls(&effects), vec![]);
-    assert_eq!(model.mode(), &Mode::Work);
-    assert!(model.error().is_some_and(|e| e.contains("not a name")));
+    let error = model.form().and_then(|f| f.error.as_deref());
+    assert!(error.is_some_and(|e| e.contains("not a name")), "{error:?}");
 }
 
 #[test]
 fn a_refused_session_leaves_no_tab_and_no_pending() {
     let model = in_project(&[("/g/a", RUNNING)]);
-    let inputs = [
-        prefix(),
-        key('a'),
-        key('s'),
-        code(KeyCode::Enter),
-        code(KeyCode::Enter),
-        code(KeyCode::Enter),
-    ];
-    let (model, _) = feed(model, inputs);
+    let (model, _) = feed(model, [prefix(), key('a'), code(KeyCode::Enter)]);
     let refused = Reply::Refused("Taken".into());
     let (model, effects) = feed(model, [start_answered("/g/s", Kind::Session, refused)]);
     assert_eq!(model.pending(), None);
@@ -1758,7 +1720,7 @@ fn tabs_stay_until_the_tree_is_live() {
 #[test]
 fn a_pending_project_keeps_its_tab() {
     let model = in_project(&[("/g/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('w'), key('n'), code(KeyCode::Enter)];
+    let mut inputs = project_named("n");
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     let make = calls(&effects)
@@ -2682,12 +2644,14 @@ fn the_panel_opens_and_ends_a_project() {
 #[test]
 fn a_label_with_an_unseen_character_is_refused_at_the_prompt() {
     let (model, _) = showing(&[("/a", RUNNING)]);
-    let mut inputs = vec![prefix(), key('w'), key('a')];
+    let mut inputs = project_named("a");
     inputs.extend([Input::Paste("\u{200b}".into()), code(KeyCode::Enter)]);
     let (model, effects) = feed(model, inputs);
     assert_eq!(calls(&effects), vec![]);
-    assert_eq!(model.mode(), &Mode::Work);
-    let error = model.error().expect("a message at the foot");
+    let error = model
+        .form()
+        .and_then(|f| f.error.clone())
+        .expect("a reason in the form");
     assert!(error.contains("unseen"), "{error}");
 }
 
@@ -2901,9 +2865,8 @@ fn col_of(model: &Model, path: &str) -> Option<u16> {
 /// Starts a session labelled `new` in the tab shown, answered at `/p/k3`,
 /// which then arrives; gives the start's size and every effect after it.
 fn new_session(model: Model) -> (Model, Option<Size>, Vec<Effect>) {
-    let mut inputs = vec![prefix(), key('a')];
-    inputs.extend("new".chars().map(key));
-    inputs.extend((0..3).map(|_| code(KeyCode::Enter)));
+    let mut inputs = session_named("new");
+    inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     let start = calls(&effects)
         .into_iter()
@@ -3108,7 +3071,7 @@ fn a_new_session_in_a_tab_with_no_seat_starts_where_it_is_drawn() {
 fn a_give_way_cancels_a_waiting_show() {
     let (model, _) = feed(wide(), [viewed(&["/p/a", "/p"])]);
     assert_eq!(model.shown(), Some(&p("/p/a")));
-    let mut inputs = vec![prefix(), key('w'), key('n'), code(KeyCode::Enter)];
+    let mut inputs = project_named("n");
     inputs.push(code(KeyCode::Enter));
     let (model, effects) = feed(model, inputs);
     let make = calls(&effects)

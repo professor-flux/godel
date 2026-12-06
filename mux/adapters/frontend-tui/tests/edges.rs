@@ -9,7 +9,7 @@
 //! mux, a session done unseen has its report asked of the hub, every input
 //! reaches `step` just after a `Tick`, a `latest` met by a hub of another
 //! build says nothing, and a daemon of another build ends the frontend saying
-//! why.
+//! why. The agents a new session may run are looked up on `PATH` here too.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use mux_frontend_tui::run::{Daemons, Serials, edges, edges_seen};
+use mux_frontend_tui::run::{Daemons, Serials, agents_on, edges, edges_seen, list, real};
 use mux_frontend_tui::{Held, Input, Op, Reply, TermSize, start};
 use serde_json::{Map, Value, json};
 use tokio::net::UnixListener;
@@ -863,15 +863,12 @@ async fn a_session_reaches_workspaces() {
     assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
     let none = KeyModifiers::NONE;
     let ctrl_space = || press(KeyCode::Char(' '), KeyModifiers::CONTROL);
-    // To the project's tab, then a session in it, of the agent offered first.
+    // To the project's tab, then a session in it, its form as it opens.
     let typed = [
         ctrl_space(),
         press(KeyCode::Char('t'), none),
         ctrl_space(),
         press(KeyCode::Char('a'), none),
-        press(KeyCode::Char('s'), none),
-        press(KeyCode::Enter, none),
-        press(KeyCode::Enter, none),
         press(KeyCode::Enter, none),
     ];
     for key in typed {
@@ -879,7 +876,7 @@ async fn a_session_reaches_workspaces() {
     }
     let start = first(ws, "start").await.expect("a start");
     assert_eq!(start["parent"], "/g");
-    assert_eq!(start["label"], "s");
+    assert_eq!(start["label"], "claude-1");
     assert_eq!(
         start["command"],
         json!({"argv": ["godel", "bridge", "claude"], "env": []})
@@ -901,8 +898,11 @@ async fn a_project_reaches_workspaces() {
         press(KeyCode::Char(' '), KeyModifiers::CONTROL),
         press(KeyCode::Char('w'), none),
     ];
+    // To its name, which follows the folder picked, `work`, and named anew.
+    typed.push(press(KeyCode::Tab, none));
+    typed.extend((0.."work".len()).map(|_| press(KeyCode::Backspace, none)));
     typed.extend("my work".chars().map(|c| press(KeyCode::Char(c), none)));
-    typed.extend([press(KeyCode::Enter, none), press(KeyCode::Enter, none)]);
+    typed.push(press(KeyCode::Enter, none));
     for key in typed {
         keys.send(key).await.expect("the frontend reads keys");
     }
@@ -995,4 +995,142 @@ fn an_old_streams_items_are_dropped() {
     );
     assert!(serials.admit(from(&Held::Tree, tree).as_ref()));
     assert!(serials.admit(None), "an input from no stream");
+}
+
+/// An agent is found when a folder of `PATH` holds an executable file of its
+/// name: not a file that does not run, nor a folder, nor a name in no folder
+/// of it.
+#[test]
+fn agents_are_found_on_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let (one, two) = (
+        tempfile::tempdir().expect("a dir"),
+        tempfile::tempdir().expect("a dir"),
+    );
+    let file = |dir: &tempfile::TempDir, name: &str, mode: u32| {
+        let at = dir.path().join(name);
+        std::fs::write(&at, "#!/bin/sh\n").expect("written");
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).expect("set");
+    };
+    file(&one, "claude", 0o755);
+    file(&one, "pi", 0o644);
+    std::fs::create_dir(one.path().join("opencode")).expect("a folder");
+    file(&two, "codex", 0o700);
+    let path = std::env::join_paths([one.path(), two.path()]).expect("a PATH");
+    let found: Vec<&str> = agents_on(Some(&path)).into_iter().collect();
+    assert_eq!(found, vec!["claude", "codex"]);
+    assert!(
+        agents_on(Some(&std::env::join_paths([one.path()]).expect("a PATH"))).contains("claude")
+    );
+    assert!(agents_on(None).is_empty());
+    // A folder of `PATH` not absolute, as an empty one is, names the folder
+    // the view runs in, so it is skipped.
+    let here = tempfile::tempdir_in(".").expect("a dir here");
+    file(&here, "claude", 0o755);
+    let name = here.path().file_name().expect("a name");
+    let relative = std::env::join_paths([std::path::Path::new(name)]).expect("a PATH");
+    assert!(agents_on(Some(&relative)).is_empty());
+    let absolute = std::env::join_paths([here.path()]).expect("a PATH");
+    assert!(agents_on(Some(&absolute)).contains("claude"));
+}
+
+/// A listing names the subfolders of a folder whose names start with the
+/// part asked, sorted, not its files, nor its hidden folders unless that
+/// part starts with `.`; a folder that cannot be read lists nothing, and a
+/// listing holds at most 200, of those that start with the part asked.
+#[test]
+fn a_listing_names_subfolders_only() {
+    let dir = tempfile::tempdir().expect("a dir");
+    for name in ["beta", "alpha", ".hidden", "alto"] {
+        std::fs::create_dir(dir.path().join(name)).expect("a folder");
+    }
+    std::fs::write(dir.path().join("file"), "x").expect("a file");
+    std::fs::write(dir.path().join("also"), "x").expect("a file");
+    let names = |v: &[&str]| Some(v.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(list(dir.path(), ""), names(&["alpha", "alto", "beta"]));
+    assert_eq!(list(dir.path(), "al"), names(&["alpha", "alto"]));
+    assert_eq!(list(dir.path(), "."), names(&[".hidden"]));
+    assert_eq!(list(&dir.path().join("file"), ""), None);
+    assert_eq!(list(&dir.path().join("gone"), ""), None);
+    let many = tempfile::tempdir().expect("a dir");
+    for n in 0..250 {
+        std::fs::create_dir(many.path().join(format!("d{n:03}"))).expect("a folder");
+    }
+    let listed = list(many.path(), "").expect("a listing");
+    assert_eq!((listed.len(), listed[0].as_str()), (200, "d000"));
+    // Past the cut, by the part typed.
+    assert_eq!(
+        list(many.path(), "d24"),
+        names(
+            &(240..250)
+                .map(|n| format!("d{n}"))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        )
+    );
+}
+
+/// A listing's start ignores case, and the folder listed is answered as
+/// the disk spells it: its last parts in the disk's case where a disk that
+/// ignores case took the user's, its links kept as typed.
+#[test]
+fn a_listing_takes_the_disks_case() {
+    let dir = tempfile::tempdir().expect("a dir");
+    std::fs::create_dir_all(dir.path().join("Repos/godel")).expect("folders");
+    std::fs::create_dir(dir.path().join("rest")).expect("a folder");
+    let names = |v: &[&str]| Some(v.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(list(dir.path(), "re"), names(&["Repos", "rest"]));
+    assert_eq!(list(dir.path(), "REP"), names(&["Repos"]));
+
+    // The temporary folder may itself be under a link, as on macOS, where
+    // `/var` is: that part is kept as given, as is a link of the user's.
+    let at = dir.path().join("Repos/godel");
+    assert_eq!(real(&at), at.clone());
+    std::os::unix::fs::symlink(dir.path().join("Repos"), dir.path().join("link")).expect("a link");
+    assert_eq!(
+        real(&dir.path().join("link/godel")),
+        dir.path().join("link/godel")
+    );
+    // A folder that cannot be read is as asked.
+    assert_eq!(real(&dir.path().join("gone")), dir.path().join("gone"));
+
+    let typed = dir.path().join("repos/GODEL");
+    let ignores_case = typed.is_dir();
+    let expected = if ignores_case { at } else { typed.clone() };
+    assert_eq!(real(&typed), expected);
+}
+
+/// A folder typed in the form is listed by the edges, and the listing
+/// reaches `step`.
+#[tokio::test]
+async fn a_listing_reaches_step() {
+    let stand = stand_in(BUILD);
+    let (_running, keys, seen) = frontend_seen(&stand);
+    let ws = &stand.workspaces;
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let dir = tempfile::tempdir().expect("a dir");
+    std::fs::create_dir(dir.path().join("sub")).expect("a folder");
+    let none = KeyModifiers::NONE;
+    let ctrl_space = || press(KeyCode::Char(' '), KeyModifiers::CONTROL);
+    let mut typed = vec![
+        ctrl_space(),
+        press(KeyCode::Char('t'), none),
+        ctrl_space(),
+        press(KeyCode::Char('a'), none),
+        press(KeyCode::Tab, none),
+    ];
+    let text = format!("{}/", dir.path().display());
+    typed.extend(text.chars().map(|c| press(KeyCode::Char(c), none)));
+    for key in typed {
+        keys.send(key).await.expect("the frontend reads keys");
+    }
+    let listed = || {
+        seen.lock().expect("not poisoned").iter().any(|input| {
+            matches!(input, Input::Listed { dir: at, entries: Some(e), .. }
+                if at == dir.path() && e == &vec!["sub".to_string()])
+        })
+    };
+    assert!(until(Duration::from_secs(5), listed).await);
 }
