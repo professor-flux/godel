@@ -1,0 +1,86 @@
+# inbox — design
+
+The inbox is the one place for what the user wants to remember from outside
+their terminal: a link saved on a phone, a note to self. Each item waits there
+until the user sends it to the project it belongs to, so the agents working
+there have it as context.
+
+The inbox holds nothing. All its state is hub topics, and it speaks to the hub
+through its `Topics` port as its caller. Its core is pure transitions from what
+the hub holds to what to publish, and that one port.
+
+```
+caller ── add / send / dismiss / done ──▶ inbox core ──▶ hub
+                                          held ◀── topics, then publish in order
+```
+
+## 1. Contract
+
+### Data
+
+```
+ItemId    = a topic-name segment      -- Telegram: tg-<chat>-<message>, a negative
+                                      -- chat written with n; drawn: t-<16 hex>
+Source    = telegram | terminal | agent
+Item      { source : Source, text : Text, links : [Url], received : ms }
+Intake    = Unsorted Item | Sending { item : Item, to : Path }
+          | Sent { to : Path } | Dismissed
+Delivered = New { item : Item, sent : ms } | Done
+Held      = [(Topic, Value)]          -- what the hub holds under the names read
+```
+
+On the wire each is tagged by a lowercase variant name, so a reader in another
+part parses it: `{"unsorted": Item}`, `{"sending": {"item": Item, "to": "/p"}}`,
+`{"sent": {"to": "/p"}}`, `{"dismissed": {}}`, `{"new": {"item": Item,
+"sent": 1}}`, `{"done": {}}`.
+
+### Topics
+
+| owner | name | kind | written by | holds |
+|---|---|---|---|---|
+| whoever took the item in | `intake/<item>` | state | that writer (`Unsorted`); whoever sorts it (`Sending`, `Sent`, `Dismissed`) | `Intake` |
+| project P | `inbox/<item>` | state | the sender (`New`); a session in P (`Done`) | `Delivered` |
+
+Access is the hub's: a call out of the caller's reach is refused there. The
+core does not check that a project exists; its callers name one they took
+from the tree.
+
+### Transitions
+
+Each is `Held → Result<[(Topic, Value)], Refused>`, the topics to publish in
+order; a call declares each topic, then publishes in that order and stops at the
+first failure.
+
+```
+take    owner id item   Unsorted, unless owner already holds the id: nothing
+send    id to now       Sending to; New in to unless to holds the id; Sent to
+dismiss id              Dismissed
+done    project id      Done; nothing where it already is
+```
+
+`Refused = NoItem | NotUnsorted | SendingElsewhere { to } | NotDelivered`.
+`unsorted` lists the `Unsorted` and `Sending` items, newest received first;
+`new_items` a project's `New` items, oldest sent first.
+
+### Calls
+
+`add`, `take_in`, `send_to`, `dismiss_item` and `mark_done` read what the hub
+holds, apply the transition and write its result. `take_in` answers false where
+nothing was new.
+
+## 2. Invariants
+
+| Property | Failure it prevents | Guard |
+|---|---|---|
+| A send delivers before it marks: `Sending`, then the project's `New`, then `Sent`. A send cut short leaves `Sending`, and only a send to the same project goes on, so an item is never in two projects and a `Done` item is not brought back. | An item marked sent that never arrived; one item in two projects; a done item told again | `a_send_delivers_before_it_marks`, `a_cut_send_finishes_to_the_same_project`, `a_repeated_send_changes_nothing`, `a_done_item_is_not_sent_again`, `a_send_failing_after_sending_leaves_sending` |
+| Only an unsorted item is sent or dismissed. | A sorted item reappearing | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing` |
+| Taking an item twice is harmless: an id the owner holds is not written again. | Duplicates; a sorted item back to `Unsorted` | `a_retaken_update_writes_nothing_new`, `a_sorted_item_is_not_taken_again`, `take_in_twice_publishes_once` |
+| `done` is idempotent, and only on what the project holds. | A second `done` failing; a mark on nothing | `done_marks_done`, `done_of_a_done_item_publishes_nothing`, `done_of_a_missing_item_is_refused` |
+| Every topic is declared before it is published. | A write the hub refuses for want of a shape | `add_declares_then_publishes_unsorted`, `send_to_publishes_in_order_and_declares_each_topic_first` |
+| An item id is one name segment, from a chat and message id or from drawn bytes. | A topic name that is not valid | `item_ids_are_name_segments` |
+| The wire shapes are tagged as above. | A reader in another part misreading | `the_json_shapes_are_tagged`, `declared_shapes_describe_the_wire_tags` |
+| Lists show what the user can act on, in a fixed order. | A sorted item on the screen; an unstable order | `unsorted_lists_newest_first_and_skips_sorted`, `new_items_are_only_the_projects` |
+
+## 3. Imports
+
+`wire` only, with `serde`, `serde_json`, `schemars` and `thiserror`.

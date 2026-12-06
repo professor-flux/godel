@@ -46,6 +46,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
+| inbox | the place items from outside the terminal wait until the user sends each to a project: the items and their topics in the hub, and the transitions between them |
 | bridge | what ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
 
 Agents and commands are not parts: they are processes that workspaces runs.
@@ -106,6 +107,7 @@ layer 3     bridge ──┬─▶ workspaces
 layer 2     mux ─────┬─▶ workspaces
                      └─▶ hub
 layer 1     workspaces ─▶ hub
+            inbox ──────▶ hub
 layer 0     hub          depends on no part
 
 foundation  wire ◀────── every part
