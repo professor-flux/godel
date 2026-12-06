@@ -421,7 +421,10 @@ fn the_folder_list_offers_known_folders_first() {
     // lists every folder known, the project's picked.
     let (model, _) = feed(with_known(), to_folder());
     let form = model.form().expect("a form");
-    assert_eq!((form.folder.as_str(), form.picked), ("/repo", 0));
+    assert_eq!(
+        (form.folder.as_str(), form.picked.as_deref()),
+        ("/repo", None)
+    );
     assert_eq!(choices(&model), expected);
     // Cleared, the same.
     let (model, effects) = feed(model, [code(KeyCode::Backspace)]);
@@ -484,12 +487,14 @@ fn tab_completes_the_common_part_and_arrows_pick() {
         listed(&model),
         owned(&["/work/project-a", "/work/project-b"])
     );
-    assert_eq!(model.form().expect("a form").picked, 0);
-    let (model, _) = feed(model, [code(KeyCode::Down)]);
-    assert_eq!(model.form().expect("a form").picked, 1);
+    // None picked: the path typed is neither folder, so none is lit.
+    let picked = |model: &Model| model.form().expect("a form").picked.clone();
+    assert_eq!(picked(&model), None);
+    let (model, _) = feed(model, [code(KeyCode::Down), code(KeyCode::Down)]);
+    assert_eq!(picked(&model).as_deref(), Some("/work/project-b"));
     // Round the list both ways.
     let (model, _) = feed(model, [code(KeyCode::Down), code(KeyCode::Up)]);
-    assert_eq!(model.form().expect("a form").picked, 1);
+    assert_eq!(picked(&model).as_deref(), Some("/work/project-b"));
     // Tab with nothing left to complete goes to the next field.
     let (model, _) = feed(model, [code(KeyCode::Tab)]);
     assert_eq!(model.form().expect("a form").at, FormField::Name);
@@ -567,6 +572,105 @@ fn a_folder_that_is_not_there_blocks_enter() {
     assert_eq!(started_in(&effects), Some("/work/x".into()));
 }
 
+/// A path typed filters by its start, not by its letters, and Enter makes
+/// only in the folder typed, once it is known to be there, or in one picked.
+#[test]
+fn a_path_typed_is_the_folder_or_one_picked() {
+    // A folder known whose letters, but not whose start, hold the path typed.
+    let model = feed(
+        with_known(),
+        [session("/h/k3", "claude-2", "/work/apps/billing")],
+    )
+    .0;
+    let (model, _) = feed(model, [to_folder(), typed("/work/api")].concat());
+    let (model, effects) = feed(
+        model,
+        [answer("/work", Some(&["apps", "x"])), code(KeyCode::Enter)],
+    );
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(listed(&model), Vec::<String>::new());
+    assert!(folder_missing(
+        &model,
+        model.form().expect("the form stays")
+    ));
+
+    // A folder that starts with the path typed is listed, but not made in.
+    let (model, _) = feed(with_known(), [to_folder(), typed("/tmp/a")].concat());
+    let (model, effects) = feed(
+        model,
+        [answer("/tmp", Some(&["abc"])), code(KeyCode::Enter)],
+    );
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(listed(&model), owned(&["/tmp/abc"]));
+    assert!(folder_missing(
+        &model,
+        model.form().expect("the form stays")
+    ));
+    // Picked with the arrows, it is.
+    let (_, effects) = feed(model, [code(KeyCode::Down), code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/tmp/abc".into()));
+}
+
+/// The folder picked is kept by its path, so a folder the list gains before
+/// it, from the tree or a listing, moves no pick.
+#[test]
+fn the_folder_picked_stays_as_the_list_changes() {
+    let (model, _) = feed(with_known(), to_folder());
+    let (model, _) = feed(model, [code(KeyCode::Down), code(KeyCode::Down)]);
+    assert_eq!(
+        model.form().expect("a form").picked.as_deref(),
+        Some("/work/x")
+    );
+    // A project whose folder the list shows before the one picked.
+    let (model, _) = feed(model, [project("/a", "aa", "/aaa")]);
+    assert_eq!(listed(&model)[1], "/aaa");
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/work/x".into()));
+
+    // A listing that puts the folder typed first, after one was picked.
+    let model = feed(with_known(), [session("/h/k3", "claude-2", "/srv/x")]).0;
+    let (model, _) = feed(model, [to_folder(), typed("/srv")].concat());
+    assert_eq!(listed(&model), owned(&["/srv/x"]));
+    let (model, _) = feed(model, [code(KeyCode::Down), answer("/", Some(&["srv"]))]);
+    assert_eq!(listed(&model), owned(&["/srv", "/srv/x"]));
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/srv/x".into()));
+}
+
+/// Enter on a path typed whose folder's listing has not answered says so in
+/// the form, and makes nothing; the answer takes the word away.
+#[test]
+fn enter_before_the_listing_says_it_is_looking() {
+    let (model, _) = feed(with_known(), [to_folder(), typed("/srv/data")].concat());
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    let form = model.form().expect("the form stays");
+    assert_eq!(form.error.as_deref(), Some("looking\u{2026}"));
+    assert!(!folder_missing(&model, form));
+    let (model, _) = feed(model, [answer("/srv", Some(&["data"]))]);
+    assert_eq!(model.form().expect("a form").error, None);
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/srv/data".into()));
+}
+
+/// An empty folder field completes nothing: Tab moves to the next field.
+#[test]
+fn tab_on_an_empty_folder_field_moves_on() {
+    let inputs = [
+        to_folder(),
+        vec![code(KeyCode::Backspace), code(KeyCode::Tab)],
+    ]
+    .concat();
+    let (model, _) = feed(with_known(), inputs);
+    let form = model.form().expect("a form");
+    assert_eq!((form.at, form.folder.as_str()), (FormField::Name, ""));
+    // Nor do letters, which filter and are no path.
+    let inputs = [to_folder(), typed("wo"), vec![code(KeyCode::Tab)]].concat();
+    let (model, _) = feed(with_known(), inputs);
+    let form = model.form().expect("a form");
+    assert_eq!((form.at, form.folder.as_str()), (FormField::Name, "wo"));
+}
+
 #[test]
 fn a_late_listing_is_ignored() {
     let mut inputs = to_folder();
@@ -630,7 +734,7 @@ fn a_project_is_made_from_a_folder_picked() {
     assert_eq!(calls(&effects), vec![]);
     let form = model.form().expect("a form");
     assert_eq!(form.kind, FormKind::Project);
-    assert_eq!((form.at, form.picked), (FormField::Folder, 0));
+    assert_eq!((form.at, form.picked.as_deref()), (FormField::Folder, None));
     assert_eq!((form.name.as_str(), form.named), ("work", false));
     assert_eq!(
         choices(&model),
@@ -641,7 +745,10 @@ fn a_project_is_made_from_a_folder_picked() {
     );
     let (model, _) = feed(model, [code(KeyCode::Down)]);
     let form = model.form().expect("a form");
-    assert_eq!((form.picked, form.name.as_str()), (1, "repo"));
+    assert_eq!(
+        (form.picked.as_deref(), form.name.as_str()),
+        (Some("/repo"), "repo")
+    );
     let (model, effects) = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(the_make(&effects), Some(("repo".into(), "/repo".into())));
     assert_eq!(model.mode(), &Mode::Work);
@@ -673,7 +780,10 @@ fn a_typed_project_name_stays() {
     inputs.extend([back_tab(), code(KeyCode::Down)]);
     let (model, _) = feed(at_root(), inputs);
     let form = model.form().expect("a form");
-    assert_eq!((form.at, form.picked), (FormField::Folder, 1));
+    assert_eq!(
+        (form.at, form.picked.as_deref()),
+        (FormField::Folder, Some("/repo"))
+    );
     assert_eq!((form.name.as_str(), form.named), ("api", true));
     let (_, effects) = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(the_make(&effects), Some(("api".into(), "/repo".into())));
@@ -844,7 +954,10 @@ fn a_click_picks_an_agent_or_a_folder_and_outside_cancels() {
     let y = row_of(&model, &FormRow::Choice(2));
     let (model, _) = feed(model, [click(30, y)]);
     let form = model.form().expect("a form");
-    assert_eq!((form.at, form.picked), (FormField::Folder, 2));
+    assert_eq!(
+        (form.at, form.picked.as_deref()),
+        (FormField::Folder, Some("/work/x"))
+    );
     let y = row_of(&model, &FormRow::Field(FormField::Name));
     let (model, _) = feed(model, [click(30, y)]);
     assert_eq!(model.form().expect("a form").at, FormField::Name);

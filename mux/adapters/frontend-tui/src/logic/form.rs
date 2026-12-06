@@ -28,8 +28,9 @@ pub struct Form {
     pub named: bool,
     /// The field the keys edit.
     pub at: FormField,
-    /// The folder picked, of [`folder_choices`].
-    pub picked: usize,
+    /// The folder picked with the arrows or the mouse, by its path, so a
+    /// list that changes under it keeps it; none until one is.
+    pub picked: Option<String>,
     /// Why Enter made nothing, until the next key.
     pub error: Option<String>,
     /// Whether the user typed in the folder field; until then it lists
@@ -239,41 +240,60 @@ pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
     }
     let mut seen = std::collections::BTreeSet::new();
     all.retain(|c| seen.insert(c.path.clone()));
-    let exact = match &typed {
-        Typed::Path(_, at) => Some(normal(&at.display().to_string())),
-        _ => None,
-    };
-    let matches = |c: &Choice, letters: &str| {
-        Some(&c.path) == exact.as_ref()
-            || letters_in(letters, &c.path)
-            || letters_in(letters, &model.tilde_text(&c.path))
-    };
     match &typed {
         Typed::All => {}
         Typed::Not => all.clear(),
-        Typed::Letters(letters) | Typed::Path(letters, _) => all.retain(|c| matches(c, letters)),
+        Typed::Letters(letters) => all.retain(|c| letters_in(letters, &c.path)),
+        Typed::Path(_, at) => {
+            let start = at.display().to_string();
+            let exact = normal(&start);
+            all.retain(|c| c.path == exact || c.path.starts_with(&start));
+            // Stable: the rest keep their order.
+            all.sort_by_key(|c| c.path != exact);
+        }
     }
-    // Stable: the rest keep their order.
-    all.sort_by_key(|c| Some(&c.path) != exact.as_ref());
     all
 }
 
-/// The folder Enter makes in: the choice picked.
+/// The row of `choices` Enter makes in, and the list lights: the folder
+/// picked while it is listed; else, for a path typed, that path when it is
+/// listed, and none when it is not, so a folder that only starts with it is
+/// never made in unpicked; else the first.
+fn row_in(model: &Model, form: &Form, choices: &[Choice]) -> Option<usize> {
+    let at = |path: &str| choices.iter().position(|c| c.path == path);
+    if let Some(row) = form.picked.as_deref().and_then(at) {
+        return Some(row);
+    }
+    match typed(model, form) {
+        Typed::Path(_, path) => at(&normal(&path.display().to_string())),
+        Typed::Not => None,
+        Typed::All | Typed::Letters(_) => (!choices.is_empty()).then_some(0),
+    }
+}
+
+/// The row of [`folder_choices`] Enter makes in, if any.
+pub fn picked_row(model: &Model, form: &Form) -> Option<usize> {
+    row_in(model, form, &folder_choices(model, form))
+}
+
+/// The folder Enter makes in, if any.
 fn target(model: &Model, form: &Form) -> Option<String> {
     let choices = folder_choices(model, form);
-    let at = form.picked.min(choices.len().saturating_sub(1));
-    choices.into_iter().nth(at).map(|c| c.path)
+    let row = row_in(model, form, &choices)?;
+    choices.into_iter().nth(row).map(|c| c.path)
 }
 
 /// Whether the folder typed is known not to be there: a path not absolute,
-/// or nothing listed for it once its folder's listing answered.
+/// letters no folder holds, or a path its folder's listing answered without
+/// and none picked instead.
 pub fn folder_missing(model: &Model, form: &Form) -> bool {
-    let none = || folder_choices(model, form).is_empty();
     match typed(model, form) {
         Typed::All => false,
         Typed::Not => true,
-        Typed::Letters(_) => none(),
-        Typed::Path(..) => matches!(form.listing, Listing::Answered(..)) && none(),
+        Typed::Letters(_) => picked_row(model, form).is_none(),
+        Typed::Path(..) => {
+            matches!(form.listing, Listing::Answered(..)) && picked_row(model, form).is_none()
+        }
     }
 }
 
@@ -305,7 +325,7 @@ pub(crate) fn session_form(model: &Model, project: Path) -> Form {
         folder,
         named: false,
         at: FormField::Agent,
-        picked: 0,
+        picked: None,
         error: None,
         folder_typed: false,
         listing: Listing::None,
@@ -323,7 +343,7 @@ pub(crate) fn project_form(model: &Model) -> Form {
         folder: String::new(),
         named: false,
         at: FormField::Folder,
-        picked: 0,
+        picked: None,
         error: None,
         folder_typed: false,
         listing: Listing::None,
@@ -373,8 +393,10 @@ fn lettered(model: &Model, agent: Agent, letter: char) -> Agent {
 /// what it follows unless typed: a session's its agent, a project's the
 /// last part of its folder.
 pub(crate) fn settle(model: &Model, mut form: Form) -> Form {
-    let choices = folder_choices(model, &form).len();
-    form.picked = form.picked.min(choices.saturating_sub(1));
+    let choices = folder_choices(model, &form);
+    if (form.picked.as_ref()).is_some_and(|p| !choices.iter().any(|c| &c.path == p)) {
+        form.picked = None;
+    }
     if form.named {
         return form;
     }
@@ -399,14 +421,14 @@ fn type_folder(form: &mut Form, text: impl Iterator<Item = char>) {
         form.folder_typed = true;
     }
     form.folder.extend(text);
-    form.picked = 0;
+    form.picked = None;
 }
 
 /// What Tab completes the folder typed to, as a shell does: the part every
 /// folder listed that starts with it shares, or one alone whole and into it;
 /// none when that adds nothing.
 fn completed(model: &Model, form: &Form) -> Option<String> {
-    if !form.folder_typed {
+    if !matches!(typed(model, form), Typed::Path(..)) {
         return None;
     }
     let text = form.folder.as_str();
@@ -445,13 +467,12 @@ fn not_a_name(text: &str) -> String {
 pub(crate) fn key(model: &Model, mut form: Form, key: &KeyEvent) -> Outcome {
     form.error = None;
     let typing = !key.modifiers.intersects(!KeyModifiers::SHIFT);
-    let choices = || folder_choices(model, &form).len().max(1);
     match (key.code, form.at) {
         (KeyCode::Esc, _) => return Outcome::Cancelled,
         (KeyCode::Enter, _) => return enter(model, form),
         (KeyCode::Tab, FormField::Folder) if let Some(more) = completed(model, &form) => {
             form.folder = more;
-            form.picked = 0;
+            form.picked = None;
         }
         (KeyCode::Tab, at) => form.at = moved(&form.kind, at, 1),
         (KeyCode::BackTab, at) => form.at = moved(&form.kind, at, -1),
@@ -460,15 +481,12 @@ pub(crate) fn key(model: &Model, mut form: Form, key: &KeyEvent) -> Outcome {
         (KeyCode::Char(c), FormField::Agent) if typing => {
             form.agent = lettered(model, form.agent, c);
         }
-        (KeyCode::Down, FormField::Folder) => form.picked = (form.picked + 1) % choices(),
-        (KeyCode::Up, FormField::Folder) => {
-            let n = choices();
-            form.picked = (form.picked + n - 1) % n;
-        }
+        (KeyCode::Down, FormField::Folder) => form.picked = pick(model, &form, 1),
+        (KeyCode::Up, FormField::Folder) => form.picked = pick(model, &form, -1),
         (KeyCode::Backspace, FormField::Folder) => {
             if form.folder_typed {
                 form.folder.pop();
-                form.picked = 0;
+                form.picked = None;
             } else {
                 type_folder(&mut form, std::iter::empty());
             }
@@ -485,6 +503,22 @@ pub(crate) fn key(model: &Model, mut form: Form, key: &KeyEvent) -> Outcome {
         _ => {}
     }
     Outcome::Open(settle(model, form))
+}
+
+/// The folder `by` rows on from the row Enter makes in, round; from none,
+/// the first going down and the last going up; none when none is listed.
+fn pick(model: &Model, form: &Form, by: isize) -> Option<String> {
+    let choices = folder_choices(model, form);
+    let n = choices.len().cast_signed();
+    if n == 0 {
+        return form.picked.clone();
+    }
+    let to = match row_in(model, form, &choices) {
+        Some(row) => (row.cast_signed() + by).rem_euclid(n),
+        None if by > 0 => 0,
+        None => n - 1,
+    };
+    choices.into_iter().nth(to.cast_unsigned()).map(|c| c.path)
 }
 
 /// Text pasted into `form`: to the field at hand, but the agent, which is
@@ -513,6 +547,9 @@ pub(crate) fn listed(
 ) -> Form {
     if form.listing.of() == Some((&dir, hidden)) {
         form.listing = Listing::Answered(dir, hidden, entries);
+        if form.error.as_deref() == Some(LOOKING) {
+            form.error = None;
+        }
     }
     settle(model, form)
 }
@@ -531,8 +568,13 @@ pub(crate) fn ask(model: &Model, form: &mut Form) -> Option<(PathBuf, bool)> {
     wanted
 }
 
+/// What the form says on Enter while the listing that would show the path
+/// typed is there has not answered.
+const LOOKING: &str = "looking\u{2026}";
+
 /// Enter: what the form makes, or the form, saying why it makes nothing. A
-/// folder not known to be there makes nothing; the field says so.
+/// folder not known to be there makes nothing; the field says so, or, while
+/// its listing is asked, the form says it is looking.
 fn enter(model: &Model, mut form: Form) -> Outcome {
     let session = matches!(form.kind, FormKind::Session(_));
     if session && found(model).is_empty() {
@@ -541,6 +583,10 @@ fn enter(model: &Model, mut form: Form) -> Outcome {
         return Outcome::Open(form);
     }
     let Some(folder) = target(model, &form).and_then(|t| Folder::parse(t).ok()) else {
+        let asked = matches!(form.listing, Listing::Asked(..));
+        if asked && matches!(typed(model, &form), Typed::Path(..)) {
+            form.error = Some(LOOKING.to_string());
+        }
         return Outcome::Open(form);
     };
     let Ok(label) = Label::parse(form.name.as_str()) else {

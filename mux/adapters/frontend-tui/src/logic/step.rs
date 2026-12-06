@@ -663,7 +663,8 @@ fn form_click(model: &mut Model, at: FormSpot) {
         FormSpot::Field(field) => open.at = field,
         FormSpot::Choice(at) => {
             open.at = FormField::Folder;
-            open.picked = at;
+            let choices = form::folder_choices(model, &open);
+            open.picked = choices.into_iter().nth(at).map(|c| c.path);
         }
         FormSpot::Inside => {}
     }

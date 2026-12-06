@@ -13,7 +13,7 @@ use wire::Path;
 
 use workspaces::Kind;
 
-use super::form::{FormField, FormKind, fields, folder_choices};
+use super::form::{FormField, FormKind, fields, folder_choices, picked_row};
 use super::model::{Agent, Mode, Model, Pane, PaneState, TermSize};
 
 /// What a foot item does when pressed.
@@ -622,7 +622,8 @@ fn form_box(model: &Model) -> Option<(Rect, Vec<(u16, FormRow)>)> {
     };
     let listed = (choices.min(FORM_LIST)).min(inside.saturating_sub(all.len() + error));
     // The list scrolls just enough to keep the folder picked in it.
-    let first = (form.picked + 1)
+    let picked = picked_row(model, form).unwrap_or(0);
+    let first = (picked + 1)
         .saturating_sub(listed.max(1))
         .min(choices.saturating_sub(listed));
     let mut shown = Vec::new();

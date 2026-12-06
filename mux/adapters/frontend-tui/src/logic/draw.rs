@@ -16,7 +16,7 @@ use super::chrome::{
     marked_row, not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label,
     tabs, view_label, width,
 };
-use super::form::{Form, FormField, FormKind, folder_choices, folder_missing};
+use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
@@ -201,7 +201,8 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
         x.saturating_add(width(&shown))
     };
     let choices = folder_choices(model, form);
-    let picked = choices.get(form.picked.min(choices.len().saturating_sub(1)));
+    let lit = picked_row(model, form);
+    let picked = lit.and_then(|at| choices.get(at));
     let missing = folder_missing(model, form);
     let mut cursor = None;
     for (y, row) in form_rows(model) {
@@ -252,7 +253,7 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
                 let Some(choice) = choices.get(at) else {
                     continue;
                 };
-                let style = if at == form.picked {
+                let style = if Some(at) == lit {
                     Style::new().add_modifier(Modifier::REVERSED)
                 } else {
                     Style::new()
