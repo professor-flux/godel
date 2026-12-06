@@ -905,6 +905,82 @@ fn a_state_change_flashes_its_row() {
     assert!(flashed(&model, "t1"));
 }
 
+/// The cell of `glyph` in the panel row `name`.
+fn glyph_cell(model: &Model, name: &str, glyph: &str) -> ratatui::buffer::Cell {
+    let buf = buffer(model);
+    let y = row_of(&buf, model, name);
+    let x = (0..PANEL)
+        .find(|x| buf[(*x, y)].symbol() == glyph)
+        .unwrap_or_else(|| panic!("no {glyph} in {:?}", panel_line(&buf, y)));
+    buf[(x, y)].clone()
+}
+
+#[test]
+fn a_flash_lights_the_glyphs_too() {
+    let (model, _) = feed(working(), [status("/g/s1", "waiting")]);
+    let lit = glyph_cell(&model, "s1", "!");
+    assert_eq!(lit.bg, FLASHED);
+    // Its colour stays the state's.
+    let (calm, _) = feed(model, [Input::Tick(2000)]);
+    let still = glyph_cell(&calm, "s1", "!");
+    assert_ne!(still.bg, FLASHED);
+    assert_eq!(lit.fg, still.fg);
+    // A project's rollup glyph too, as `home`'s row flashes for `t1`
+    // folded away.
+    let (model, _) = feed(
+        calm,
+        [
+            Input::Key(PREFIX),
+            key('t'),
+            Input::Key(PREFIX),
+            key('p'),
+            key(' '),
+            esc(),
+            Input::Key(PREFIX),
+            key('t'),
+        ],
+    );
+    assert!(model.panel().folded.contains(&p("/h")));
+    let (model, _) = feed(model, [status("/h/t1", "failed")]);
+    let lit = glyph_cell(&model, "home", "\u{2717}");
+    assert_eq!(lit.bg, FLASHED);
+    let (calm, _) = feed(model, [Input::Tick(4000)]);
+    assert_eq!(glyph_cell(&calm, "home", "\u{2717}").fg, lit.fg);
+}
+
+#[test]
+fn a_flash_folded_away_lights_its_project_row() {
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+            live(),
+            Input::Key(PREFIX),
+            key('t'),
+            Input::Key(PREFIX),
+            key('p'),
+            key(' '),
+            esc(),
+            Input::Key(PREFIX),
+            key('t'),
+            Input::Tick(0),
+        ],
+    );
+    assert!(model.panel().folded.contains(&p("/h")));
+    assert!(!flashed(&model, "home"));
+    let (model, effects) = feed(model, [status("/h/t1", "done")]);
+    assert!(flashed(&model, "home"));
+    assert!(model.flashing(&p("/h")));
+    // `godel`, open, does not.
+    assert!(!flashed(&model, "godel"));
+    // Its end asks a tick: `t1`, folded away, shows no age.
+    assert_eq!(wakes(&effects), vec![1500], "{effects:?}");
+    let (model, _) = feed(model, [Input::Tick(1500)]);
+    assert!(!flashed(&model, "home"));
+}
+
 #[test]
 fn a_flash_alone_asks_a_tick_for_its_end() {
     // `s2` done two hours before the rest, so its age asks no tick.

@@ -311,7 +311,7 @@ fn panel(model: &Model, buf: &mut Buffer) {
         put(buf, bounds, 0, y, &left, style);
         let at = fold_mark(depth).end;
         if let Some(activity) = model.activity(&path) {
-            tint_apart(buf, at, bounds.y + y, bounds.width, activity);
+            tint_apart(buf, (at, bounds.y + y), bounds.width, activity, flashes);
         }
         if right.is_empty() {
             continue;
@@ -324,18 +324,24 @@ fn panel(model: &Model, buf: &mut Buffer) {
         };
         put(buf, bounds, x, y, &right, quiet);
         if let Some((rolled, _)) = model.rollup(&path).filter(|_| model.is_project(&path)) {
-            tint_apart(buf, x, bounds.y + y, bounds.width, rolled);
+            tint_apart(buf, (x, bounds.y + y), bounds.width, rolled, flashes);
         }
     }
 }
 
 /// Sets the glyph at (`x`, `y`), inside a panel `cols` wide, apart from its
-/// row in `activity`'s colour.
-fn tint_apart(buf: &mut Buffer, x: u16, y: u16, cols: u16, activity: Activity) {
+/// row in `activity`'s colour, on the flash's background while its row
+/// flashes.
+fn tint_apart(buf: &mut Buffer, (x, y): (u16, u16), cols: u16, activity: Activity, lit: bool) {
+    let style = if lit {
+        apart(activity).bg(FLASH)
+    } else {
+        apart(activity)
+    };
     if x < cols
         && let Some(cell) = buf.cell_mut(Position::new(x, y))
     {
-        cell.set_style(apart(activity));
+        cell.set_style(style);
     }
 }
 

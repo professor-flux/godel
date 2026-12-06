@@ -270,7 +270,7 @@ pub(crate) fn wake_after(model: &Model) -> Option<u64> {
                     .rollup(&path)
                     .is_some_and(|(a, _)| a == Activity::Working);
         let ages = model.activity(&path).is_some_and(|a| a != Activity::Idle);
-        let flash = model.flashes.get(&path).copied().map(ends);
+        let flash = model.flash_end(&path).map(ends);
         let ms = if spins {
             Some(mux::SPIN_MS)
         } else if ages {

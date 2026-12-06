@@ -653,9 +653,17 @@ impl Model {
 
     /// Whether the panel row of `path` flashes now.
     pub fn flashing(&self, path: &Path) -> bool {
-        self.flashes
-            .get(path)
-            .is_some_and(|until| *until > self.now)
+        self.flash_end(path).is_some_and(|until| until > self.now)
+    }
+
+    /// When the flash of the panel row of `path` ends: its own, or, while
+    /// the row is folded, that of a row folded away under it, the latest.
+    pub(crate) fn flash_end(&self, path: &Path) -> Option<u64> {
+        let folded = self.panel.folded.contains(path);
+        (self.flashes.iter())
+            .filter(|(flashed, _)| *flashed == path || folded && flashed.is_below(path))
+            .map(|(_, until)| *until)
+            .max()
     }
 
     /// The view's name.
