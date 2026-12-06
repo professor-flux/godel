@@ -1435,6 +1435,11 @@ report as they stand.
 - **A prompt whose `inbox-told` read fails tells every new item again,** as one
   that reads none; a start whose inbox read fails keeps an empty `inbox-told`,
   so the next prompt tells every new item.
+- **`inbox-told` is published before the harness shows the answer:** the hook
+  marks the items told, then prints them. Where that answer is lost, the hook
+  killed at the harness's timeout or by opencode's plugin at 5 s, those items
+  are marked told yet never seen, until the next start tells every new item.
+  The item is not lost: it stays `New` in its project and in `godel inbox list`.
 - **A compaction tells every new item and keeps nothing,** so an item first
   told there is told again at the next prompt.
 - **Each prompt in a project reads the project's whole inbox,** a `subscribe`
