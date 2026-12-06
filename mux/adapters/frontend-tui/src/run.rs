@@ -50,6 +50,7 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
         *size.as_ref().unwrap_or(&fallback),
         opened,
     )?;
+    let model = model.with_user_home(std::env::var("HOME").ok());
     size.map_err(|e| format!("cannot read the terminal's size: {e}"))?;
     let daemons = Daemons {
         mux: socket_path("mux").map_err(|e| e.to_string())?,

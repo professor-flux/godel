@@ -11,9 +11,9 @@ use wire::Path;
 use workspaces::Code;
 
 use super::chrome::{
-    OLDER, PanelLine, Placed, cut, detail_at, float_frame, fold_mark, foot, foot_error, marked_row,
-    not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label, tabs,
-    view_label, width,
+    OLDER, PanelLine, Placed, cut, detail_at, float_frame, fold_mark, foot, foot_error, foot_toast,
+    marked_row, not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label,
+    tabs, view_label, width,
 };
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
@@ -25,6 +25,8 @@ const UPRIGHT: &str = "\u{2502}";
 /// The colour of godel's own lines and keys: one of the terminal's own.
 const QUIET: Color = Color::DarkGray;
 const ACCENT: Color = Color::Cyan;
+/// The background of a panel row that just changed.
+const FLASH: Color = QUIET;
 /// A ribbon on the tab line and the foot: its bright part, the rest, and a key
 /// on the rest.
 const BRIGHT: Style = Style::new()
@@ -298,7 +300,10 @@ fn panel(model: &Model, buf: &mut Buffer) {
             _ if model.is_hidden(&path) => Style::new().fg(QUIET),
             _ => Style::new(),
         };
-        if is_marked && moving {
+        // A flash lights the row, unless the keys' selection reverses it.
+        let flashes = model.flashing(&path) && !(is_marked && moving);
+        let style = if flashes { style.bg(FLASH) } else { style };
+        if is_marked && moving || flashes {
             let blank = " ".repeat(usize::from(bounds.width));
             put(buf, bounds, 0, y, &blank, style);
         }
@@ -312,7 +317,7 @@ fn panel(model: &Model, buf: &mut Buffer) {
             continue;
         }
         let x = bounds.width.saturating_sub(width(&right));
-        let quiet = if is_marked {
+        let quiet = if is_marked || flashes {
             style
         } else {
             Style::new().fg(QUIET)
@@ -461,7 +466,7 @@ fn pane_cursor(pane: &Pane, area: &Area) -> Option<(u16, u16)> {
     (row < area.rows.get() && col < area.cols.get()).then(|| (area.col + col, area.row + row))
 }
 
-/// The foot bar: what the mode asks or the last error at the left, and the
+/// The foot bar: what the mode asks, the last error or a toast at the left, and the
 /// keys the mode accepts where `chrome` places them, which win when there is
 /// not room for both. Returns where the cursor goes when the user is typing a
 /// line, unless the keys take every column.
@@ -517,6 +522,9 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
     // An error outranks the words, which give way first.
     match (foot_error(model), typed) {
         (Some(error), _) => put(buf, screen, 0, y, error, Style::new().fg(Color::Red)),
+        (None, None) if let Some(toast) = foot_toast(model) => {
+            put(buf, screen, 0, y, toast, Style::new().fg(ACCENT));
+        }
         // A line too long for the room shows its end, where the cursor is,
         // before a column kept for the cursor; the label gives up its end
         // to it but keeps up to half the room, and is cut by the keys while

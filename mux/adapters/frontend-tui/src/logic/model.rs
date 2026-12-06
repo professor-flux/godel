@@ -523,6 +523,22 @@ pub struct Model {
     /// The sessions this step heard turn done unseen, whose latest report is
     /// asked for at its end.
     pub(crate) fetching: Vec<Path>,
+    /// The time, on the view's clock, each row's flash ends.
+    pub(crate) flashes: BTreeMap<Path, u64>,
+    /// The toast at the foot, until it ends or a newer replaces it.
+    pub(crate) toast: Option<Toast>,
+    /// The user's home folder, shown as `~` in a toast.
+    pub(crate) user_home: Option<String>,
+}
+
+/// A short message at the foot that acknowledges what happened.
+#[derive(Clone, Debug)]
+pub(crate) struct Toast {
+    pub(crate) text: String,
+    /// The time, on the view's clock, it ends.
+    pub(crate) until: u64,
+    /// The session whose news it tells, which takes it along if it stops.
+    pub(crate) about: Option<Path>,
 }
 
 /// A session's status as the hub's subscription sent it.
@@ -592,7 +608,43 @@ impl Model {
             woken: None,
             summaries: BTreeMap::new(),
             fetching: Vec::new(),
+            flashes: BTreeMap::new(),
+            toast: None,
+            user_home: None,
         }
+    }
+
+    /// The model with `home` as the user's home folder, which a toast shows
+    /// as `~`; the edges read it, since the logic reads no environment.
+    pub fn with_user_home(mut self, home: Option<String>) -> Model {
+        self.user_home = home.filter(|h| !h.is_empty() && h != "/");
+        self
+    }
+
+    /// `folder` as a toast says it: under the user's home folder, from `~`.
+    pub(crate) fn tilde(&self, folder: &Folder) -> String {
+        let text = folder.as_path().display().to_string();
+        let Some(home) = &self.user_home else {
+            return text;
+        };
+        match text.strip_prefix(home.trim_end_matches('/')) {
+            Some("") => "~".to_string(),
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => text,
+        }
+    }
+
+    /// The toast's text, until it ends.
+    pub fn toast(&self) -> Option<&str> {
+        let toast = self.toast.as_ref().filter(|t| t.until > self.now)?;
+        Some(&toast.text)
+    }
+
+    /// Whether the panel row of `path` flashes now.
+    pub fn flashing(&self, path: &Path) -> bool {
+        self.flashes
+            .get(path)
+            .is_some_and(|until| *until > self.now)
     }
 
     /// The view's name.

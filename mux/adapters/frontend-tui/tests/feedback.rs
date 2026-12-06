@@ -472,8 +472,11 @@ fn ticks_are_asked_only_while_something_shown_changes() {
     assert!(effects.contains(&Effect::Draw), "{effects:?}");
     // Only ages: under 5 s, until `now` turns `5s`; under a minute, each
     // second; under an hour, each minute.
+    // First the flash of the change ends, 1.5 s after it.
     let (model, effects) = feed(model, [status("/g/s1", "done"), Input::Tick(250)]);
-    assert_eq!(wakes(&effects), vec![5000 - 125], "{effects:?}");
+    assert_eq!(wakes(&effects), vec![1625 - 250], "{effects:?}");
+    let (model, effects) = feed(model, [Input::Tick(1625)]);
+    assert_eq!(wakes(&effects), vec![5000 - 1500], "{effects:?}");
     let (model, effects) = feed(model, [Input::Tick(5_125)]);
     assert_eq!(wakes(&effects), vec![1000], "{effects:?}");
     let (model, effects) = feed(model, [Input::Tick(60_125)]);
@@ -729,4 +732,311 @@ fn a_late_or_odd_report_answer_is_ignored() {
             "{reply:?}: {effects:?}"
         );
     }
+}
+
+/// The flash's background.
+const FLASHED: ratatui::style::Color = ratatui::style::Color::DarkGray;
+
+/// Whether the name of the panel row `name` has the flash's background.
+fn flashed(model: &Model, name: &str) -> bool {
+    let buf = buffer(model);
+    let y = row_of(&buf, model, name);
+    let at = (0..PANEL)
+        .find(|x| buf[(*x, y)].symbol() == &name[..1])
+        .expect("the name");
+    buf[(at, y)].bg == FLASHED
+}
+
+fn home_at(model: Model, home: &str) -> Model {
+    model.with_user_home(Some(home.to_string()))
+}
+
+/// What workspaces answers a start of `path` labelled by its last segment,
+/// a session of `agent` in `folder`.
+fn started(path: &str, agent: &str, folder: &str) -> Input {
+    let label = p(path).segments().last().expect("a segment").to_string();
+    let command = Command::new("godel").arg("bridge").arg(agent);
+    let process = Process {
+        path: p(path),
+        label: Label::parse(&label).expect("a label"),
+        command: command.clone(),
+        status: Status::Running,
+        kind: Kind::Session,
+        folder: Folder::parse(folder).expect("a folder"),
+    };
+    let op = Op::Start {
+        parent: p(path).parent(),
+        label: Label::parse(&label).expect("a label"),
+        command,
+        kind: Kind::Session,
+        folder: Some(Folder::parse(folder).expect("a folder")),
+        size: None,
+    };
+    let value = serde_json::to_value(process).expect("json");
+    Input::Answer(op, Reply::Value(value))
+}
+
+#[test]
+fn a_state_change_flashes_its_row() {
+    // The first snapshot flashes nothing.
+    let model = working();
+    assert!(!flashed(&model, "s1"));
+    let (model, _) = feed(model, [Input::Tick(1000), status("/g/s1", "done")]);
+    assert!(flashed(&model, "s1"));
+    assert!(!flashed(&model, "s2"));
+    let (model, _) = feed(model, [Input::Tick(2499)]);
+    assert!(flashed(&model, "s1"));
+    let (model, effects) = feed(model, [Input::Tick(2500)]);
+    assert!(!flashed(&model, "s1"));
+    assert!(effects.contains(&Effect::Draw), "{effects:?}");
+    // A repeat is no change.
+    let (model, _) = feed(model, [status("/g/s1", "done")]);
+    assert!(!flashed(&model, "s1"));
+    // A session not in the tab shown flashes too.
+    let (model, _) = feed(model, [status("/h/t1", "waiting")]);
+    assert!(flashed(&model, "t1"));
+}
+
+#[test]
+fn a_flash_alone_asks_a_tick_for_its_end() {
+    // `s2` done two hours before the rest, so its age asks no tick.
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status_at("/g/s1", "idle", 7200),
+            status_at("/g/s2", "done", 0),
+            status_at("/h/t1", "idle", 7200),
+            live(),
+            Input::Tick(1000),
+        ],
+    );
+    let (model, effects) = feed(model, [status("/g/s2", "idle")]);
+    assert!(flashed(&model, "s2"));
+    assert_eq!(
+        *wakes(&effects).last().expect("a wake"),
+        1500,
+        "{effects:?}"
+    );
+    let (_, effects) = feed(model, [Input::Tick(2500)]);
+    assert!(effects.contains(&Effect::Draw), "{effects:?}");
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+}
+
+#[test]
+fn a_new_session_or_project_is_toasted_and_flashed() {
+    let model = home_at(working(), "/home/me");
+    let (model, _) = feed(
+        model,
+        [started("/g/claude-2", "claude", "/home/me/shop-api")],
+    );
+    assert_eq!(
+        model.toast(),
+        Some("started claude-2 \u{b7} claude \u{b7} ~/shop-api")
+    );
+    // Its row flashes once the tree shows it.
+    let (model, _) = feed(model, [session("/g/claude-2")]);
+    assert!(flashed(&model, "claude-2"));
+    // Outside the HOME, the folder whole; the HOME itself is `~`.
+    let (model, _) = feed(working(), [started("/g/pi-1", "pi", "/work")]);
+    assert_eq!(model.toast(), Some("started pi-1 \u{b7} pi \u{b7} /work"));
+    let model = home_at(working(), "/home/me");
+    let (model, _) = feed(model, [started("/g/pi-1", "pi", "/home/me")]);
+    assert_eq!(model.toast(), Some("started pi-1 \u{b7} pi \u{b7} ~"));
+    let (model, _) = feed(model, [started("/g/pi-2", "pi", "/home/meow")]);
+    assert_eq!(
+        model.toast(),
+        Some("started pi-2 \u{b7} pi \u{b7} /home/meow")
+    );
+    // A project made.
+    let label = Label::parse("shop").expect("a label");
+    let shop = Folder::parse("/home/me/shop").expect("a folder");
+    let made = Project {
+        path: p("/s"),
+        label: label.clone(),
+        folder: shop.clone(),
+    };
+    let op = Op::Make {
+        label,
+        folder: shop,
+    };
+    let value = serde_json::to_value(made).expect("json");
+    let (model, _) = feed(model, [Input::Answer(op, Reply::Value(value))]);
+    assert_eq!(model.toast(), Some("made shop \u{b7} ~/shop"));
+    let (model, _) = feed(model, [project("/s", "shop")]);
+    assert!(flashed(&model, "shop"));
+}
+
+#[test]
+fn ending_and_renaming_are_toasted() {
+    let (model, _) = feed(
+        working(),
+        [Input::Answer(
+            Op::End(p("/g/s2")),
+            Reply::Value(Value::Null),
+        )],
+    );
+    assert_eq!(model.toast(), Some("ended s2"));
+    let rename = Op::Rename {
+        path: p("/g/s2"),
+        label: Label::parse("api").expect("a label"),
+    };
+    let (model, _) = feed(
+        model,
+        [Input::Answer(rename.clone(), Reply::Value(Value::Null))],
+    );
+    assert_eq!(model.toast(), Some("renamed to api"));
+    // A refusal toasts nothing: the error says it.
+    let (model, _) = feed(
+        working(),
+        [Input::Answer(rename, Reply::Refused("Unknown".into()))],
+    );
+    assert_eq!(model.toast(), None);
+    assert!(model.error().is_some());
+}
+
+#[test]
+fn a_session_not_drawn_in_the_tab_shown_toasts_its_news() {
+    let (model, effects) = feed(working(), [status_at("/h/t1", "waiting", 0)]);
+    assert_eq!(model.toast(), Some("t1 asks: Bash"));
+    // The nudge stays as it was.
+    assert!(
+        effects.contains(&Effect::Notify("home/t1: needs you".into())),
+        "{effects:?}"
+    );
+    let (model, _) = feed(model, [status_at("/h/t1", "done", 1)]);
+    assert_eq!(model.toast(), Some("t1 finished"));
+    let (model, _) = feed(model, [status_at("/h/t1", "failed", 2)]);
+    assert_eq!(model.toast(), Some("t1 failed"));
+    // A session in the tab shown not drawn as a pane toasts too.
+    let (model, _) = feed(model, [status_at("/g/s2", "done", 3)]);
+    assert_eq!(model.toast(), Some("s2 finished"));
+    // One drawn there does not.
+    let (model, _) = feed(working(), [status("/g/s1", "done")]);
+    assert_eq!(model.toast(), None);
+    // As the nudge, once a session and state in 30 s.
+    let (model, _) = feed(
+        working(),
+        [
+            status_at("/h/t1", "done", 0),
+            status_at("/h/t1", "working", 5),
+            Input::Tick(5_000),
+            status_at("/h/t1", "done", 10),
+        ],
+    );
+    assert_eq!(model.toast(), None);
+    // Several in one step: the last wins.
+    let (model, _) = feed(working(), [Input::Lost(Held::Status), Input::Tick(0)]);
+    let (model, _) = feed(model, [Input::Tick(100)]);
+    let (model, _) = feed(
+        model,
+        [
+            status("/g/s1", "working"),
+            status("/g/s2", "done"),
+            status("/h/t1", "waiting"),
+            live(),
+        ],
+    );
+    assert_eq!(model.toast(), Some("t1 asks: Bash"));
+}
+
+#[test]
+fn an_error_wins_the_foot_over_a_toast() {
+    let rename = Op::Rename {
+        path: p("/g/s2"),
+        label: Label::parse("api").expect("a label"),
+    };
+    let (model, _) = feed(
+        working(),
+        [Input::Answer(rename, Reply::Value(Value::Null))],
+    );
+    let foot = TERM.rows - 1;
+    let buf = buffer(&model);
+    assert!(
+        row_line(&buf, foot).starts_with("renamed to api "),
+        "{:?}",
+        row_line(&buf, foot)
+    );
+    assert_eq!(buf[(0, foot)].fg, ratatui::style::Color::Cyan);
+    // The keys keep the room left, the menu's first.
+    assert!(
+        row_line(&buf, foot).contains(" Ctrl+Space "),
+        "{:?}",
+        row_line(&buf, foot)
+    );
+    let close = Op::Close(p("/x"));
+    let (model, _) = feed(model, [Input::Answer(close, Reply::Failed("boom".into()))]);
+    assert!(model.toast().is_some());
+    let buf = buffer(&model);
+    let line = row_line(&buf, foot);
+    assert!(line.starts_with("close x failed: boom"), "{line:?}");
+    assert!(!line.contains("renamed"), "{line:?}");
+    // In the menu, the foot is the menu's.
+    let (model, _) = feed(
+        working(),
+        [
+            Input::Answer(Op::End(p("/g/s2")), Reply::Value(Value::Null)),
+            Input::Key(PREFIX),
+        ],
+    );
+    let line = row_line(&buffer(&model), foot);
+    assert!(!line.contains("ended"), "{line:?}");
+}
+
+#[test]
+fn a_toast_ends_after_four_seconds() {
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+            live(),
+            Input::Tick(1000),
+        ],
+    );
+    let (model, effects) = feed(
+        model,
+        [Input::Answer(
+            Op::End(p("/g/s2")),
+            Reply::Value(Value::Null),
+        )],
+    );
+    assert_eq!(wakes(&effects), vec![4000], "{effects:?}");
+    let (model, _) = feed(model, [Input::Tick(4999)]);
+    assert_eq!(model.toast(), Some("ended s2"));
+    let (model, effects) = feed(model, [Input::Tick(5000)]);
+    assert_eq!(model.toast(), None);
+    assert!(effects.contains(&Effect::Draw), "{effects:?}");
+    // A newer replaces it, and lasts its own four seconds.
+    let (model, _) = feed(
+        model,
+        [
+            Input::Answer(Op::End(p("/g/s2")), Reply::Value(Value::Null)),
+            Input::Tick(7000),
+            Input::Answer(Op::End(p("/g/s1")), Reply::Value(Value::Null)),
+            Input::Tick(10_999),
+        ],
+    );
+    assert_eq!(model.toast(), Some("ended s1"));
+    let (model, _) = feed(model, [Input::Tick(11_000)]);
+    assert_eq!(model.toast(), None);
+}
+
+#[test]
+fn a_session_that_stops_drops_its_flash_and_toast() {
+    let (model, _) = feed(working(), [status("/h/t1", "done")]);
+    assert_eq!(model.toast(), Some("t1 finished"));
+    assert!(flashed(&model, "t1"));
+    let (model, _) = feed(model, [session_with("/h/t1", Status::Saved)]);
+    assert_eq!(model.toast(), None);
+    assert!(!flashed(&model, "t1"));
+    // Its end's own toast stays.
+    let (model, _) = feed(
+        working(),
+        [
+            Input::Answer(Op::End(p("/h/t1")), Reply::Value(Value::Null)),
+            session_with("/h/t1", Status::Saved),
+        ],
+    );
+    assert_eq!(model.toast(), Some("ended t1"));
 }

@@ -193,12 +193,24 @@ pub fn foot_error(model: &Model) -> Option<&str> {
     }
 }
 
+/// The toast the foot shows: in `Work`, while no error is shown.
+pub fn foot_toast(model: &Model) -> Option<&str> {
+    let work = *model.mode() == Mode::Work && foot_error(model).is_none();
+    work.then(|| model.toast()).flatten()
+}
+
+/// What the foot says at its left that the keys go beside: an error, or
+/// else a toast.
+fn foot_note(model: &Model) -> Option<&str> {
+    foot_error(model).or_else(|| foot_toast(model))
+}
+
 /// The foot's items on a terminal `cols` wide: every item not optional, those
 /// optional that fit after the words of the rest, in order, and the words of as many of the leading ones as there is
 /// room for: from the left edge, or against the right beside an error, a line
 /// or a confirmation.
 pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
-    let room = cols.saturating_sub(foot_error(model).map_or(0, width));
+    let room = cols.saturating_sub(foot_note(model).map_or(0, width));
     let columns =
         |item: &Item, worded| -> u16 { ribbons(item, worded).iter().map(|text| width(text)).sum() };
     let alone = |item: &Item| columns(item, false);
@@ -241,7 +253,7 @@ pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
         .collect();
     let total: u16 = placed.iter().map(|p| p.width).sum();
     let beside =
-        foot_error(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
+        foot_note(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
     let mut x = if beside {
         cols.saturating_sub(total)
     } else {

@@ -1204,3 +1204,51 @@ fn the_panel_with_feedback() {
     assert!(model.panel().folded.contains(&p("/research")));
     insta::assert_snapshot!(shown(&model, 16, 60));
 }
+
+/// A toast at the foot's left, in the accent colour, the keys beside it:
+/// here, a session just started, its row flashing in the panel.
+#[test]
+fn a_toast() {
+    let model = showing(
+        12,
+        80,
+        &["/dev"],
+        vec![project("/dev", "dev"), session("/dev/feature-a")],
+    );
+    let process = Process {
+        path: p("/dev/claude-2"),
+        label: label_of(&p("/dev/claude-2")),
+        command: Command::new("godel").arg("bridge").arg("claude"),
+        status: RUNNING,
+        kind: Kind::Session,
+        folder: Folder::parse("/home/me/shop-api").expect("a folder"),
+    };
+    let start = Op::Start {
+        parent: p("/dev"),
+        label: label_of(&p("/dev/claude-2")),
+        command: process.command.clone(),
+        kind: Kind::Session,
+        folder: Some(process.folder.clone()),
+        size: None,
+    };
+    let value = serde_json::to_value(&process).expect("json");
+    let model = model.with_user_home(Some("/home/me".into()));
+    let model = feed(
+        model,
+        [
+            Input::Answer(start, Reply::Value(value)),
+            session("/dev/claude-2"),
+        ],
+    );
+    assert_eq!(
+        model.toast(),
+        Some("started claude-2 \u{b7} claude \u{b7} ~/shop-api")
+    );
+    let buffer = buffer(&model, 12, 80);
+    assert_eq!(buffer[(0, 11)].fg, Color::Cyan);
+    let y = (1..11)
+        .find(|y| row(&buffer, *y).contains("claude-2"))
+        .expect("its row");
+    assert_eq!(buffer[(6, y)].bg, Color::DarkGray, "{:?}", row(&buffer, y));
+    insta::assert_snapshot!(shown(&model, 12, 80));
+}

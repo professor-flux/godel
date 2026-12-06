@@ -22,7 +22,7 @@ use super::chrome::{MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, 
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
     Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
-    Retry, Selection, Stated, TermSize, Tree, Wait, signed, viewed_arrangement,
+    Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -162,6 +162,8 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         Input::Tick(now) => {
             model.now = now;
             on_tick(&mut model, now, &mut fx);
+            model.flashes.retain(|_, until| *until > now);
+            model.toast.take_if(|toast| toast.until <= now);
             // A wake due is what shows with time: drawn again.
             if model.woken.is_some_and(|due| due <= now) {
                 model.woken = None;
@@ -176,6 +178,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     }
     if !model.news.is_empty() {
         let news = std::mem::take(&mut model.news);
+        toast_news(&mut model, &news);
         fx.push(Effect::Notify(nudge_text(&model, &news)));
     }
     for path in std::mem::take(&mut model.fetching) {
@@ -187,6 +190,62 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     (model, fx)
 }
 
+/// How long a row flashes after it changes, in milliseconds.
+const FLASH_MS: u64 = 1500;
+/// How long a toast shows, in milliseconds.
+const TOAST_MS: u64 = 4000;
+
+/// The row of `path` flashes from now.
+fn flash(model: &mut Model, path: &Path) {
+    model
+        .flashes
+        .insert(path.clone(), model.now.saturating_add(FLASH_MS));
+}
+
+/// `text` toasts from now, in place of any toast before; `about` is the
+/// session whose news it is.
+fn toast(model: &mut Model, text: String, about: Option<Path>) {
+    let until = model.now.saturating_add(TOAST_MS);
+    model.toast = Some(Toast { text, until, about });
+}
+
+/// The step's news toasts, as the nudge tells it, but for the sessions drawn
+/// as a pane in the tab shown, which the user sees; of several, the last.
+fn toast_news(model: &mut Model, news: &[(Path, Activity)]) {
+    let drawn = model.layout().map(|l| l.drawn).unwrap_or_default();
+    let told = news
+        .iter()
+        .rev()
+        .find(|(path, _)| !drawn.iter().any(|(d, _)| d == path));
+    let Some((path, activity)) = told else {
+        return;
+    };
+    let name = model.label_of(path);
+    let text = match (activity, model.waiting_on(path)) {
+        (Activity::Waiting, Some(tool)) => format!("{name} asks: {tool}"),
+        (Activity::Done, _) => format!("{name} finished"),
+        (Activity::Failed, _) => format!("{name} failed"),
+        (other, _) => format!("{name} {}", other.words()),
+    };
+    toast(model, text, Some(path.clone()));
+}
+
+/// The toast of a process started: a session's says its agent, the word
+/// after `godel bridge`, and its folder.
+fn started_text(model: &Model, process: &Process) -> String {
+    let label = &process.label;
+    if process.kind != Kind::Session {
+        return format!("started {label}");
+    }
+    let command = &process.command;
+    let agent = match command.args() {
+        [bridge, agent, ..] if command.program() == "godel" && bridge == "bridge" => agent,
+        _ => command.program(),
+    };
+    let folder = model.tilde(&process.folder);
+    format!("started {label} \u{b7} {agent} \u{b7} {folder}")
+}
+
 /// An hour, in milliseconds: an age this old or older changes too seldom
 /// to wake for.
 const HOUR: u64 = 3_600_000;
@@ -196,10 +255,11 @@ const HOUR: u64 = 3_600_000;
 /// age's text changes, if under an hour; none while nothing shown does. A
 /// row is shown while the panel is and the row is among its lines that fit.
 pub(crate) fn wake_after(model: &Model) -> Option<u64> {
+    let ends = |until: u64| until.saturating_sub(model.now);
+    let mut soonest: Option<u64> = model.toast.as_ref().map(|t| t.until).map(ends);
     if model.panel_width() == 0 {
-        return None;
+        return soonest.filter(|ms| *ms > 0);
     }
-    let mut soonest: Option<u64> = None;
     for line in panel_rows(model) {
         let PanelLine::Row(path, _) = line else {
             continue;
@@ -210,6 +270,7 @@ pub(crate) fn wake_after(model: &Model) -> Option<u64> {
                     .rollup(&path)
                     .is_some_and(|(a, _)| a == Activity::Working);
         let ages = model.activity(&path).is_some_and(|a| a != Activity::Idle);
+        let flash = model.flashes.get(&path).copied().map(ends);
         let ms = if spins {
             Some(mux::SPIN_MS)
         } else if ages {
@@ -224,12 +285,14 @@ pub(crate) fn wake_after(model: &Model) -> Option<u64> {
         } else {
             None
         };
-        soonest = match (soonest, ms) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        };
+        for ms in [ms, flash] {
+            soonest = match (soonest, ms) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
     }
-    soonest
+    soonest.filter(|ms| *ms > 0)
 }
 
 /// Asks for a tick when something shown changes with time, unless a wake
@@ -1194,10 +1257,11 @@ fn runs_again(old: Option<&Process>, new: &Process) -> bool {
         && old.is_some_and(|o| matches!(o.status, Status::Exited(_) | Status::Saved))
 }
 
-/// What was pending, if the tree now shows it.
+/// What was pending, if the tree now shows it: its row flashes.
 fn arrive(model: &mut Model) {
-    if model.pending.as_ref().is_some_and(|p| model.tree.holds(p)) {
-        model.arrived = model.pending.take();
+    if let Some(path) = model.pending.take_if(|p| model.tree.holds(p)) {
+        flash(model, &path);
+        model.arrived = Some(path);
     }
 }
 
@@ -1321,18 +1385,33 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             // there, and a session is seated in its project's, which shows.
             // None: the call made nothing.
             let made = match &op {
-                Op::Start { kind, .. } => Some(
-                    serde_json::from_value::<Process>(value.clone())
-                        .map(|p| (p.path, (*kind == Kind::Session).then_some(Made::Session))),
-                ),
-                Op::Make { .. } => Some(
-                    serde_json::from_value::<Project>(value.clone())
-                        .map(|p| (p.path, Some(Made::Project))),
-                ),
+                Op::Start { kind, .. } => {
+                    Some(serde_json::from_value::<Process>(value.clone()).map(|p| {
+                        let text = started_text(model, &p);
+                        (
+                            p.path,
+                            (*kind == Kind::Session).then_some(Made::Session),
+                            text,
+                        )
+                    }))
+                }
+                Op::Make { .. } => {
+                    Some(serde_json::from_value::<Project>(value.clone()).map(|p| {
+                        let folder = model.tilde(&p.folder);
+                        let text = format!("made {} \u{b7} {folder}", p.label);
+                        (p.path, Some(Made::Project), text)
+                    }))
+                }
                 _ => None,
             };
+            match &op {
+                Op::End(path) => toast(model, format!("ended {}", model.label_of(path)), None),
+                Op::Rename { label, .. } => toast(model, format!("renamed to {label}"), None),
+                _ => {}
+            }
             match made {
-                Some(Ok((path, made))) => {
+                Some(Ok((path, made, text))) => {
+                    toast(model, text, None);
                     match made {
                         Some(Made::Project) => show(model, path.clone(), fx),
                         Some(Made::Session) => {
@@ -1867,6 +1946,9 @@ fn moved(
 ) {
     let activity = new.map(|(a, _)| a);
     if old != activity {
+        if news && activity.is_some() {
+            flash(model, path);
+        }
         model.unseen.remove(path);
         model.owed.remove(path);
         match activity {
@@ -1932,6 +2014,8 @@ fn settle_statuses(model: &mut Model) {
         model.changed.remove(path);
         model.waiting.remove(path);
         model.summaries.remove(path);
+        model.flashes.remove(path);
+        model.toast.take_if(|t| t.about.as_ref() == Some(path));
         model.nudged.retain(|(p, _), _| p != path);
     }
     let due: Vec<(Path, hub::Time)> = (model.owed.iter())
