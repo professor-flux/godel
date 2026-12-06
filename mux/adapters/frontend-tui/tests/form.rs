@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use mux_frontend_tui::logic::chrome::{FormRow, agent_spans, form_rect, form_rows};
+use mux_frontend_tui::logic::form::picked_row;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -764,6 +765,32 @@ fn the_folder_picked_stays_as_the_list_changes() {
     assert_eq!(listed(&model), owned(&["/srv", "/srv/x"]));
     let (_, effects) = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(started_in(&effects), Some("/srv/x".into()));
+}
+
+/// A folder picked that the list no longer shows, as its session ended, is
+/// not swapped for another: no row is lit, a key in another field keeps the
+/// pick, and Enter starts nothing, says it is gone and clears the pick.
+#[test]
+fn a_folder_picked_that_goes_starts_nothing() {
+    let (model, _) = feed(with_known(), to_folder());
+    let (model, _) = feed(model, [code(KeyCode::Down), code(KeyCode::Down)]);
+    let form = model.form().expect("a form");
+    assert_eq!(form.picked.as_deref(), Some("/work/x"));
+    let gone = Input::Watched(Event::Ended(p("/h/k2")));
+    let (model, _) = feed(model, [gone, code(KeyCode::Tab), key('x')]);
+    assert!(!listed(&model).contains(&"/work/x".to_string()));
+    let form = model.form().expect("a form");
+    assert_eq!(
+        (form.picked.as_deref(), picked_row(&model, form)),
+        (Some("/work/x"), None)
+    );
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    let form = model.form().expect("the form stays");
+    assert_eq!(
+        (form.error.as_deref(), form.picked.as_deref()),
+        (Some("/work/x is gone: pick another"), None)
+    );
 }
 
 /// Enter on a path typed whose folder's listing has not answered says so in

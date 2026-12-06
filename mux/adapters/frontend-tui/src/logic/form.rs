@@ -307,13 +307,14 @@ pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
 }
 
 /// The row of `choices` Enter makes in, and the list lights: the folder
-/// picked while it is listed; else, for a path typed, that path when it is
-/// listed, and none when it is not, so a folder that only starts with it is
-/// never made in unpicked; else the first.
+/// picked, none when it is no longer listed, so another is never made in in
+/// its place; else, for a path typed, that path when it is listed, and none
+/// when it is not, so a folder that only starts with it is never made in
+/// unpicked; else the first.
 fn row_in(model: &Model, form: &Form, choices: &[Choice]) -> Option<usize> {
     let at = |path: &str| choices.iter().position(|c| c.path == path);
-    if let Some(row) = form.picked.as_deref().and_then(at) {
-        return Some(row);
+    if let Some(picked) = &form.picked {
+        return at(picked);
     }
     match typed(model, form) {
         Typed::Path(path) => at(&normal(&path.display().to_string())),
@@ -441,14 +442,9 @@ fn lettered(model: &Model, agent: Agent, letter: char) -> Agent {
     }
 }
 
-/// The form with the choice picked in the list, and its name following
-/// what it follows unless typed: a session's its agent, a project's the
-/// last part of its folder.
+/// The form with its name following what it follows unless typed: a
+/// session's its agent, a project's the last part of its folder.
 pub(crate) fn settle(model: &Model, mut form: Form) -> Form {
-    let choices = folder_choices(model, &form);
-    if (form.picked.as_ref()).is_some_and(|p| !choices.iter().any(|c| &c.path == p)) {
-        form.picked = None;
-    }
     if form.named {
         return form;
     }
@@ -640,7 +636,9 @@ fn enter(model: &Model, mut form: Form) -> Outcome {
     }
     let Some(folder) = target(model, &form).and_then(|t| Folder::parse(t).ok()) else {
         let path = matches!(typed(model, &form), Typed::Path(..));
-        if path && matches!(form.listing, Listing::Asked(..)) {
+        if let Some(gone) = form.picked.take() {
+            form.error = Some(format!("{gone} is gone: pick another"));
+        } else if path && matches!(form.listing, Listing::Asked(..)) {
             form.error = Some(LOOKING.to_string());
         } else if path && !folder_missing(model, &form) {
             let typed = form.folder.trim();
