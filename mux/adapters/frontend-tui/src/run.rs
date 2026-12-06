@@ -146,6 +146,11 @@ pub async fn edges<W: Write>(
             let wait = due.unwrap_or_else(Instant::now);
             tokio::select! {
                 Some(arrived) = inputs.recv() => match calls.admit(arrived) {
+                    // The clock first, so a change heard is timed now.
+                    Some(heard @ Input::Heard(_)) => {
+                        ticks.push_back(heard);
+                        Input::Tick(now())
+                    }
                     Some(input) => input,
                     None => continue,
                 },

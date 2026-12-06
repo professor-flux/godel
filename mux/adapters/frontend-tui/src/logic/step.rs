@@ -22,7 +22,7 @@ use super::chrome::{MENU_ITEMS, Press, Spot, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::model::{
     Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
-    Retry, Selection, TermSize, Tree, Wait, viewed_arrangement,
+    Retry, Selection, Stated, TermSize, Tree, Wait, signed, viewed_arrangement,
 };
 
 /// godel's own words: the parts' names and its commands', which no view takes.
@@ -160,6 +160,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
             return (model, fx);
         }
         Input::Tick(now) => {
+            model.now = now;
             on_tick(&mut model, now, &mut fx);
             return (model, fx);
         }
@@ -1680,7 +1681,11 @@ fn on_heard(model: &mut Model, event: hub::Event) {
     let (owner, heard) = match event {
         hub::Event::Published { topic, entry } if is_status(&topic) => (
             topic.owner,
-            Activity::read(&entry.value).map(|a| (a, entry.time)),
+            Activity::read(&entry.value).map(|activity| Stated {
+                activity,
+                time: entry.time,
+                waiting_on: Activity::waiting_on(&entry.value),
+            }),
         ),
         hub::Event::Removed { topic, .. } if is_status(&topic) => (topic.owner, None),
         hub::Event::Live(_) => {
@@ -1694,9 +1699,14 @@ fn on_heard(model: &mut Model, event: hub::Event) {
             let owners: BTreeSet<&Path> = held.keys().chain(heard.keys()).collect();
             for owner in owners {
                 let old = held.get(owner).copied();
-                moved(model, owner, old, heard.get(owner).copied(), news);
+                let new = heard.get(owner).map(|s| (s.activity, s.time));
+                moved(model, owner, old, new, news);
             }
-            model.activities = heard.into_iter().map(|(p, (a, _))| (p, a)).collect();
+            age_snapshot(model, &held, &heard);
+            model.waiting = (heard.iter())
+                .filter_map(|(p, s)| Some((p.clone(), s.waiting_on.clone()?)))
+                .collect();
+            model.activities = heard.into_iter().map(|(p, s)| (p, s.activity)).collect();
             settle_statuses(model);
             return;
         }
@@ -1710,12 +1720,45 @@ fn on_heard(model: &mut Model, event: hub::Event) {
         return;
     }
     let old = model.activities.get(&owner).copied();
-    moved(model, &owner, old, heard, true);
+    moved(
+        model,
+        &owner,
+        old,
+        heard.as_ref().map(|s| (s.activity, s.time)),
+        true,
+    );
+    match heard.as_ref().and_then(|s| s.waiting_on.clone()) {
+        Some(tool) => model.waiting.insert(owner.clone(), tool),
+        None => model.waiting.remove(&owner),
+    };
     match heard {
-        Some((activity, _)) => model.activities.insert(owner, activity),
+        Some(stated) => model.activities.insert(owner, stated.activity),
         None => model.activities.remove(&owner),
     };
     settle_statuses(model);
+}
+
+/// The ages a snapshot gives, the view's clock and the hub's never compared:
+/// each session whose activity it changes, or first gives, changed as much
+/// before now as its hub time is before the newest in the snapshot; one it
+/// leaves as it was keeps its age, and one it lacks has none.
+fn age_snapshot(
+    model: &mut Model,
+    held: &std::collections::BTreeMap<Path, Activity>,
+    heard: &std::collections::BTreeMap<Path, Stated>,
+) {
+    let newest = heard.values().map(|s| s.time.0).max().unwrap_or(0);
+    let now = signed(model.now);
+    model.changed.retain(|path, _| heard.contains_key(path));
+    for (path, stated) in heard {
+        if held.get(path) == Some(&stated.activity) && model.changed.contains_key(path) {
+            continue;
+        }
+        let older = newest.saturating_sub(stated.time.0) / 1_000_000;
+        model
+            .changed
+            .insert(path.clone(), now.saturating_sub(older));
+    }
 }
 
 /// The session at `path` went from `old` to `new`, heard at the hub's time
@@ -1733,6 +1776,10 @@ fn moved(
     if old != activity {
         model.unseen.remove(path);
         model.owed.remove(path);
+        match activity {
+            Some(_) => model.changed.insert(path.clone(), signed(model.now)),
+            None => model.changed.remove(path),
+        };
     }
     let Some((activity, time)) = new.filter(|_| news && is_news(old, activity)) else {
         return;
@@ -1786,6 +1833,8 @@ fn settle_statuses(model: &mut Model) {
         model.activities.remove(path);
         model.unseen.remove(path);
         model.owed.remove(path);
+        model.changed.remove(path);
+        model.waiting.remove(path);
         model.nudged.retain(|(p, _), _| p != path);
     }
     let due: Vec<(Path, hub::Time)> = (model.owed.iter())

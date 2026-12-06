@@ -33,6 +33,15 @@ impl Activity {
         }
     }
 
+    /// The tool a waiting status says the session waits on: its
+    /// `waiting_on`; none for any other state, or when it names none.
+    pub fn waiting_on(status: &Value) -> Option<String> {
+        if Activity::read(status)? != Activity::Waiting {
+            return None;
+        }
+        Some(status.get("waiting_on")?.as_str()?.to_string())
+    }
+
     /// Its mark: one character, its own, read without colour.
     pub fn glyph(self) -> &'static str {
         match self {

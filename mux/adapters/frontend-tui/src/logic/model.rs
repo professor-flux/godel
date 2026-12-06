@@ -490,9 +490,9 @@ pub struct Model {
     /// The sessions the tree showed running when the statuses were last
     /// settled; one that leaves it has stopped.
     pub(crate) running: BTreeSet<Path>,
-    /// The activities a subscription is sending, each with the hub's time of
-    /// it, until it is `Live`; none while it is live.
-    pub(crate) hearing: Option<BTreeMap<Path, (Activity, hub::Time)>>,
+    /// The statuses a subscription is sending, until it is `Live`; none
+    /// while it is live.
+    pub(crate) hearing: Option<BTreeMap<Path, Stated>>,
     /// Whether a subscription has been live: its first snapshot is no news.
     pub(crate) listened: bool,
     /// The sessions whose done or failed came while the user was not looking
@@ -505,6 +505,28 @@ pub struct Model {
     pub(crate) nudged: BTreeMap<(Path, Activity), hub::Time>,
     /// The news this step heard, nudged once at its end.
     pub(crate) news: Vec<(Path, Activity)>,
+    /// The view's clock, in milliseconds: the last `Input::Tick`'s.
+    pub(crate) now: u64,
+    /// When, on the view's clock, each session's activity last changed; it
+    /// may be before the clock began, for one aged from the first snapshot.
+    pub(crate) changed: BTreeMap<Path, i64>,
+    /// The tool each waiting session waits on, when its status names one.
+    pub(crate) waiting: BTreeMap<Path, String>,
+}
+
+/// A session's status as the hub's subscription sent it.
+#[derive(Clone, Debug)]
+pub(crate) struct Stated {
+    pub(crate) activity: Activity,
+    /// The hub's time of it.
+    pub(crate) time: hub::Time,
+    /// The tool it waits on, when it is waiting and names one.
+    pub(crate) waiting_on: Option<String>,
+}
+
+/// `ms` on the view's clock as a signed time, to compare with `changed`.
+pub(crate) fn signed(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
 }
 
 impl Model {
@@ -553,6 +575,9 @@ impl Model {
             owed: BTreeMap::new(),
             nudged: BTreeMap::new(),
             news: Vec::new(),
+            now: 0,
+            changed: BTreeMap::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -771,6 +796,28 @@ impl Model {
             return None;
         }
         self.activities.get(path).copied()
+    }
+
+    /// The view's clock, in milliseconds: the time the last `Input::Tick`
+    /// brought.
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// How long ago, in milliseconds on the view's clock, the activity of
+    /// the session at `path` last changed; none while it has no activity.
+    pub fn age(&self, path: &Path) -> Option<u64> {
+        self.activity(path)?;
+        let changed = *self.changed.get(path)?;
+        Some(u64::try_from(signed(self.now).saturating_sub(changed)).unwrap_or(0))
+    }
+
+    /// The tool the session at `path` waits on, while it is waiting and its
+    /// status names one.
+    pub fn waiting_on(&self, path: &Path) -> Option<&str> {
+        (self.activity(path)? == Activity::Waiting)
+            .then(|| self.waiting.get(path).map(String::as_str))
+            .flatten()
     }
 
     /// Whether the session at `path` is done or failed, and the user has not

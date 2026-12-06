@@ -119,3 +119,15 @@ fn only_a_move_into_a_call_is_news() {
     assert!(!is_news(Some(Waiting), Some(Waiting)));
     assert!(!is_news(Some(Done), None));
 }
+
+#[test]
+fn a_waiting_status_names_the_tool_it_waits_on() {
+    let waiting = json!({"state": "waiting", "waiting_on": "Bash", "worked": true});
+    assert_eq!(Activity::waiting_on(&waiting), Some("Bash".to_string()));
+    // Only a waiting one, and only a name that is text.
+    let working = json!({"state": "working", "waiting_on": "Bash"});
+    assert_eq!(Activity::waiting_on(&working), None);
+    assert_eq!(Activity::waiting_on(&json!({"state": "waiting"})), None);
+    let odd = json!({"state": "waiting", "waiting_on": 3});
+    assert_eq!(Activity::waiting_on(&odd), None);
+}

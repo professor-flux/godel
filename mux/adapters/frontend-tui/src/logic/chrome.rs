@@ -338,6 +338,20 @@ pub fn panel_rows(model: &Model) -> Vec<PanelLine> {
     lines.into_iter().skip(top).take(height).collect()
 }
 
+/// An age in milliseconds as a chat list says it: `now` under 5 s, then
+/// whole seconds, minutes, hours or days, each floored, as `45s`, `2m`, `3h`
+/// or `2d`.
+pub fn age_text(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        0..5 => "now".to_string(),
+        5..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
 /// The columns of the fold mark of a panel row `depth` deep: two a level in,
 /// and two wide; the row's name follows it.
 pub fn fold_mark(depth: usize) -> Range<u16> {
