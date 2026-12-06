@@ -2,12 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use mux_frontend_tui::logic::chrome::{FormRow, agent_spans, form_rect, form_rows};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::{Position, Rect};
 use std::path::PathBuf;
 
 use mux_frontend_tui::{
-    Agent, Choice, Effect, FormField, FormKind, Input, Mode, Model, Op, PREFIX, TermSize, expand,
-    folder_choices, folder_missing, session_name, start, step,
+    Agent, Choice, Effect, FormField, FormKind, Input, Mode, Model, Op, PREFIX, TermSize, draw,
+    expand, folder_choices, folder_missing, session_name, start, step,
 };
 use wire::Path;
 use workspaces::{Command, Event, Folder, Kind, Label, Process, Project, Status};
@@ -739,4 +744,147 @@ fn after_a_project_is_made_a_session_is_offered() {
     assert_eq!(model.mode(), &Mode::Prefix);
     let (model, _) = feed(at_root(), [project("/q8", "other", "/srv")]);
     assert_eq!(model.mode(), &Mode::Work);
+}
+
+/// A press of the left button at (`column`, `row`).
+fn click(column: u16, row: u16) -> Input {
+    Input::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+fn drawn(model: &Model, size: TermSize) -> (Buffer, Option<Position>) {
+    let mut terminal = Terminal::new(TestBackend::new(size.cols, size.rows)).expect("a terminal");
+    terminal.hide_cursor().expect("hidden");
+    terminal.draw(|frame| draw(model, frame)).expect("a draw");
+    let at = terminal.get_cursor_position().expect("a cursor");
+    let shown = terminal.backend().cursor_visible().then_some(at);
+    (terminal.backend().buffer().clone(), shown)
+}
+
+/// The row of the form that shows `row`.
+fn row_of(model: &Model, row: &FormRow) -> u16 {
+    form_rows(model)
+        .into_iter()
+        .find(|(_, r)| r == row)
+        .map(|(y, _)| y)
+        .expect("a row")
+}
+
+#[test]
+fn the_form_fits_a_small_terminal() {
+    let small = TermSize { rows: 9, cols: 36 };
+    for (rows, cols) in (1..=14u16).flat_map(|r| (1..=70u16).map(move |c| (r, c))) {
+        let size = TermSize { rows, cols };
+        let mut model = with_known();
+        model = feed(model, [Input::Resized(size)]).0;
+        let (model, _) = feed(model, to_folder());
+        let rect = form_rect(&model);
+        let screen = Rect::new(0, 0, cols, rows);
+        assert_eq!(rect.intersection(screen), rect, "{size:?}: {rect:?}");
+        // Inside its border, at most 8 list rows, as many as fit.
+        let rows_in = form_rows(&model);
+        let listed = rows_in
+            .iter()
+            .filter(|(_, r)| matches!(r, FormRow::Choice(_)))
+            .count();
+        assert!(listed <= 8);
+        for (y, _) in &rows_in {
+            assert!(
+                *y > rect.y && *y + 1 < rect.y + rect.height,
+                "{size:?}: {y} in {rect:?}"
+            );
+        }
+        // Drawn only inside the box: the rest is as with the form gone,
+        // but the foot, which names the form's keys.
+        let (with, _) = drawn(&model, size);
+        let (gone, _) = drawn(&feed(model, [code(KeyCode::Esc)]).0, size);
+        for (x, y) in (0..rows.saturating_sub(1)).flat_map(|y| (0..cols).map(move |x| (x, y))) {
+            if !rect.contains(Position::new(x, y)) {
+                assert_eq!(with[(x, y)], gone[(x, y)], "{size:?} at {x},{y}");
+            }
+        }
+        if size == small {
+            assert_eq!(rect.width, 32, "the screen less 4");
+            assert!((1..4).contains(&listed), "fewer rows: {listed}");
+        }
+    }
+    // On a terminal with room, 60 wide, centred, every row its own.
+    let (model, _) = feed(with_known(), to_folder());
+    let rect = form_rect(&model);
+    assert_eq!((rect.x, rect.width), (10, 60));
+    assert_eq!(rect.height, 2 + 3 + 4, "three fields and four folders");
+}
+
+#[test]
+fn a_click_picks_an_agent_or_a_folder_and_outside_cancels() {
+    let (model, _) = feed(with_known(), [prefix(), key('a')]);
+    let spans = agent_spans(&model);
+    assert_eq!(spans.len(), 4);
+    let (codex, x, _) = spans[3];
+    assert_eq!(codex.name(), "codex");
+    let y = row_of(&model, &FormRow::Agents);
+    let (model, effects) = feed(model, [click(x + 1, y)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(offered(&model), "codex");
+    assert_eq!(model.form().expect("a form").name, "codex-1");
+    // An agent not found is not picked.
+    let model = model.with_agents_found(agents(&["codex", "claude"]));
+    let (pi, x, _) = agent_spans(&model)[1];
+    assert_eq!(pi.name(), "pi");
+    let (model, _) = feed(model, [click(x, y)]);
+    assert_eq!(offered(&model), "codex");
+    // A field's row moves to it, and the list shows under the folder's.
+    let y = row_of(&model, &FormRow::Field(FormField::Folder));
+    let (model, _) = feed(model, [click(30, y)]);
+    assert_eq!(model.form().expect("a form").at, FormField::Folder);
+    let y = row_of(&model, &FormRow::Choice(2));
+    let (model, _) = feed(model, [click(30, y)]);
+    let form = model.form().expect("a form");
+    assert_eq!((form.at, form.picked), (FormField::Folder, 2));
+    let y = row_of(&model, &FormRow::Field(FormField::Name));
+    let (model, _) = feed(model, [click(30, y)]);
+    assert_eq!(model.form().expect("a form").at, FormField::Name);
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/work/x".into()));
+    // Outside the box, on a tab or a pane, cancels.
+    let (model, _) = feed(with_known(), [prefix(), key('a')]);
+    let rect = form_rect(&model);
+    let (model, effects) = feed(model, [click(rect.x - 1, rect.y + 1)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(model.mode(), &Mode::Work);
+}
+
+#[test]
+fn the_cursor_sits_in_the_field_at_hand() {
+    let (model, _) = feed(with_known(), [prefix(), key('a')]);
+    let (_, cursor) = drawn(&model, TERM);
+    assert_eq!(cursor, None, "none at the agent, which is picked");
+    let (model, _) = feed(model, [code(KeyCode::Tab), key('/'), key('w')]);
+    let (buffer, cursor) = drawn(&model, TERM);
+    let y = row_of(&model, &FormRow::Field(FormField::Folder));
+    let at = cursor.expect("a cursor");
+    assert_eq!(at.y, y);
+    let before: String = (at.x - 2..at.x)
+        .map(|x| buffer[(x, y)].symbol().to_string())
+        .collect();
+    assert_eq!(before, "/w");
+    // Tab completes `/w` to `/work`, the part both folders known share; the
+    // next goes to the name.
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(model.form().expect("a form").folder, "/work");
+    let (model, _) = feed(model, [code(KeyCode::Tab)]);
+    let (buffer, cursor) = drawn(&model, TERM);
+    let y = row_of(&model, &FormRow::Field(FormField::Name));
+    let at = cursor.expect("a cursor");
+    assert_eq!(at.y, y);
+    let name = model.form().expect("a form").name.clone();
+    let width = u16::try_from(name.len()).expect("short");
+    let before: String = (at.x - width..at.x)
+        .map(|x| buffer[(x, y)].symbol().to_string())
+        .collect();
+    assert_eq!(before, name);
 }

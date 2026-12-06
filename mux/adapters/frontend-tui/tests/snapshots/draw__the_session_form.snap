@@ -1,0 +1,31 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+assertion_line: 1297
+expression: "shown(&model, 24, 80)"
+---
+" main   dev   web   /                                                           "
+"  /                    │                                                        "
+"▾ dev                  │                                                        "
+"    ◆ claude-1         │                                                        "
+"  web                  │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"          ┌ new session in dev ──────────────────────────────────────┐          "
+"          │ agent   claude  pi not found  opencode not found  codex  │          "
+"          │ folder  type to filter, or a path                        │          "
+"          │         ~/demo/shop-api                        (project) │          "
+"          │         ~/Repos/shop-web                                 │          "
+"          │         ~/Repos/godel                             (here) │          "
+"          │ name    claude-2                                         │          "
+"          └ ⏎ start · Tab next field · Esc ──────────────────────────┘          "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                                     Enter  start  Tab  next field  Esc  cancel "
+
+cursor: 20,10

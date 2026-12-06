@@ -18,9 +18,9 @@ use workspaces::{
     Refused, Size, Status,
 };
 
-use super::chrome::{MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
+use super::chrome::{FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
-use super::form::{self, Outcome};
+use super::form::{self, FormField, Outcome};
 use super::model::{
     Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
     Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
@@ -568,14 +568,14 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
 
 /// A press at `at`: of the left button anywhere, or of another on a pane,
 /// where only the left selects. While a line or a confirmation waits, only
-/// the foot answers.
+/// the foot answers; while a form is open, the foot and the form do, and a
+/// press anywhere else cancels it.
 fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
-    let waiting = matches!(
-        model.mode,
-        Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
-    );
+    let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
     match at {
         Spot::Foot(press) => pressed(model, press, fx),
+        Spot::Form(at) => form_click(model, at),
+        _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
         Spot::Tab(tab) => {
             model.mode = Mode::Work;
@@ -644,6 +644,30 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
     }
+}
+
+/// A press in the form's box: on an agent found, it is picked; on a field's
+/// row, the keys go to that field; on a folder listed, it is picked.
+fn form_click(model: &mut Model, at: FormSpot) {
+    let Mode::Form(mut open) = std::mem::replace(&mut model.mode, Mode::Work) else {
+        return;
+    };
+    open.error = None;
+    match at {
+        FormSpot::Agent(agent) => {
+            open.at = FormField::Agent;
+            if model.agent_found(agent) {
+                open.agent = agent;
+            }
+        }
+        FormSpot::Field(field) => open.at = field,
+        FormSpot::Choice(at) => {
+            open.at = FormField::Folder;
+            open.picked = at;
+        }
+        FormSpot::Inside => {}
+    }
+    model.mode = Mode::Form(form::settle(model, open));
 }
 
 /// Whether the mode arranges or sizes the tab shown, so a press on a pane

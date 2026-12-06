@@ -332,7 +332,7 @@ pub(crate) fn project_form(model: &Model) -> Form {
 }
 
 /// The fields of a form of `kind`, in the order Tab moves through them.
-fn fields(kind: &FormKind) -> &'static [FormField] {
+pub(crate) fn fields(kind: &FormKind) -> &'static [FormField] {
     match kind {
         FormKind::Project => &[FormField::Folder, FormField::Name],
         FormKind::Session(_) => &[FormField::Agent, FormField::Folder, FormField::Name],

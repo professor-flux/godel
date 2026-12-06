@@ -373,7 +373,7 @@ fn a_click_lands_on_the_row_drawn_when_the_panel_has_scrolled() {
 
 #[test]
 fn a_line_or_a_confirmation_takes_only_the_foot() {
-    let model = feed(two_panes(), [Input::Key(PREFIX), code(KeyCode::Char('w'))]);
+    let model = feed(two_panes(), [Input::Key(PREFIX), code(KeyCode::Char('s'))]);
     let waiting = model.mode().clone();
     let model = feed(model, [press(90, 5), press(12, 0), press(8, 3)]);
     assert_eq!(*model.mode(), waiting);

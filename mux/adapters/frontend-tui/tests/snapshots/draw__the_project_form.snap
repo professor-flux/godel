@@ -1,0 +1,31 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+assertion_line: 1328
+expression: "shown(&model, 24, 80)"
+---
+" main   dev   web   /                                                           "
+"  /                    │                                                        "
+"▾ dev                  │                                                        "
+"    ◆ claude-1         │                                                        "
+"  web                  │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"          ┌ new project ─────────────────────────────────────────────┐          "
+"          │ folder  type to filter, or a path                        │          "
+"          │         ~/Repos/godel                             (here) │          "
+"          │         ~/demo/shop-api                                  │          "
+"          │         ~/Repos/shop-web                                 │          "
+"          │ name    godel                          (from the folder) │          "
+"          └ ⏎ make · ↑↓ pick · Tab next field · Esc ─────────────────┘          "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                       │                                                        "
+"                            Enter  make  ↑↓  pick  Tab  next field  Esc  cancel "
+
+cursor: 20,9

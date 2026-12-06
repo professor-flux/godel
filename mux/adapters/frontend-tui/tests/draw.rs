@@ -1245,3 +1245,119 @@ fn a_toast() {
     assert_eq!(buffer[(6, y)].bg, Color::DarkGray, "{:?}", row(&buffer, y));
     insta::assert_snapshot!(shown(&model, 12, 80));
 }
+
+/// A frontend of 24 x 80 opened at `/home/u/Repos/godel`, the user's home
+/// `/home/u`, `claude` and `codex` found on `PATH`, showing project `dev`
+/// in `~/demo/shop-api`, a session in it, and project `web` in
+/// `~/Repos/shop-web`.
+fn for_a_form() -> Model {
+    let at = |path: &str, label: &str, folder: &str| {
+        Input::Watched(Event::Project(Project {
+            path: p(path),
+            label: Label::parse(label).expect("a label"),
+            folder: Folder::parse(folder).expect("a folder"),
+        }))
+    };
+    let (model, _) = start(
+        "main",
+        false,
+        TermSize { rows: 24, cols: 80 },
+        Folder::parse("/home/u/Repos/godel").expect("a folder"),
+    )
+    .expect("a view starts");
+    let model = model
+        .with_user_home(Some("/home/u".into()))
+        .with_agents_found(["claude", "codex"].into_iter().collect());
+    let inputs = [
+        viewed(&["/dev", "/web", "/"]),
+        at("/dev", "dev", "/home/u/demo/shop-api"),
+        at("/web", "web", "/home/u/Repos/shop-web"),
+        Input::Watched(Event::Changed(Process {
+            path: p("/dev/s1"),
+            label: Label::parse("claude-1").expect("a label"),
+            command: Command::new("godel").arg("bridge").arg("claude"),
+            status: RUNNING,
+            kind: Kind::Session,
+            folder: Folder::parse("/home/u/demo/shop-api").expect("a folder"),
+        })),
+        Input::Watched(Event::Live),
+    ];
+    feed(model, inputs)
+}
+
+/// The session form, at its folder: the agents, those not found dim and
+/// said, the list of folders under the field, and the cursor at the end
+/// of the text typed.
+#[test]
+fn the_session_form() {
+    let model = feed(
+        for_a_form(),
+        [Input::Key(PREFIX), key('a'), code(KeyCode::Tab)],
+    );
+    insta::assert_snapshot!("the_session_form", shown(&model, 24, 80));
+    let drawn = buffer(&model, 24, 80);
+    let rect = mux_frontend_tui::logic::chrome::form_rect(&model);
+    // Found inside the box, not in the panel beside it.
+    let cell = |text: &str| {
+        (rect.y..rect.bottom())
+            .flat_map(|y| (rect.x..rect.right()).map(move |x| (x, y)))
+            .find(|(x, y)| {
+                text.chars().enumerate().all(|(i, c)| {
+                    let x = x + u16::try_from(i).expect("short");
+                    x < 80 && drawn[(x, *y)].symbol() == c.to_string()
+                })
+            })
+            .map(|at| &drawn[at])
+            .expect(text)
+    };
+    assert!(
+        cell("claude").modifier.contains(Modifier::REVERSED),
+        "picked"
+    );
+    assert!(cell("pi not found").modifier.contains(Modifier::DIM));
+    assert!(!cell("codex").modifier.contains(Modifier::REVERSED));
+    let folder = cell("folder");
+    assert_eq!(folder.fg, Color::Cyan, "the field at hand");
+    assert!(folder.modifier.contains(Modifier::BOLD));
+    assert_ne!(cell("agent").fg, Color::Cyan);
+}
+
+/// The project form: the folder list first, the view's own folder on top
+/// and picked, and the name from it.
+#[test]
+fn the_project_form() {
+    let model = feed(for_a_form(), [Input::Key(PREFIX), key('w')]);
+    insta::assert_snapshot!("the_project_form", shown(&model, 24, 80));
+}
+
+/// A folder typed that is not there is said in red, and the form's reason
+/// takes the row above its foot.
+#[test]
+fn a_missing_folder_and_a_reason_are_said_in_red() {
+    let mut inputs = vec![Input::Key(PREFIX), key('a'), code(KeyCode::Tab)];
+    inputs.extend("/nope".chars().map(key));
+    inputs.push(Input::Listed {
+        dir: "/".into(),
+        hidden: false,
+        entries: Some(vec!["home".into()]),
+    });
+    let model = feed(for_a_form(), inputs);
+    let text = shown(&model, 24, 80);
+    assert!(text.contains("/nope"), "{text}");
+    assert!(text.contains("not found"), "{text}");
+    let drawn = buffer(&model, 24, 80);
+    let red = (0..24u16)
+        .flat_map(|y| (0..80u16).map(move |x| (x, y)))
+        .any(|at| drawn[at].symbol() == "n" && drawn[at].fg == Color::Red);
+    assert!(red, "{text}");
+    let mut inputs = vec![code(KeyCode::Tab), code(KeyCode::Tab)];
+    inputs.extend((0..8).map(|_| code(KeyCode::Backspace)));
+    inputs.push(code(KeyCode::Enter));
+    let model = feed(feed(for_a_form(), [Input::Key(PREFIX), key('a')]), inputs);
+    let drawn = buffer(&model, 24, 80);
+    let reason = (0..24u16)
+        .map(|y| row(&drawn, y))
+        .find(|line| line.contains("is not a name"))
+        .expect("the reason drawn");
+    assert!(reason.contains('\u{2502}'), "inside the box: {reason}");
+}

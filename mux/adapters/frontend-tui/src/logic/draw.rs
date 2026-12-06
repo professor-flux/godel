@@ -6,15 +6,17 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::{Margin, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Widget};
+use ratatui::widgets::{Block, Clear, Widget};
 use wire::Path;
 use workspaces::Code;
 
 use super::chrome::{
-    OLDER, PanelLine, Placed, cut, detail_at, float_frame, fold_mark, foot, foot_error, foot_toast,
+    FORM_LABEL, FormRow, OLDER, PanelLine, Placed, agent_spans, agent_text, cut, detail_at,
+    float_frame, fold_mark, foot, foot_error, foot_toast, form_rect, form_rows, form_text_x,
     marked_row, not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label,
     tabs, view_label, width,
 };
+use super::form::{Form, FormField, FormKind, folder_choices, folder_missing};
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
@@ -115,10 +117,13 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let style = Style::new().add_modifier(Modifier::REVERSED);
         put(buf, screen, x, 0, &text, style);
     }
-    let takes_keys = matches!(model.mode(), Mode::Work | Mode::Line(..));
+    let takes_keys = matches!(model.mode(), Mode::Work | Mode::Line(..) | Mode::Form(_));
     let line_cursor = foot_line(model, buf, screen);
     if matches!(model.mode(), Mode::Line(..)) {
         cursor = line_cursor;
+    }
+    if let Some(form) = model.form() {
+        cursor = form_box(model, form, buf);
     }
     if let Some((x, y)) = cursor.filter(|_| takes_keys)
         && x < screen.width
@@ -126,6 +131,152 @@ pub fn draw(model: &Model, frame: &mut Frame) {
     {
         frame.set_cursor_position(Position::new(x, y));
     }
+}
+
+/// What the folder field says while it is at hand and nothing is typed.
+const FOLDER_PLACEHOLDER: &str = "type to filter, or a path";
+/// The keys a form's box names on its bottom border.
+const SESSION_FORM_FOOT: &str = " \u{23ce} start \u{b7} Tab next field \u{b7} Esc ";
+const PROJECT_FORM_FOOT: &str =
+    " \u{23ce} make \u{b7} \u{2191}\u{2193} pick \u{b7} Tab next field \u{b7} Esc ";
+
+/// The form's box, over whatever it covers: its title and keys on its
+/// border, a row for each field, the field at hand bold in the accent
+/// colour, the agent picked reversed, one not found dim and said so, the
+/// folders listed under the folder field while it is at hand, the one picked
+/// reversed, a folder not there red, and the form's reason red above its
+/// foot. Returns where the cursor goes: at the end of the text field at hand.
+fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> {
+    let rect = form_rect(model);
+    if rect.is_empty() {
+        return None;
+    }
+    let title = match &form.kind {
+        FormKind::Session(project) => format!(" new session in {} ", model.label_of(project)),
+        FormKind::Project => " new project ".to_string(),
+    };
+    let keys = match &form.kind {
+        FormKind::Session(_) => SESSION_FORM_FOOT,
+        FormKind::Project => PROJECT_FORM_FOOT,
+    };
+    Clear.render(rect, buf);
+    Block::bordered()
+        .border_style(Style::new().fg(ACCENT))
+        .title(Line::from(title).style(Style::new().add_modifier(Modifier::BOLD)))
+        .title_bottom(Line::from(keys).style(Style::new().fg(QUIET)))
+        .render(rect, buf);
+    let inner = rect.inner(Margin::new(1, 1));
+    let x = form_text_x(model);
+    let room = |from: u16| inner.right().saturating_sub(from);
+    let quiet = Style::new().fg(QUIET);
+    let red = Style::new().fg(Color::Red);
+    let label = |buf: &mut Buffer, y: u16, field: FormField, text: &str| {
+        let style = if form.at == field {
+            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        let from = inner.x + 1;
+        let text = cut(text, room(from).min(FORM_LABEL));
+        buf.set_stringn(from, y, text, usize::from(room(from)), style);
+    };
+    // Text at the field's column, cut at the box's inside, and a hint at its
+    // right while there is room for both with a blank between; gives the
+    // column after the text.
+    let field_text = |buf: &mut Buffer, y: u16, text: &str, style: Style, hint: Option<&str>| {
+        let hint_cols = hint.map_or(0, |h| width(h) + 1);
+        let shown = cut(text, room(x).saturating_sub(hint_cols));
+        buf.set_stringn(x, y, &shown, usize::from(room(x)), style);
+        if let Some(hint) = hint
+            && width(hint) < room(x)
+        {
+            let at = inner.right().saturating_sub(width(hint) + 1);
+            let tone = if style.fg == Some(Color::Red) {
+                red
+            } else {
+                quiet
+            };
+            buf.set_stringn(at, y, hint, usize::from(room(at)), tone);
+        }
+        x.saturating_add(width(&shown))
+    };
+    let choices = folder_choices(model, form);
+    let picked = choices.get(form.picked.min(choices.len().saturating_sub(1)));
+    let missing = folder_missing(model, form);
+    let mut cursor = None;
+    for (y, row) in form_rows(model) {
+        match row {
+            FormRow::Agents => {
+                label(buf, y, FormField::Agent, "agent");
+                for (agent, at, cols) in agent_spans(model) {
+                    if at >= inner.right() {
+                        break;
+                    }
+                    let style = if agent == form.agent {
+                        Style::new().add_modifier(Modifier::REVERSED)
+                    } else if model.agent_found(agent) {
+                        Style::new()
+                    } else {
+                        Style::new().add_modifier(Modifier::DIM)
+                    };
+                    let text = cut(&agent_text(model, agent), room(at).min(cols));
+                    buf.set_stringn(at, y, text, usize::from(room(at)), style);
+                }
+            }
+            FormRow::Field(FormField::Folder) => {
+                label(buf, y, FormField::Folder, "folder");
+                // At hand, the row is what filters the list under it, empty
+                // until a key is typed; else it is the folder picked.
+                let at_hand = form.at == FormField::Folder;
+                let (text, hint) = match picked {
+                    _ if at_hand && !form.folder_typed => (String::new(), None),
+                    _ if at_hand => (form.folder.clone(), None),
+                    Some(choice) => (model.tilde_text(&choice.path), choice.hint),
+                    None => (form.folder.clone(), None),
+                };
+                let (style, hint) = if missing {
+                    (red, Some("not found"))
+                } else {
+                    (Style::new(), hint)
+                };
+                let end = field_text(buf, y, &text, style, hint);
+                if at_hand && !form.folder_typed {
+                    let placeholder = cut(FOLDER_PLACEHOLDER, room(x));
+                    buf.set_stringn(x, y, placeholder, usize::from(room(x)), quiet);
+                }
+                if at_hand {
+                    cursor = Some((end, y));
+                }
+            }
+            FormRow::Choice(at) => {
+                let Some(choice) = choices.get(at) else {
+                    continue;
+                };
+                let style = if at == form.picked {
+                    Style::new().add_modifier(Modifier::REVERSED)
+                } else {
+                    Style::new()
+                };
+                field_text(buf, y, &model.tilde_text(&choice.path), style, choice.hint);
+            }
+            FormRow::Field(FormField::Name) => {
+                label(buf, y, FormField::Name, "name");
+                let follows = form.kind == FormKind::Project && !form.named;
+                let hint = follows.then_some("(from the folder)");
+                let end = field_text(buf, y, &form.name, Style::new(), hint);
+                if form.at == FormField::Name {
+                    cursor = Some((end, y));
+                }
+            }
+            FormRow::Field(FormField::Agent) => {}
+            FormRow::Error => {
+                let from = inner.x + 1;
+                let text = cut(form.error.as_deref().unwrap_or_default(), room(from));
+                buf.set_stringn(from, y, text, usize::from(room(from)), red);
+            }
+        }
+    }
+    cursor.filter(|(cx, _)| *cx < inner.right())
 }
 
 /// A drawn process's screen and mark, and its cursor if it is in focus.
