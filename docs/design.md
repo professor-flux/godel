@@ -199,7 +199,9 @@ godel inbox <verb>  the inbox, as the caller: `add <text>` takes an item in and 
                     and a session its project's new ones; `send <item> <path>`
                     sends an item to a project, refused (1) where no project is
                     at the path; `dismiss <item>`; `done <item>` marks the
-                    session's project's item done. A line it cannot read
+                    session's project's item done; `setup telegram` connects
+                    the user's bot and starts its intake; `intake telegram
+                    --config <file>` is that intake. A line it cannot read
                     prints its usage (64) ([inbox](../inbox/docs/design.md))
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start, for claude, pi, opencode, codex or agy, and its moments,

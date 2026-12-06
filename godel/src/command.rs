@@ -41,6 +41,10 @@ commands:
                       put an unsorted item aside
   godel inbox done <item>
                       from a session, mark its project's item done
+  godel inbox setup telegram
+                      connect your Telegram bot and start its intake
+  godel inbox intake telegram --config <file>
+                      the Telegram intake, as the process setup starts
   godel install       install this binary's daemon as your service, or upgrade it
   godel install claude [--remove]
                       install godel's hooks into Claude Code's settings, or remove them

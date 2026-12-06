@@ -10,6 +10,13 @@ allow = ["MIT", "MIT-0", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-
 crate = "option-ext"
 allow = ["MPL-2.0"]
 
+# webpki-root-certs, which reqwest's rustls verifier uses, is
+# CDLA-Permissive-2.0: a permissive data licence over Mozilla's root
+# certificates, with no condition on the code that uses them.
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [licenses.private]
 ignore = true
 

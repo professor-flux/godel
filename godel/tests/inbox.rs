@@ -252,3 +252,20 @@ impl Home {
         process["path"].as_str().unwrap().to_owned()
     }
 }
+
+#[test]
+fn the_intake_runs_only_as_a_godel_process_with_its_config() {
+    let home = Home::started();
+    let config = home.dir.path().join("telegram.json");
+    let config = config.to_str().unwrap();
+    let words = ["inbox", "intake", "telegram", "--config", config];
+    let as_root = home.godel(&words);
+    assert_eq!(code(&as_root), Some(1), "{as_root:?}");
+    assert!(
+        err(&as_root).contains("run me as a godel process: godel inbox setup telegram"),
+        "{as_root:?}"
+    );
+    let missing = home.as_path("/a1b2c3d4", &words);
+    assert_eq!(code(&missing), Some(1), "{missing:?}");
+    assert!(err(&missing).contains("no config file"), "{missing:?}");
+}

@@ -1,14 +1,17 @@
 //! `godel inbox`: add an item, list what waits, send it to a project, and
-//! dismiss it or mark it done.
+//! dismiss it or mark it done; set up and run the Telegram intake.
 
-use std::io::Write as _;
+use std::future::Future;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use inbox::{Error, Intake, Item, ItemId, Source, Topics};
+use inbox::{Error, Failed, Held, Intake, Item, ItemId, Source, Topics};
+use inbox_intake_telegram::{Bot, BotError, HttpBot, Token, read_update};
 use inbox_topics_hub::HubTopics;
 use serde_json::{Value, json};
-use wire::{Build, Name, Path};
+use wire::{Build, Name, Path, Topic};
 use wire_rpc_socket::{Client, socket_path};
 use workspaces::Event;
 
@@ -16,7 +19,13 @@ use crate::command::{self, FAILED, REFUSED, USAGE};
 use crate::random::random;
 
 /// What `godel inbox` prints for a command line it cannot read.
-const USAGE_TEXT: &str = "usage: godel inbox add <text> | godel inbox list [--json] | godel inbox send <item> <path> | godel inbox dismiss <item> | godel inbox done <item>";
+const USAGE_TEXT: &str = "usage: godel inbox add <text> | godel inbox list [--json] | godel inbox send <item> <path> | godel inbox dismiss <item> | godel inbox done <item> | godel inbox setup telegram | godel inbox intake telegram --config <file>";
+
+/// Where `setup telegram` writes the bot's config, below the home folder.
+const CONFIG: &str = ".config/godel/telegram.json";
+
+/// The label of the intake's process, directly under `/`.
+const LABEL: &str = "inbox";
 
 /// How many characters of an item's text a listed row shows.
 const SHOWN: usize = 80;
@@ -30,6 +39,14 @@ pub async fn run(args: &[String], build: Build) -> ExitCode {
         [verb, item, path] if verb == "send" => Verb::Send(item.clone(), path.clone()),
         [verb, item] if verb == "dismiss" => Verb::Dismiss(item.clone()),
         [verb, item] if verb == "done" => Verb::Done(item.clone()),
+        [verb, source] if verb == "setup" && source == "telegram" => {
+            return setup(build).await;
+        }
+        [verb, source, flag, file]
+            if verb == "intake" && source == "telegram" && flag == "--config" =>
+        {
+            return intake(PathBuf::from(file), build).await;
+        }
         _ => {
             eprintln!("{USAGE_TEXT}");
             return ExitCode::from(USAGE);
@@ -149,6 +166,224 @@ async fn made(verb: Verb, caller: &Path, build: &Build) -> Result<String, Unmade
             Ok(String::new())
         }
     }
+}
+
+/// Runs the Telegram intake with the config at `file`, as the godel process
+/// it is; it ends only where it cannot go on.
+async fn intake(file: PathBuf, build: Build) -> ExitCode {
+    let caller = match command::caller(&build).await {
+        Ok(caller) => caller,
+        Err(unmade) => {
+            eprintln!("{}", unmade.why());
+            return ExitCode::from(unmade.code());
+        }
+    };
+    match intake_as(&caller, &file, &build).await {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(ended)) => {
+            eprintln!("inbox: {ended}");
+            ExitCode::from(REFUSED)
+        }
+        Err((code, why)) => {
+            eprintln!("inbox: {why}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+async fn intake_as(
+    caller: &Path,
+    file: &std::path::Path,
+    build: &Build,
+) -> Result<Result<(), inbox_intake_telegram::RunError>, Unmade> {
+    if caller.is_root() {
+        return Err(refused(
+            "run me as a godel process: godel inbox setup telegram",
+        ));
+    }
+    let (config, token) = inbox_intake_telegram::load(file)
+        .map_err(|why| refused(format!("{}: {why}", file.display())))?;
+    let mut bot = HttpBot::new(token).map_err(failed)?;
+    let mut topics = EachCall {
+        socket: socket_path("hub").map_err(no_daemon)?,
+        build: build.clone(),
+        caller: caller.clone(),
+    };
+    eprintln!(
+        "inbox: taking in messages from {} chat(s)",
+        config.chats().len()
+    );
+    Ok(inbox_intake_telegram::run(
+        &mut bot,
+        &mut topics,
+        caller,
+        &config,
+        &mut std::io::stderr(),
+    )
+    .await)
+}
+
+/// The hub, reached by a fresh `HubTopics` for each call, so a run that
+/// lasts days gives each call its own deadline.
+struct EachCall {
+    socket: PathBuf,
+    build: Build,
+    caller: Path,
+}
+
+impl EachCall {
+    fn fresh(&self) -> HubTopics {
+        HubTopics::new(self.socket.clone(), self.build.clone(), self.caller.clone())
+    }
+}
+
+impl Topics for EachCall {
+    fn declare(
+        &mut self,
+        topic: &Topic,
+        schema: Value,
+    ) -> impl Future<Output = Result<(), Failed>> + Send {
+        let (mut hub, topic) = (self.fresh(), topic.clone());
+        async move { hub.declare(&topic, schema).await }
+    }
+
+    fn publish(
+        &mut self,
+        topic: &Topic,
+        value: Value,
+    ) -> impl Future<Output = Result<(), Failed>> + Send {
+        let (mut hub, topic) = (self.fresh(), topic.clone());
+        async move { hub.publish(&topic, value).await }
+    }
+
+    fn held(
+        &mut self,
+        under: &Path,
+        prefix: &Name,
+    ) -> impl Future<Output = Result<Held, Failed>> + Send {
+        let (mut hub, under, prefix) = (self.fresh(), under.clone(), prefix.clone());
+        async move { hub.held(&under, &prefix).await }
+    }
+}
+
+/// Asks for the bot's token, writes the config, records the chat that sends
+/// `/start`, and starts the intake as a plain process directly under `/`.
+async fn setup(build: Build) -> ExitCode {
+    let made = async {
+        let caller = command::caller(&build)
+            .await
+            .map_err(|unmade| (unmade.code(), unmade.why().to_owned()))?;
+        if !caller.is_root() {
+            return Err(refused("run setup as yourself, outside godel's processes"));
+        }
+        let home = directories::BaseDirs::new()
+            .ok_or_else(|| failed("no home folder"))?
+            .home_dir()
+            .to_owned();
+        let file = home.join(CONFIG);
+        let mut out = std::io::stdout();
+        set_up(&file, &mut std::io::stdin().lock(), &mut out, HttpBot::new).await?;
+        let path = start_intake(&file, &build).await?;
+        Ok::<_, Unmade>(format!(
+            "The intake runs as {path}, labelled {LABEL}.\n\
+             Telegram keeps a message at most 24 h while the intake is stopped; \
+             if it stops, run it again: godel workspaces run {path}\n"
+        ))
+    };
+    match made.await {
+        Ok(said) => {
+            print!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err((code, why)) => {
+            eprintln!("inbox: {why}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+/// The steps of setup before the intake starts: the token from `input`, the
+/// config at `file` (private before anything is written), then the chat that
+/// sends `/start`, recorded and its update confirmed.
+async fn set_up<B: Bot>(
+    file: &std::path::Path,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+    bot: impl FnOnce(Token) -> Result<B, BotError>,
+) -> Result<(), Unmade> {
+    write!(out, "Your bot's token, from @BotFather: ").map_err(failed)?;
+    out.flush().map_err(failed)?;
+    let mut line = String::new();
+    input.read_line(&mut line).map_err(failed)?;
+    if line.trim().is_empty() {
+        return Err((USAGE, "no token given".to_owned()));
+    }
+    let token = Token::new(line.trim().to_owned());
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(failed)?;
+    }
+    inbox_intake_telegram::save(file, &token, &[]).map_err(failed)?;
+    writeln!(
+        out,
+        "Wrote {}.\nNow send /start to your bot from Telegram.",
+        file.display()
+    )
+    .map_err(failed)?;
+    let mut bot = bot(token.clone()).map_err(failed)?;
+    let again = |why: BotError| {
+        failed(format!(
+            "{why}; the config is at {}: run godel inbox setup telegram again",
+            file.display()
+        ))
+    };
+    let update = loop {
+        let raws = bot
+            .updates(inbox_intake_telegram::POLL_S)
+            .await
+            .map_err(again)?;
+        if let Some(update) = raws.iter().find_map(read_update) {
+            break update;
+        }
+    };
+    inbox_intake_telegram::save(file, &token, &[update.chat]).map_err(failed)?;
+    bot.confirm(update.update_id.saturating_add(1))
+        .await
+        .map_err(again)?;
+    writeln!(out, "Messages from chat {} will be taken in.", update.chat).map_err(failed)?;
+    Ok(())
+}
+
+/// Starts `godel inbox intake telegram --config <file>` as a plain process
+/// directly under `/`, and gives its path.
+async fn start_intake(file: &std::path::Path, build: &Build) -> Result<String, Unmade> {
+    let file = file
+        .to_str()
+        .ok_or_else(|| failed(format!("{} is not UTF-8", file.display())))?;
+    let command = workspaces::Command::new("godel")
+        .arg("inbox")
+        .arg("intake")
+        .arg("telegram")
+        .arg("--config")
+        .arg(file);
+    let Value::Object(params) = json!({
+        "parent": Path::root(),
+        "label": LABEL,
+        "command": command,
+        "kind": workspaces::Kind::Plain,
+    }) else {
+        return Err(failed("a call's params are an object"));
+    };
+    let socket = socket_path("workspaces").map_err(no_daemon)?;
+    let said = |e: wire_rpc_socket::Error| (command::code(&e), command::said(&e));
+    let mut client = Client::connect(&socket, build, Path::root())
+        .await
+        .map_err(said)?;
+    let process = client.call("start", params).await.map_err(said)?;
+    process
+        .get("path")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| failed(format!("start gave {process}")))
 }
 
 /// The project the caller's session is in.
@@ -284,7 +519,114 @@ async fn is_project(path: &Path, caller: &Path, build: &Build) -> Result<bool, U
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
+
+    /// A bot that answers each poll from a script, then as unreachable.
+    struct Script {
+        answers: Vec<Vec<Value>>,
+        confirmed: std::sync::Arc<std::sync::Mutex<Vec<i64>>>,
+    }
+
+    impl Bot for Script {
+        async fn updates(&mut self, _: u32) -> Result<Vec<Value>, BotError> {
+            if self.answers.is_empty() {
+                return Err(BotError::Other("cannot connect to telegram".into()));
+            }
+            Ok(self.answers.remove(0))
+        }
+
+        async fn confirm(&mut self, offset: i64) -> Result<(), BotError> {
+            self.confirmed.lock().unwrap().push(offset);
+            Ok(())
+        }
+
+        async fn webhook_set(&mut self) -> Result<bool, BotError> {
+            Ok(false)
+        }
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn setup_writes_a_private_config() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(CONFIG);
+        let mut out = Vec::new();
+        let unreachable = |_: Token| {
+            Ok(Script {
+                answers: Vec::new(),
+                confirmed: Default::default(),
+            })
+        };
+        let (code, why) = block_on(set_up(
+            &file,
+            &mut "123:SECRET\n".as_bytes(),
+            &mut out,
+            unreachable,
+        ))
+        .unwrap_err();
+        assert_eq!(code, FAILED);
+        assert!(why.contains("cannot connect to telegram"), "{why}");
+        assert!(why.contains("setup telegram again"), "{why}");
+        assert!(!why.contains("SECRET"), "{why}");
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.contains("send /start to your bot"), "{said}");
+        assert!(!said.contains("SECRET"), "{said}");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let (config, _) = inbox_intake_telegram::load(&file).unwrap();
+        assert!(config.chats().is_empty());
+    }
+
+    #[test]
+    fn setup_records_the_chat_that_sent_start() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(CONFIG);
+        let start = json!({
+            "update_id": 40,
+            "message": {"message_id": 1, "date": 1, "chat": {"id": 77}, "text": "/start"}
+        });
+        let confirmed = std::sync::Arc::default();
+        let bot = Script {
+            answers: vec![Vec::new(), vec![start]],
+            confirmed: std::sync::Arc::clone(&confirmed),
+        };
+        block_on(set_up(
+            &file,
+            &mut "1:a\n".as_bytes(),
+            &mut Vec::new(),
+            |_| Ok(bot),
+        ))
+        .unwrap();
+        let (config, _) = inbox_intake_telegram::load(&file).unwrap();
+        assert_eq!(config.chats(), [77]);
+        assert_eq!(*confirmed.lock().unwrap(), [41]);
+    }
+
+    #[test]
+    fn setup_with_no_token_is_a_usage_error() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(CONFIG);
+        let refused = block_on(set_up(
+            &file,
+            &mut "\n".as_bytes(),
+            &mut Vec::new(),
+            |_| -> Result<Script, BotError> { unreachable!("no bot without a token") },
+        ))
+        .unwrap_err();
+        assert_eq!(refused.0, USAGE);
+        assert!(!file.exists());
+    }
 
     #[test]
     fn links_are_the_words_that_start_a_url() {

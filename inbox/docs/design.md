@@ -73,7 +73,8 @@ nothing was new.
 ### Commands
 
 `godel inbox <verb>` makes the calls above as its caller, one `HubTopics` for a
-run, so its 5 s `DEADLINE` covers the whole command.
+run, so its 5 s `DEADLINE` covers the whole command; the intake, which runs for
+days, makes a fresh `HubTopics` for each hub call, so each call has its own.
 
 ```
 add <text>            add as the caller; prints the item id
@@ -83,6 +84,9 @@ list [--json]         as `/`: unsorted rows `<id>  <source>  <age>  <text cut to
 send <item> <path>    send_to, once <path> is a project in the tree
 dismiss <item>        dismiss_item
 done <item>           mark_done in the caller's project
+setup telegram        connect the user's bot and start its intake
+intake telegram --config <file>
+                      the Telegram intake, as a godel process
 ```
 
 `add` takes the source `Terminal` for caller `/` and `Agent` for any other, and
@@ -91,6 +95,56 @@ drawn. `send` reads the tree by a watch of `/` up to `Live` and refuses
 `no project at <path>` (exit 1) where no project is there. `done`, and `list`
 from a session, are refused (1) where the caller has no project. A usage error
 exits 64, a refused transition 1, a hub that fails or does not answer 2.
+
+### The Telegram intake
+
+`inbox-intake-telegram` takes in each message the user's bot gets from an
+allowed chat, as an item of the process it runs in (`intake/tg-<chat>-<message>`).
+
+```
+Config   { token : Text, chats : [i64] }   -- the file, mode 0600
+Update   { update_id, chat, message, date : i64, text : Text?,
+           entities : [Entity], media : Text? }
+Entity   { kind : Text, offset, length : UTF-16 units, url : Url? }
+Bot      updates timeout  : getUpdates, no offset    → [raw update]
+         confirm offset   : getUpdates offset, timeout 0, limit 1
+         webhook_set      : getWebhookInfo's url is not empty
+BotError = Conflict (409) | Unauthorized (401, 404) | Other Text
+RunError = Unauthorized | Webhook
+```
+
+- **An update** is a `message` or a `channel_post`; any other is confirmed and
+  skipped. Its text is `text`, else `caption`, with `entities`, else
+  `caption_entities`. An item's links are each `url` entity's span of the text,
+  cut by UTF-16 units, and each `text_link`'s `url`, in order; its text is the
+  message's, else `[<media>]` for media with none (`[photo]`, `[video]`, ...),
+  else `[message]`; `received` is Telegram's `date`.
+- **The loop.** At start, and again after an error there until it answers, the
+  bot is asked for a webhook: one set ends the run (`Webhook`). Then it
+  long-polls `getUpdates` for 50 s with no `offset`; takes each update's item in
+  where its chat is allowed; and once every item of the batch is stored,
+  confirms the batch with `offset` one above its highest `update_id`. A batch
+  with a store that failed is not confirmed. An error, `Conflict` ("another
+  intake is reading this bot"), `Other` or a hub failure, prints one line and
+  waits 1 s, doubling to 60 s, back to 1 s on a success. `Unauthorized` ends the
+  run.
+- **The token** is read from the config file at start; the process's command
+  holds only the file's path. Every call goes to `https://api.telegram.org`
+  and follows no redirect. A `BotError` says the status and Telegram's
+  `description`, or only what kind of request failure it was, never the URL.
+  `Token` shows as `Token(…)`, and a malformed config says only where it went
+  wrong.
+- **`godel inbox intake telegram --config <file>`** refuses to run as `/` ("run
+  me as a godel process: godel inbox setup telegram", 1) and on a config it
+  cannot load (1); it ends with 1 on `Unauthorized` or `Webhook`.
+- **`godel inbox setup telegram`**, as `/`, asks for the token on the terminal,
+  writes `~/.config/godel/telegram.json` with no chats, made 0600 before
+  anything is written to it, and asks the user to send `/start` to the bot. It
+  records the chat of the first message that comes and confirms it; then starts
+  `godel inbox intake telegram --config <file>` as a plain process directly
+  under `/`, labelled `inbox`, and says that Telegram keeps a message at most
+  24 h while the intake is stopped. Where Telegram cannot be reached, it stops
+  after writing the file, saying so (2).
 
 ## 2. Invariants
 
@@ -107,9 +161,40 @@ exits 64, a refused transition 1, a hub that fails or does not answer 2.
 | Lists show what the user can act on, in a fixed order. | A sorted item on the screen; an unstable order | `unsorted_lists_newest_first_and_skips_sorted`, `new_items_are_only_the_projects` |
 | `godel inbox` reaches only projects, and draws an id and a source as above. | A send to a path that is no project, which no agent would read; an item taken as the wrong source | `send_to_a_path_that_is_no_project_is_refused`, `send_moves_it_to_the_project`, `add_then_list_shows_the_item`, `links_are_the_words_that_start_a_url` |
 | A session sees only its project's items. | One project's items shown in another | `a_session_lists_only_its_project`, `done_marks_the_projects_item` |
+| An update is confirmed only once its item is stored, and never by a kept offset, so an `update_id` drawn lower after a quiet week is still taken. | An item lost when the intake dies between fetch and store, or confirmed unseen | `an_update_is_confirmed_after_its_item_is_stored`, `an_update_with_a_lower_id_is_still_taken`, `an_update_with_no_message_is_confirmed_and_skipped` |
+| Only allowed chats get in: any other chat's message is confirmed and dropped. | Strangers filling the inbox | `a_stranger_is_dropped` |
+| The token stays out of the hub: not in a topic, the process's command, a printed line or an error's text; a config open to group or others is refused, and setup makes it private before writing it. | A leaked bot token | `the_token_is_never_published`, `an_error_never_holds_the_token`, `a_loose_config_is_refused`, `save_makes_an_existing_file_private_before_writing`, `setup_writes_a_private_config` |
+| A link is cut from the text by UTF-16 units, as Telegram counts. | A link cut wrong after an emoji | `a_url_after_emoji_is_cut_exactly`, `a_text_link_gives_its_url`, `media_without_caption_is_named` |
+| The intake never exits for a network, API or hub error; it says each and backs off, 1 s doubling to 60 s; it stops, saying why, only on a webhook or a refused token. | A crash on a blip; a stopped intake with no reason; a hot retry loop | `a_conflict_is_reported_and_retried`, `the_backoff_doubles_to_a_minute_and_resets`, `a_webhook_stops_the_intake_saying_why`, `answers_are_read_by_status` |
+| The intake runs only as a godel process, from its config; setup records the chat that sent `/start`. | Items taken in as `/`; an intake with nobody allowed | `the_intake_runs_only_as_a_godel_process_with_its_config`, `setup_records_the_chat_that_sent_start`, `setup_with_no_token_is_a_usage_error` |
 
 ## 3. Imports
 
 `wire` only, with `serde`, `serde_json`, `schemars` and `thiserror`: no
 runtime, socket, store or terminal crate, and no I/O, clock, thread or process
 module in the source. Guard: `inbox_core_is_pure`.
+
+## 4. External facts
+
+From the Telegram Bot API (https://core.telegram.org/bots/api, Bot API 10.5,
+read 2026-12-06):
+
+- An update is confirmed once `getUpdates` is called with an `offset` higher
+  than its `update_id`; unconfirmed updates are kept at most 24 hours.
+- `getUpdates` does not work while a webhook is set.
+- `update_id` is unique and increasing; after a week with no updates the next
+  is random.
+- `text` / `caption` hold the text; `entities` / `caption_entities` mark `url`
+  (the URL is the text at offset and length, in UTF-16 code units) and
+  `text_link` (with a `url` field).
+- `chat.id` and `from.id` are integers up to 52 significant bits.
+
+## Open assumptions
+
+- An update drawn at random below a batch's highest id (only after a week's
+  silence) between storing the batch and confirming it would be confirmed
+  unseen. The window is one call.
+- Telegram answers a token that is not one with 404, which the intake reads as
+  `Unauthorized`; a method name is never wrong, so no other 404 is expected.
+- Telegram keeps unconfirmed updates 24 hours, so messages sent while the
+  intake is stopped for longer are lost.
