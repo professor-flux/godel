@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use mux_frontend_tui::run::{Daemons, Serials, agents_on, edges, edges_seen, list};
+use mux_frontend_tui::run::{Daemons, Serials, agents_on, edges, edges_seen, list, real};
 use mux_frontend_tui::{Held, Input, Op, Reply, TermSize, start};
 use serde_json::{Map, Value, json};
 use tokio::net::UnixListener;
@@ -1070,6 +1070,36 @@ fn a_listing_names_subfolders_only() {
                 .collect::<Vec<_>>()
         )
     );
+}
+
+/// A listing's start ignores case, and the folder listed is answered as
+/// the disk spells it: its last parts in the disk's case where a disk that
+/// ignores case took the user's, its links kept as typed.
+#[test]
+fn a_listing_takes_the_disks_case() {
+    let dir = tempfile::tempdir().expect("a dir");
+    std::fs::create_dir_all(dir.path().join("Repos/godel")).expect("folders");
+    std::fs::create_dir(dir.path().join("rest")).expect("a folder");
+    let names = |v: &[&str]| Some(v.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(list(dir.path(), "re"), names(&["Repos", "rest"]));
+    assert_eq!(list(dir.path(), "REP"), names(&["Repos"]));
+
+    // The temporary folder may itself be under a link, as on macOS, where
+    // `/var` is: that part is kept as given, as is a link of the user's.
+    let at = dir.path().join("Repos/godel");
+    assert_eq!(real(&at), at.clone());
+    std::os::unix::fs::symlink(dir.path().join("Repos"), dir.path().join("link")).expect("a link");
+    assert_eq!(
+        real(&dir.path().join("link/godel")),
+        dir.path().join("link/godel")
+    );
+    // A folder that cannot be read is as asked.
+    assert_eq!(real(&dir.path().join("gone")), dir.path().join("gone"));
+
+    let typed = dir.path().join("repos/GODEL");
+    let ignores_case = typed.is_dir();
+    let expected = if ignores_case { at } else { typed.clone() };
+    assert_eq!(real(&typed), expected);
 }
 
 /// A folder typed in the form is listed by the edges, and the listing

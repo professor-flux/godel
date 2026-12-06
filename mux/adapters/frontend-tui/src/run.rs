@@ -103,19 +103,53 @@ pub fn agents_on(path: Option<&OsStr>) -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// The names of the folders in `dir` that start with `start`, sorted, at
-/// most [`LISTED`], hidden ones only when `start` starts with `.`; none when
-/// `dir` is not a folder that can be read. A name is checked before the
-/// entry is, and the cut comes after both, so a folder past it is listed
-/// by a longer start. A link to a folder is a folder.
+/// `dir` as the disk spells it: each last part the same as the real
+/// path's but for case takes the real path's case, so a folder typed in
+/// another case on a disk that ignores case is stored as the disk has it.
+/// The parts from the last link on, which the real path resolves, stay as
+/// given, and so does all of `dir` when it cannot be resolved or the result
+/// is not the same folder.
+#[doc(hidden)]
+pub fn real(dir: &std::path::Path) -> PathBuf {
+    let Ok(resolved) = std::fs::canonicalize(dir) else {
+        return dir.to_path_buf();
+    };
+    let given: Vec<_> = dir.components().collect();
+    let found: Vec<_> = resolved.components().collect();
+    let same = |a: &std::path::Component, b: &std::path::Component| {
+        let (a, b) = (a.as_os_str(), b.as_os_str());
+        a == b
+            || matches!((a.to_str(), b.to_str()), (Some(a), Some(b)) if a.to_lowercase() == b.to_lowercase())
+    };
+    let shared = (given.iter().rev())
+        .zip(found.iter().rev())
+        .take_while(|(a, b)| !matches!(a, std::path::Component::RootDir) && same(a, b))
+        .count();
+    let mut cased: PathBuf = given[..given.len() - shared].iter().collect();
+    cased.extend(&found[found.len() - shared..]);
+    if cased != dir && std::fs::canonicalize(&cased).is_ok_and(|c| c == resolved) {
+        cased
+    } else {
+        dir.to_path_buf()
+    }
+}
+
+/// The names of the folders in `dir` that start with `start`, case
+/// ignored, sorted, at most [`LISTED`], hidden ones only when `start` starts
+/// with `.`; none when `dir` is not a folder that can be read. A name is
+/// checked before the entry is, and the cut comes after both, so a folder
+/// past it is listed by a longer start. A link to a folder is a folder.
 #[doc(hidden)]
 pub fn list(dir: &std::path::Path, start: &str) -> Option<Vec<String>> {
     let hidden = start.starts_with('.');
+    let start = start.to_lowercase();
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok().map(|n| (entry, n)))
-        .filter(|(_, name)| name.starts_with(start) && (hidden || !name.starts_with('.')))
+        .filter(|(_, name)| {
+            name.to_lowercase().starts_with(&start) && (hidden || !name.starts_with('.'))
+        })
         .filter(|(entry, _)| entry.path().is_dir())
         .map(|(_, name)| name)
         .collect();
@@ -595,13 +629,15 @@ impl Calls {
         let inputs = self.inputs.clone();
         tokio::spawn(async move {
             let (at, from) = (dir.clone(), start.clone());
-            let entries = tokio::task::spawn_blocking(move || list(&at, &from))
-                .await
-                .ok()
-                .flatten();
+            let found = tokio::task::spawn_blocking(move || (real(&at), list(&at, &from))).await;
+            let (real, entries) = match found {
+                Ok((real, entries)) => (real, entries),
+                Err(_) => (dir.clone(), None),
+            };
             let listed = Input::Listed {
                 dir,
                 start,
+                real,
                 entries,
             };
             let _ = inputs.send(listed.into()).await;

@@ -168,8 +168,13 @@ pub enum Input {
         dir: PathBuf,
         /// The start of the names asked for.
         start: String,
-        /// The names of its folders that start with `start`, sorted, at
-        /// most [`LISTED`]; none when it is not a folder that can be read.
+        /// `dir` as the disk spells it: its last parts in the disk's case,
+        /// where a disk that ignores case took the user's; `dir` when it
+        /// cannot be read.
+        real: PathBuf,
+        /// The names of its folders that start with `start`, case ignored,
+        /// sorted, at most [`LISTED`]; none when it is not a folder that can
+        /// be read.
         entries: Option<Vec<String>>,
     },
 }
@@ -192,9 +197,10 @@ pub enum Effect {
     Notify(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
-    /// List the folders in this folder whose names start with `start`, at
-    /// most [`LISTED`], hidden ones only when `start` starts with `.`, and
-    /// send what was found as an [`Input::Listed`].
+    /// List the folders in this folder whose names start with `start`, case
+    /// ignored, at most [`LISTED`], hidden ones only when `start` starts
+    /// with `.`, and send what was found, with the folder as the disk spells
+    /// it, as an [`Input::Listed`].
     List {
         /// The folder.
         dir: PathBuf,

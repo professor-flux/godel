@@ -49,13 +49,18 @@ pub(crate) enum Listing {
     /// Asked of this folder, of the names with this start, and not answered
     /// yet.
     Asked(Want),
-    /// Answered: the folders in it, or none when it cannot be read.
-    Answered(Want, Option<Vec<String>>),
+    /// Answered: the folder as the disk spells it, and the folders in it,
+    /// or none when it cannot be read.
+    Answered {
+        asked: Want,
+        real: PathBuf,
+        entries: Option<Vec<String>>,
+    },
 }
 
 /// A listing asked: a folder, and the start of the names in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Want {
+pub struct Want {
     pub(crate) dir: PathBuf,
     pub(crate) start: String,
 }
@@ -63,10 +68,11 @@ pub(crate) struct Want {
 impl Want {
     /// Whether the names this listing asks for hold every one `other`
     /// does: of the same folder, `other`'s start goes on from this one's,
-    /// and a hidden name `other` asks for is one this asks for too.
+    /// case ignored, as the edges ignore it, and a hidden name `other` asks
+    /// for is one this asks for too.
     fn holds(&self, other: &Want) -> bool {
         self.dir == other.dir
-            && other.start.starts_with(&self.start)
+            && (other.start.to_lowercase()).starts_with(&self.start.to_lowercase())
             && (!self.start.is_empty() || !other.start.starts_with('.'))
     }
 }
@@ -78,7 +84,7 @@ impl Listing {
         match self {
             Listing::None => false,
             Listing::Asked(asked) => asked.holds(want),
-            Listing::Answered(asked, entries) => {
+            Listing::Answered { asked, entries, .. } => {
                 let cut = entries.as_ref().is_some_and(|e| e.len() >= LISTED);
                 asked.holds(want) && (asked.start == want.start || !cut)
             }
@@ -250,6 +256,34 @@ fn letters_in(letters: &str, text: &str) -> bool {
         .all(|l| text.any(|t| t == l))
 }
 
+/// The listing answered that serves what the form now wants: the folder
+/// as the disk spells it, and its folders, none when it cannot be read.
+fn answered<'a>(model: &Model, form: &'a Form) -> Option<(&'a PathBuf, &'a Option<Vec<String>>)> {
+    let want = wanted(model, form)?;
+    match &form.listing {
+        Listing::Answered { real, entries, .. } if form.listing.serves(&want) => {
+            Some((real, entries))
+        }
+        _ => None,
+    }
+}
+
+/// The path typed, `at`, as the disk spells it: its folder part as the
+/// listing that serves it answered it, the rest as typed.
+fn on_disk(model: &Model, form: &Form, at: &std::path::Path) -> String {
+    let typed = at.display().to_string();
+    let (Some((real, _)), Listing::Answered { asked, .. }) = (answered(model, form), &form.listing)
+    else {
+        return typed;
+    };
+    let dir = asked.dir.display().to_string();
+    let rest = match typed.strip_prefix(dir.trim_end_matches('/')) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => rest,
+        _ => return typed,
+    };
+    format!("{}{rest}", real.display().to_string().trim_end_matches('/'))
+}
+
 /// The folders the form offers, in its groups: for a session, its
 /// project's folder, then the folders of every project and session, then
 /// the view's own; for a project, the view's own first, then the rest; then
@@ -280,11 +314,8 @@ pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
         FormKind::Project => [here].into_iter().chain(known).collect(),
     };
     let typed = typed(model, form);
-    if let (Listing::Answered(asked, Some(entries)), Some(want)) =
-        (&form.listing, wanted(model, form))
-        && form.listing.serves(&want)
-    {
-        let dir = asked.dir.display().to_string();
+    if let Some((real, Some(entries))) = answered(model, form) {
+        let dir = real.display().to_string();
         let under = |name: &String| normal(&format!("{}/{name}", dir.trim_end_matches('/')));
         let found = std::iter::once(normal(&dir)).chain(entries.iter().map(under));
         all.extend(found.map(|path| Choice { path, hint: None }));
@@ -296,9 +327,10 @@ pub fn folder_choices(model: &Model, form: &Form) -> Vec<Choice> {
         Typed::Not => all.clear(),
         Typed::Letters(letters) => all.retain(|c| letters_in(letters, &c.path)),
         Typed::Path(at) => {
-            let start = at.display().to_string();
+            let start = on_disk(model, form, at);
             let exact = normal(&start);
-            all.retain(|c| c.path == exact || c.path.starts_with(&start));
+            let start = start.to_lowercase();
+            all.retain(|c| c.path == exact || c.path.to_lowercase().starts_with(&start));
             // Stable: the rest keep their order.
             all.sort_by_key(|c| c.path != exact);
         }
@@ -317,7 +349,7 @@ fn row_in(model: &Model, form: &Form, choices: &[Choice]) -> Option<usize> {
         return at(picked);
     }
     match typed(model, form) {
-        Typed::Path(path) => at(&normal(&path.display().to_string())),
+        Typed::Path(path) => at(&normal(&on_disk(model, form, &path))),
         Typed::Not => None,
         Typed::All | Typed::Letters(_) => (!choices.is_empty()).then_some(0),
     }
@@ -345,7 +377,7 @@ pub fn folder_missing(model: &Model, form: &Form) -> bool {
         Typed::All => false,
         Typed::Not => true,
         Typed::Letters(_) => none(),
-        Typed::Path(..) => matches!(form.listing, Listing::Answered(..)) && none(),
+        Typed::Path(..) => matches!(form.listing, Listing::Answered { .. }) && none(),
     }
 }
 
@@ -473,8 +505,8 @@ fn type_folder(form: &mut Form, text: impl Iterator<Item = char>) {
 }
 
 /// What Tab completes the folder typed to, as a shell does: the part every
-/// folder listed that starts with it shares, or one alone whole and into it;
-/// none when that adds nothing.
+/// folder listed that starts with it, case ignored, shares, or one alone
+/// whole and into it, in the folders' case; none when that changes nothing.
 fn completed(model: &Model, form: &Form) -> Option<String> {
     if !matches!(typed(model, form), Typed::Path(..)) {
         return None;
@@ -487,21 +519,23 @@ fn completed(model: &Model, form: &Form) -> Option<String> {
             path
         }
     };
+    let lower = text.to_lowercase();
     let starting: Vec<String> = (folder_choices(model, form).into_iter())
         .map(|c| said(c.path))
-        .filter(|path| path.starts_with(text))
+        .filter(|path| path.to_lowercase().starts_with(&lower))
         .collect();
     match starting.as_slice() {
         [] => None,
         [one] if one == text || normal(one) == normal(text) => None,
-        [one] => Some(format!("{one}/")),
+        [one] => Some(format!("{}/", normal(one))),
         [first, rest @ ..] => {
             let shared = rest.iter().fold(first.len(), |len, other| {
                 (first.char_indices().zip(other.chars()))
                     .find(|((_, a), b)| a != b)
                     .map_or(len.min(other.len()), |((at, _), _)| len.min(at))
             });
-            (shared > text.len()).then(|| first[..shared].to_string())
+            let more = &first[..shared];
+            (more.len() >= text.len() && more != text).then(|| more.to_string())
         }
     }
 }
@@ -589,13 +623,16 @@ pub(crate) fn paste(model: &Model, mut form: Form, text: &str) -> Form {
 pub(crate) fn listed(
     model: &Model,
     mut form: Form,
-    dir: PathBuf,
-    start: String,
+    want: Want,
+    real: PathBuf,
     entries: Option<Vec<String>>,
 ) -> Form {
-    let want = Want { dir, start };
     if form.listing == Listing::Asked(want.clone()) {
-        form.listing = Listing::Answered(want, entries);
+        form.listing = Listing::Answered {
+            asked: want,
+            real,
+            entries,
+        };
         if form.error.as_deref() == Some(LOOKING) {
             form.error = None;
         }

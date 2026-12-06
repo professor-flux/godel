@@ -515,6 +515,7 @@ fn answer_from(dir: &str, start: &str, entries: Option<&[&str]>) -> Input {
     Input::Listed {
         dir: PathBuf::from(dir),
         start: start.to_string(),
+        real: PathBuf::from(dir),
         entries: entries.map(|e| e.iter().map(ToString::to_string).collect()),
     }
 }
@@ -1195,6 +1196,45 @@ fn a_path_from_the_home_filters_to_it() {
     assert_eq!(listed(&model), owned(&["/home/u/here"]));
     let (_, effects) = feed(model, [code(KeyCode::Down), code(KeyCode::Enter)]);
     assert_eq!(started_in(&effects), Some("/home/u/here".into()));
+}
+
+/// A path typed in another case than the disk's, as a disk that ignores
+/// case takes it: a folder that starts with it, case ignored, is listed,
+/// neither lit nor red, and Tab writes the disk's case; a folder whose
+/// listing the edges answered with its real path is made in by that path.
+#[test]
+fn a_path_typed_in_another_case_takes_the_disks() {
+    let model = with_known().with_user_home(Some("/home/u".into()));
+    let (model, effects) = feed(model, [to_folder(), typed("~/repos")].concat());
+    // `~/` asked for every name; `repos` typed on is among them.
+    assert_eq!(lists(&effects).last(), Some(&asked("/home/u", "")));
+    let (model, _) = feed(model, [answer("/home/u", Some(&["Repos", "here"]))]);
+    assert_eq!(listed(&model), owned(&["/home/u/Repos"]));
+    let form = model.form().expect("a form");
+    assert_eq!(picked_row(&model, form), None);
+    assert!(!folder_missing(&model, form));
+    let (with_tab, _) = feed(model, [code(KeyCode::Tab)]);
+    assert_eq!(with_tab.form().expect("a form").folder, "~/Repos/");
+
+    let user = with_known().with_user_home(Some("/home/u".into()));
+    let (model, effects) = feed(user, [to_folder(), typed("~/repos/godel/")].concat());
+    assert_eq!(
+        lists(&effects).last(),
+        Some(&asked("/home/u/repos/godel", ""))
+    );
+    let real = Input::Listed {
+        dir: PathBuf::from("/home/u/repos/godel"),
+        start: String::new(),
+        real: PathBuf::from("/home/u/Repos/godel"),
+        entries: Some(vec!["src".to_string()]),
+    };
+    let (model, _) = feed(model, [real]);
+    assert_eq!(
+        listed(&model),
+        owned(&["/home/u/Repos/godel", "/home/u/Repos/godel/src"])
+    );
+    let (_, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(started_in(&effects), Some("/home/u/Repos/godel".into()));
 }
 
 /// With no agent found, every agent drawn is dim and says `not found`, the

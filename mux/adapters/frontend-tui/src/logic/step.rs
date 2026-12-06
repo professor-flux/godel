@@ -163,12 +163,14 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         Input::Listed {
             dir,
             start,
+            real,
             entries,
         } => {
             lays_out = false;
             let mode = std::mem::replace(&mut model.mode, Mode::Work);
+            let want = form::Want { dir, start };
             model.mode = match mode {
-                Mode::Form(open) => Mode::Form(form::listed(&model, open, dir, start, entries)),
+                Mode::Form(open) => Mode::Form(form::listed(&model, open, want, real, entries)),
                 other => other,
             };
         }
