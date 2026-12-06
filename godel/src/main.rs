@@ -291,7 +291,7 @@ fn told(outcome: &install::Outcome, exe: &std::path::Path) -> (u8, String, Strin
         install::Outcome::Installed { notes, logs } => {
             let mut out: String = notes.iter().map(|n| format!("note: {n}\n")).collect();
             out.push_str(&format!(
-                "godel is running: {}\n  open it:   godel\n  a session: Ctrl+Space, then a, a name and the folder\n  errors:    {logs}\n  upgrade:   build the new godel, then godel install\n",
+                "godel is running: {}\n  open it:   godel\n  a session: Ctrl+Space, then a, then Enter\n  errors:    {logs}\n  upgrade:   build the new godel, then godel install\n",
                 exe.display()
             ));
             (0, out, String::new())
