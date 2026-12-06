@@ -76,9 +76,8 @@ nothing was new.
 
 ### Commands
 
-`godel inbox <verb>` makes the calls above as its caller, one `HubTopics` for a
-run, so its 5 s `DEADLINE` covers the whole command; the intake, which runs for
-days, makes a fresh `HubTopics` for each hub call, so each call has its own.
+`godel inbox <verb>` makes the calls above as its caller; the hub adapter's
+5 s `DEADLINE` covers the whole command.
 
 ```
 add <text>            add as the caller; prints the item id
@@ -141,48 +140,64 @@ RunError = Unauthorized | Webhook
   `Token` shows as `Token(…)`, and a malformed config says only where it went
   wrong.
 - **`godel inbox intake telegram --config <file>`** refuses to run as `/` ("run
-  me as a godel process: godel inbox setup telegram", 1) and on a config it
-  cannot load (1); it ends with 1 on `Unauthorized` or `Webhook`.
-- **`godel inbox setup telegram`**, as `/`, asks for the token on the terminal,
-  writes `~/.config/godel/telegram.json` with no chats, made 0600 before
-  anything is written to it, prints a one-time code (8 random bytes, lowercase
-  hex) and asks the user to send `/start <code>` to the bot. It records only the
-  chat of a message whose text is exactly `/start <code>` and confirms it; every
-  other update (an older message, a stranger, a channel post, a wrong code) is
-  confirmed and ignored, and setup keeps waiting. Then it starts
+  me as a godel process: godel inbox setup telegram", 1), on a config it
+  cannot load (1), and on one that allows no chat ("no chat is allowed: run
+  godel inbox setup telegram", 1), which would drop every message; it ends
+  with 1 on `Unauthorized` or `Webhook`.
+- **`godel inbox setup telegram`**, as `/`, first refuses (1) while the tree
+  holds an intake, running or not: "end it first: godel workspaces end
+  <path>". So there is one intake at most, and none polling while setup does.
+  Then it asks for the token on the terminal, prints a one-time code and asks
+  the user to send `/start <code>` to the bot. It takes only the chat of a
+  message whose text is exactly `/start <code>`; every other update (an older
+  message, a stranger, a channel post, a wrong code) is confirmed and ignored,
+  and setup keeps waiting. Only then does it write
+  `~/.config/godel/telegram.json` with that chat, made 0600 before anything is
+  written to it, and confirm the update. Then it starts
   `godel inbox intake telegram --config <file>` as a plain process directly
-  under `/`, labelled `inbox`, and says that Telegram keeps a message at most
-  24 h while the intake is stopped. Where Telegram cannot be reached, it stops
-  after writing the file, saying so (2).
+  under `/`, labelled `INTAKE_LABEL` (`inbox`), and says that Telegram keeps a
+  message at most 24 h while the intake is stopped. Where Telegram cannot be
+  reached it stops, saying so (2), and the file is as it was.
 
 ## 2. Invariants
 
 | Property | Failure it prevents | Guard |
 |---|---|---|
 | A send delivers before it marks: `Sending`, then the project's `New`, then `Sent`. A send cut short leaves `Sending`, and only a send to the same project goes on, so an item is never in two projects and a `Done` item is not brought back. | An item marked sent that never arrived; one item in two projects; a done item told again | `a_send_delivers_before_it_marks`, `a_cut_send_finishes_to_the_same_project`, `a_repeated_send_changes_nothing`, `a_done_item_is_not_sent_again`, `a_send_failing_after_sending_leaves_sending` |
-| Only an unsorted item is sent or dismissed; a `Sending` item cannot be dismissed, its way on is to finish. | A sorted item reappearing; a half-delivered item stranded | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing`, `a_sending_item_cannot_be_dismissed` |
+| Only an unsorted item is sent or dismissed, but a `Sending` item is sent again to its own project to finish; a `Sending` item cannot be dismissed. | A sorted item reappearing; a half-delivered item stranded | `send_of_a_sent_item_is_refused`, `refusals_publish_nothing`, `a_sending_item_cannot_be_dismissed` |
 | Only a `Sending` item is released, back to `Unsorted` with its item, and `godel inbox` releases it only where its project is no longer in the tree; a project gone from the tree holds nothing an agent reads, so the item is still in one project at most. | A cut send to an ended project stranded for good; a live send undone, leaving the item in two projects | `release_returns_a_sending_item_to_unsorted`, `release_of_any_other_state_is_refused`, `a_send_stuck_to_an_ended_project_is_released` |
 | Taking an item twice is harmless: an id the owner holds is not written again. | Duplicates; a sorted item back to `Unsorted` | `a_retaken_update_writes_nothing_new`, `a_sorted_item_is_not_taken_again`, `take_in_twice_publishes_once` |
 | `done` is idempotent, and only on what the project holds. | A second `done` failing; a mark on nothing | `done_marks_done`, `done_of_a_done_item_publishes_nothing`, `done_of_a_missing_item_is_refused` |
 | Every topic is declared before it is published. | A write the hub refuses for want of a shape | `add_declares_then_publishes_unsorted`, `send_to_publishes_in_order_and_declares_each_topic_first` |
 | An item id is one name segment, from a chat and message id or from drawn bytes. | A topic name that is not valid | `item_ids_are_name_segments` |
 | The wire shapes are tagged as above. | A reader in another part misreading | `the_json_shapes_are_tagged`, `declared_shapes_describe_the_wire_tags` |
-| The hub adapter makes every call as its caller, reads every owner at or below the path and no name outside the prefix, forgets removed topics, and fails a silent hub within `DEADLINE` (5 s, all of a value's calls together). | A call made as another owner; an item missed under a project; a removed item shown; a hung hub stalling the caller | `every_call_is_made_as_the_caller`, `held_reads_every_owner_below_and_only_names_below_the_prefix`, `held_drops_removed_topics`, `a_silent_hub_fails_within_the_deadline` |
+| The hub adapter makes every call as its caller, reads every owner at or below the path and no name outside the prefix, forgets removed topics, fails a read whose subscription ends before `Live`, and fails a silent hub within `DEADLINE` (5 s, all of a value's calls together). | A call made as another owner; an item missed under a project; a removed item shown; a partial read taken for the whole, so a sorted item is taken back in or a done item sent again; a hung hub stalling the caller | `every_call_is_made_as_the_caller`, `held_reads_every_owner_below_and_only_names_below_the_prefix`, `held_drops_removed_topics`, `a_subscription_that_ends_before_live_fails`, `a_silent_hub_fails_within_the_deadline` |
 | Lists show what the user can act on, in a fixed order. | A sorted item on the screen; an unstable order | `unsorted_lists_newest_first_and_skips_sorted`, `new_items_are_only_the_projects` |
 | `godel inbox` reaches only projects, and draws an id and a source as above. | A send to a path that is no project, which no agent would read; an item taken as the wrong source | `send_to_a_path_that_is_no_project_is_refused`, `send_moves_it_to_the_project`, `add_then_list_shows_the_item`, `links_are_the_words_that_start_a_url` |
 | A session sees only its project's items. | One project's items shown in another | `a_session_lists_only_its_project`, `done_marks_the_projects_item` |
 | An update is confirmed only once its item is stored, and never by a kept offset, so an `update_id` drawn lower after a quiet week is still taken. | An item lost when the intake dies between fetch and store, or confirmed unseen | `an_update_is_confirmed_after_its_item_is_stored`, `an_update_with_a_lower_id_is_still_taken`, `an_update_with_no_message_is_confirmed_and_skipped` |
 | Only allowed chats get in: any other chat's message is confirmed and dropped. | Strangers filling the inbox | `a_stranger_is_dropped` |
-| The token stays out of the hub: not in a topic, the process's command, a printed line or an error's text; a config open to group or others is refused, and setup makes it private before writing it. | A leaked bot token | `the_token_is_never_published`, `an_error_never_holds_the_token`, `a_loose_config_is_refused`, `save_makes_an_existing_file_private_before_writing`, `setup_writes_a_private_config` |
+| The token stays out of the hub: not in a topic, the process's command, a printed line or an error's text; a config open to group or others is refused, and setup makes it private before writing it. | A leaked bot token | `the_token_is_never_published`, `the_token_is_not_in_the_intake_command`, `an_error_never_holds_the_token`, `a_loose_config_is_refused`, `save_makes_an_existing_file_private_before_writing`, `setup_records_the_chat_that_sent_start` |
 | A link is cut from the text by UTF-16 units, as Telegram counts. | A link cut wrong after an emoji | `a_url_after_emoji_is_cut_exactly`, `a_text_link_gives_its_url`, `media_without_caption_is_named` |
 | The intake never exits for a network, API or hub error; it says each and backs off, 1 s doubling to 60 s; it stops, saying why, only on a webhook or a refused token. | A crash on a blip; a stopped intake with no reason; a hot retry loop | `a_conflict_is_reported_and_retried`, `the_backoff_doubles_to_a_minute_and_resets`, `a_webhook_stops_the_intake_saying_why`, `answers_are_read_by_status` |
 | The intake runs only as a godel process, from its config; setup allows only the chat that sent `/start <code>` with its one-time code, and confirms and ignores every other update. | Items taken in as `/`; an intake with nobody allowed; an old message, a stranger, a channel post or a wrong code allow-listed | `the_intake_runs_only_as_a_godel_process_with_its_config`, `setup_records_the_chat_that_sent_start`, `setup_ignores_messages_before_the_code`, `setup_ignores_a_wrong_code`, `setup_with_no_token_is_a_usage_error` |
+| One intake at most, and never one that drops every message: setup refuses while the tree holds the plain process under `/` labelled `inbox`, writes the config only once a chat is recorded, and the intake refuses a config that allows no chat. | A second intake fighting the first with 409s; a rerun of setup leaving an empty allow list that the next restart loads, so every message is confirmed and lost | `setup_refuses_while_an_intake_exists`, `the_intake_is_the_plain_process_under_the_root_labelled_inbox`, `setup_leaves_the_config_alone_until_a_chat_is_recorded`, `a_config_that_allows_no_chat_is_refused`, `the_intake_runs_only_as_a_godel_process_with_its_config` |
 
 ## 3. Imports
 
-`wire` only, with `serde`, `serde_json`, `schemars` and `thiserror`: no
-runtime, socket, store or terminal crate, and no I/O, clock, thread or process
-module in the source. Guard: `inbox_core_is_pure`.
+The core: `wire` only, with `serde`, `serde_json`, `schemars` and `thiserror`:
+no runtime, socket, store or terminal crate, and no I/O, clock, thread or
+process module in the source. Guard: `inbox_core_is_pure`.
+
+Its adapters and commands import these parts' calls, each as its caller:
+
+| Importer | Part | Calls |
+|---|---|---|
+| `inbox-topics-hub` | hub, over `wire-rpc-socket` | `declare`, `publish`, and `subscribe` with an owner and no name, up to `Live` |
+| `inbox-intake-telegram` | none: the Telegram Bot API over HTTPS | `getUpdates`, `getWebhookInfo` |
+| `godel inbox send`, `dismiss` | workspaces | `watch` of `/` up to `Live`, for the projects in the tree |
+| `godel inbox setup telegram` | workspaces | `watch` of `/` up to `Live`, for an intake already there; `start` of the intake |
+| `godel inbox done`, `list` from a session | bridge | `Session::project`, the project a session is in |
 
 ## 4. External facts
 

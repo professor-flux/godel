@@ -63,6 +63,9 @@ pub enum ConfigError {
     /// The file is not `{"token": "...", "chats": [<id>, ...]}`.
     #[error("the config file is not {{\"token\": \"...\", \"chats\": [<chat id>, ...]}}: {0}")]
     Malformed(String),
+    /// The file allows no chat, so every message would be dropped.
+    #[error("no chat is allowed: run godel inbox setup telegram")]
+    NoChats,
 }
 
 /// The config file as it is written.
@@ -74,7 +77,7 @@ struct File {
 }
 
 /// The config and token in the file at `path`, which only its owner may
-/// read or write.
+/// read or write, and which allows at least one chat.
 pub fn load(path: &std::path::Path) -> Result<(Config, Token), ConfigError> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
@@ -94,6 +97,9 @@ pub fn load(path: &std::path::Path) -> Result<(Config, Token), ConfigError> {
             e.column()
         ))
     })?;
+    if file.chats.is_empty() {
+        return Err(ConfigError::NoChats);
+    }
     Ok((Config::new(file.chats), Token(file.token)))
 }
 

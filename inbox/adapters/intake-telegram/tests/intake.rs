@@ -342,6 +342,19 @@ fn save_makes_an_existing_file_private_before_writing() {
 }
 
 #[test]
+fn a_config_that_allows_no_chat_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("telegram.json");
+    save(&file, &Token::new("123:SECRET".into()), &[]).unwrap();
+    let refused = load(&file).unwrap_err();
+    assert_eq!(refused, ConfigError::NoChats);
+    assert_eq!(
+        refused.to_string(),
+        "no chat is allowed: run godel inbox setup telegram"
+    );
+}
+
+#[test]
 fn a_saved_config_loads_its_chats() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("telegram.json");

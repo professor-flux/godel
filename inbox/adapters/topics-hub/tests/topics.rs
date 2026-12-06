@@ -26,6 +26,9 @@ struct Memory {
     entries: HashMap<String, Value>,
     removed: Vec<String>,
     callers: Vec<String>,
+    /// Whether a subscribe's stream ends before `Live`, as a daemon closing
+    /// the connection does.
+    ends_early: bool,
 }
 
 struct Calls {
@@ -103,8 +106,10 @@ fn held_at(memory: &Memory, owner: &Path) -> Answer {
             events.push(json!({"Removed": {"seq": 99, "topic": {"owner": at, "name": name}}}));
         }
     }
-    events.push(json!({"Live": memory.seq}));
-    let (items, rx) = mpsc::channel(events.len());
+    if !memory.ends_early {
+        events.push(json!({"Live": memory.seq}));
+    }
+    let (items, rx) = mpsc::channel(events.len().max(1));
     for event in events {
         items.try_send(Ok(event)).unwrap();
     }
@@ -246,4 +251,17 @@ async fn a_silent_hub_fails_within_the_deadline() {
         began.elapsed()
     );
     assert!(failed.0.contains("did not answer"), "{failed:?}");
+}
+
+#[tokio::test]
+async fn a_subscription_that_ends_before_live_fails() {
+    let stand = Stand::start().await;
+    stand.hold("/a:intake/x", json!("x"));
+    stand.memory.lock().unwrap().ends_early = true;
+    let failed = stand
+        .topics("/inbox")
+        .held(&Path::root(), &name("intake"))
+        .await
+        .unwrap_err();
+    assert!(failed.0.contains("ended before Live"), "{failed:?}");
 }

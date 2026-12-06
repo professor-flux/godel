@@ -62,7 +62,8 @@ impl HubTopics {
     }
 
     /// Each topic of an owner at or below `under` whose name is `prefix` or
-    /// below it, and its latest value, up to `Live`.
+    /// below it, and its latest value, up to `Live`; a stream that ends
+    /// before `Live` fails.
     async fn read(&self, under: &Path, prefix: &Name) -> Result<Held, Failed> {
         let client = self.connect().await?;
         let mut params = Map::new();
@@ -83,10 +84,12 @@ impl HubTopics {
                     held.remove(&topic);
                 }
                 Event::Declared { .. } => {}
-                Event::Live(_) => break,
+                Event::Live(_) => return Ok(Held(held.into_iter().collect())),
             }
         }
-        Ok(Held(held.into_iter().collect()))
+        // Part of what is held is not what is held: the core would take a
+        // missing topic for one never written.
+        Err(Failed("the subscription ended before Live".into()))
     }
 }
 

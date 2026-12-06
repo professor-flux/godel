@@ -211,6 +211,10 @@ fn topic(owner: &Path, family: &str, id: &ItemId) -> Topic {
     }
 }
 
+/// The label of the intake's process, the plain process directly under `/`:
+/// setup starts it so labelled, and the screen finds it by it.
+pub const INTAKE_LABEL: &str = "inbox";
+
 /// `owner`'s topic for the item `id`: `intake/<id>`.
 pub fn intake_topic(owner: &Path, id: &ItemId) -> Topic {
     topic(owner, INTAKE, id)
