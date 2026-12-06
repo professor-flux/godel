@@ -13,7 +13,8 @@ use wire::Path;
 
 use workspaces::Kind;
 
-use super::model::{Field, Mode, Model, Pane, PaneState};
+use super::form::FormKind;
+use super::model::{Mode, Model, Pane, PaneState};
 
 /// What a foot item does when pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,9 +134,16 @@ const LINE_ITEMS: &[Item] = &[
     item("Enter", "ok", Press::Key(KeyCode::Enter)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
-const AGENT_ITEMS: &[Item] = &[
-    item("Tab", "next agent", Press::Key(KeyCode::Tab)),
+/// The foot of a form: its keys, each pressed as the key.
+const SESSION_FORM_ITEMS: &[Item] = &[
     item("Enter", "start", Press::Key(KeyCode::Enter)),
+    item("Tab", "next field", Press::Key(KeyCode::Tab)),
+    item("Esc", "cancel", Press::Key(KeyCode::Esc)),
+];
+const PROJECT_FORM_ITEMS: &[Item] = &[
+    item("Enter", "make", Press::Key(KeyCode::Enter)),
+    item("\u{2191}\u{2193}", "pick", Press::Nothing),
+    item("Tab", "next field", Press::Key(KeyCode::Tab)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
 const CONFIRM_ITEMS: &[Item] = &[
@@ -165,8 +173,11 @@ fn items(model: &Model) -> &'static [Item] {
         Mode::InPanel => PANEL_ITEMS,
         Mode::Arrange => ARRANGE_ITEMS,
         Mode::Resize => RESIZE_ITEMS,
-        Mode::Line(Field::SessionAgent(..), _) => AGENT_ITEMS,
         Mode::Line(..) => LINE_ITEMS,
+        Mode::Form(form) => match form.kind {
+            FormKind::Session(_) => SESSION_FORM_ITEMS,
+            FormKind::Project => PROJECT_FORM_ITEMS,
+        },
         Mode::Confirm(_) => CONFIRM_ITEMS,
     }
 }
@@ -252,8 +263,11 @@ pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
         })
         .collect();
     let total: u16 = placed.iter().map(|p| p.width).sum();
-    let beside =
-        foot_note(model).is_some() || matches!(model.mode(), Mode::Line(..) | Mode::Confirm(_));
+    let beside = foot_note(model).is_some()
+        || matches!(
+            model.mode(),
+            Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
+        );
     let mut x = if beside {
         cols.saturating_sub(total)
     } else {

@@ -5,7 +5,8 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use mux::View;
 use mux_frontend_tui::logic::chrome::{MENU_ITEMS, Spot, foot, spot, tabs};
 use mux_frontend_tui::{
-    Effect, Field, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw, encode_mouse, start, step,
+    Effect, Field, FormField, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw, encode_mouse,
+    start, step,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -165,24 +166,15 @@ fn wide_tabs(cols: u16) -> Model {
     )
 }
 
-/// From `wide_tabs`, the keys to the agent step of a new session `s` in
-/// the wide-named project.
+/// From `wide_tabs`, the keys to the form of a new session in the
+/// wide-named project.
 fn agent_step() -> Vec<Input> {
-    agent_step_of("s")
-}
-
-/// From `wide_tabs`, the keys to the agent step of a new session `label` in
-/// the wide-named project.
-fn agent_step_of(label: &str) -> Vec<Input> {
-    let mut keys = vec![
+    vec![
         Input::Key(PREFIX),
         letter('t'),
         Input::Key(PREFIX),
         letter('a'),
-    ];
-    keys.extend(label.chars().map(letter));
-    keys.extend([code(KeyCode::Enter), code(KeyCode::Enter)]);
-    keys
+    ]
 }
 
 fn buffer_of(model: &Model, cols: u16) -> Buffer {
@@ -671,15 +663,11 @@ fn the_cursor_shows_only_where_keys_go() {
     assert!(!cursor(&resize).0);
 }
 
-/// The agent step's foot names the agent and its keys, a press on its Tab
-/// moves to the next agent, and no cursor is drawn: the agent is chosen, not
-/// typed.
+/// The form's foot names its keys, each pressed as the key: Tab moves to
+/// the next field, Esc cancels, and Enter starts the agent picked.
 #[test]
-fn the_agent_is_chosen_at_the_foot() {
-    let agent = |model: &Model| match model.mode() {
-        Mode::Line(Field::SessionAgent(.., agent), text) if text.is_empty() => agent.name(),
-        other => panic!("{other:?}"),
-    };
+fn the_form_is_pressed_at_the_foot() {
+    let form = |model: &Model| model.form().cloned().expect("a form");
     let foot_row = |model: &Model| {
         let drawn = buffer(model);
         (0..COLS)
@@ -687,41 +675,23 @@ fn the_agent_is_chosen_at_the_foot() {
             .collect::<String>()
     };
     let model = feed(wide_tabs(COLS), agent_step());
-    assert_eq!(agent(&model), "claude");
+    assert_eq!(form(&model).at, FormField::Agent);
     let shown = foot_row(&model);
-    for words in [
-        "agent of s: claude",
-        "Tab  next agent",
-        "Enter  start",
-        "Esc  cancel",
-    ] {
+    for words in ["Enter  start", "Tab  next field", "Esc  cancel"] {
         assert!(shown.contains(words), "{words:?} in {shown:?}");
     }
     let at = column_of(&model, "Tab");
     let (model, effects) = step(model, press(at, ROWS - 1));
-    assert!(
-        !effects
-            .iter()
-            .any(|e| matches!(e, Effect::Call(Op::Start { .. })))
-    );
-    assert_eq!(agent(&model), "pi");
-    assert!(foot_row(&model).contains("agent of s: pi"));
-    let mut terminal = Terminal::new(TestBackend::new(COLS, ROWS)).expect("a terminal");
-    terminal.hide_cursor().expect("hidden");
-    terminal.draw(|frame| draw(&model, frame)).expect("a draw");
-    assert!(
-        !terminal.backend().cursor_visible(),
-        "a cursor at the agent"
-    );
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Call(_))));
+    assert_eq!(form(&model).at, FormField::Folder);
 
-    // A press on Esc cancels, and one on Enter starts the agent shown, not
-    // the one kept.
     let at = column_of(&model, "Esc");
     let (cancelled, effects) = step(model, press(at, ROWS - 1));
     assert_eq!(cancelled.mode(), &Mode::Work);
     assert!(!effects.iter().any(|e| matches!(e, Effect::Call(_))));
+
     let mut keys = agent_step();
-    keys.push(code(KeyCode::Tab));
+    keys.push(code(KeyCode::Right));
     let model = feed(wide_tabs(COLS), keys);
     let at = column_of(&model, "Enter");
     let (model, effects) = step(model, press(at, ROWS - 1));
@@ -731,14 +701,6 @@ fn the_agent_is_chosen_at_the_foot() {
     });
     assert_eq!(command, Some(Command::new("godel").arg("bridge").arg("pi")));
     assert_eq!(model.mode(), &Mode::Work);
-
-    // A label too long to show beside the keys gives way to the agent.
-    let long = "s".repeat(60);
-    let model = feed(wide_tabs(COLS), agent_step_of(&long));
-    assert_eq!(agent(&model), "claude");
-    let shown = foot_row(&model);
-    assert!(shown.starts_with("agent: claude"), "{shown:?}");
-    assert!(shown.contains("Tab"), "{shown:?}");
 }
 
 #[test]

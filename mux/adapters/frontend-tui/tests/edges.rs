@@ -9,7 +9,7 @@
 //! mux, a session done unseen has its report asked of the hub, every input
 //! reaches `step` just after a `Tick`, a `latest` met by a hub of another
 //! build says nothing, and a daemon of another build ends the frontend saying
-//! why.
+//! why. The agents a new session may run are looked up on `PATH` here too.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
-use mux_frontend_tui::run::{Daemons, Serials, edges, edges_seen};
+use mux_frontend_tui::run::{Daemons, Serials, agents_on, edges, edges_seen};
 use mux_frontend_tui::{Held, Input, Op, Reply, TermSize, start};
 use serde_json::{Map, Value, json};
 use tokio::net::UnixListener;
@@ -863,15 +863,12 @@ async fn a_session_reaches_workspaces() {
     assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
     let none = KeyModifiers::NONE;
     let ctrl_space = || press(KeyCode::Char(' '), KeyModifiers::CONTROL);
-    // To the project's tab, then a session in it, of the agent offered first.
+    // To the project's tab, then a session in it, its form as it opens.
     let typed = [
         ctrl_space(),
         press(KeyCode::Char('t'), none),
         ctrl_space(),
         press(KeyCode::Char('a'), none),
-        press(KeyCode::Char('s'), none),
-        press(KeyCode::Enter, none),
-        press(KeyCode::Enter, none),
         press(KeyCode::Enter, none),
     ];
     for key in typed {
@@ -879,7 +876,7 @@ async fn a_session_reaches_workspaces() {
     }
     let start = first(ws, "start").await.expect("a start");
     assert_eq!(start["parent"], "/g");
-    assert_eq!(start["label"], "s");
+    assert_eq!(start["label"], "claude-1");
     assert_eq!(
         start["command"],
         json!({"argv": ["godel", "bridge", "claude"], "env": []})
@@ -995,4 +992,32 @@ fn an_old_streams_items_are_dropped() {
     );
     assert!(serials.admit(from(&Held::Tree, tree).as_ref()));
     assert!(serials.admit(None), "an input from no stream");
+}
+
+/// An agent is found when a folder of `PATH` holds an executable file of its
+/// name: not a file that does not run, nor a folder, nor a name in no folder
+/// of it.
+#[test]
+fn agents_are_found_on_the_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let (one, two) = (
+        tempfile::tempdir().expect("a dir"),
+        tempfile::tempdir().expect("a dir"),
+    );
+    let file = |dir: &tempfile::TempDir, name: &str, mode: u32| {
+        let at = dir.path().join(name);
+        std::fs::write(&at, "#!/bin/sh\n").expect("written");
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).expect("set");
+    };
+    file(&one, "claude", 0o755);
+    file(&one, "pi", 0o644);
+    std::fs::create_dir(one.path().join("opencode")).expect("a folder");
+    file(&two, "codex", 0o700);
+    let path = std::env::join_paths([one.path(), two.path()]).expect("a PATH");
+    let found: Vec<&str> = agents_on(Some(&path)).into_iter().collect();
+    assert_eq!(found, vec!["claude", "codex"]);
+    assert!(
+        agents_on(Some(&std::env::join_paths([one.path()]).expect("a PATH"))).contains("claude")
+    );
+    assert!(agents_on(None).is_empty());
 }

@@ -20,6 +20,7 @@ use workspaces::{
 
 use super::chrome::{MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
+use super::form::{self, Outcome};
 use super::model::{
     Agent, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState, Reply,
     Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
@@ -374,20 +375,7 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         Mode::InPanel => in_panel(model, &key, fx),
         Mode::Arrange => in_arrange(model, &key, fx),
         Mode::Resize => in_resize(model, &key, fx),
-        // The agent is chosen, not typed: Tab moves it, and keys typed do nothing.
-        Mode::Line(Field::SessionAgent(project, label, folder, agent), text) => {
-            let agent = if key.code == KeyCode::Tab {
-                agent.next()
-            } else {
-                agent
-            };
-            let field = Field::SessionAgent(project, label, folder, agent);
-            match key.code {
-                KeyCode::Enter => line_done(model, field, &text, fx),
-                KeyCode::Esc => {}
-                _ => model.mode = Mode::Line(field, text),
-            }
-        }
+        Mode::Form(open) => in_form(model, open, &key, fx),
         Mode::Line(field, mut text) => match key.code {
             KeyCode::Enter => line_done(model, field, &text, fx),
             KeyCode::Esc => {}
@@ -495,7 +483,10 @@ fn enter_panel(model: &mut Model) {
 /// What the mouse did. A press answers where it lands; a drag and a release
 /// follow the press that began them, wherever they land.
 fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
-    let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
+    let waiting = matches!(
+        model.mode,
+        Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
+    );
     match mouse.kind {
         MouseEventKind::Down(button) => {
             // Read from the frame the user clicked, which an error may have
@@ -554,7 +545,10 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
 /// where only the left selects. While a line or a confirmation waits, only
 /// the foot answers.
 fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) {
-    let waiting = matches!(model.mode, Mode::Line(..) | Mode::Confirm(_));
+    let waiting = matches!(
+        model.mode,
+        Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
+    );
     match at {
         Spot::Foot(press) => pressed(model, press, fx),
         _ if waiting => {}
@@ -1002,7 +996,7 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
     match (c, shown, focus) {
         ('w', _, _) => model.mode = Mode::Line(Field::ProjectLabel, String::new()),
         ('a', shown, _) => match shown.and_then(|tab| model.project_of(&tab)) {
-            Some(project) => model.mode = Mode::Line(Field::SessionLabel(project), String::new()),
+            Some(project) => model.mode = Mode::Form(form::session_form(model, project)),
             None => {
                 model.error = Some("a session goes in a project: show its tab, or make one".into());
             }
@@ -1126,22 +1120,28 @@ fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) 
                 fx.push(Effect::Call(Op::Make { label, folder }));
             }
         }
-        Field::SessionLabel(project) => {
-            if let Some(label) = label_typed(model, text) {
-                let folder = model.tree.projects.get(&project).map_or_else(
-                    || model.opened.as_path().display().to_string(),
-                    |p| p.folder.as_path().display().to_string(),
-                );
-                model.mode = Mode::Line(Field::SessionFolder(project, label), folder);
+        Field::Rename(path) => {
+            if let Some(label) = label_typed(model, text)
+                && label.as_str() != model.label_of(&path)
+            {
+                fx.push(Effect::Call(Op::Rename { path, label }));
             }
         }
-        Field::SessionFolder(project, label) => {
-            if let Some(folder) = folder_typed(model, text) {
-                let field = Field::SessionAgent(project, label, folder, model.agent);
-                model.mode = Mode::Line(field, String::new());
-            }
-        }
-        Field::SessionAgent(project, label, folder, agent) => {
+    }
+}
+
+/// A key in the form: it stays open, is cancelled, or makes what it says.
+fn in_form(model: &mut Model, open: form::Form, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    match form::key(model, open, key) {
+        Outcome::Open(open) => model.mode = Mode::Form(open),
+        Outcome::Cancelled => {}
+        Outcome::Make { label, folder } => fx.push(Effect::Call(Op::Make { label, folder })),
+        Outcome::Start {
+            project,
+            label,
+            folder,
+            agent,
+        } => {
             model.agent = agent;
             // Laid out as the seat, by its label, as it will be once started.
             let new = stand_in(model, &project);
@@ -1157,13 +1157,6 @@ fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) 
                 folder: Some(folder),
                 size,
             }));
-        }
-        Field::Rename(path) => {
-            if let Some(label) = label_typed(model, text)
-                && label.as_str() != model.label_of(&path)
-            {
-                fx.push(Effect::Call(Op::Rename { path, label }));
-            }
         }
     }
 }
@@ -1220,7 +1213,11 @@ fn start_line(model: &mut Model, workspace: &Path, text: &str, fx: &mut Vec<Effe
 fn on_paste(model: &mut Model, text: &str, fx: &mut Vec<Effect>) {
     match &mut model.mode {
         Mode::Work => send(model, |m| Some(encode_paste(text, m)), fx),
-        Mode::Line(Field::SessionAgent(..), _) => {}
+        Mode::Form(_) => {
+            if let Mode::Form(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                model.mode = Mode::Form(form::paste(model, open, text));
+            }
+        }
         Mode::Line(_, line) => line.extend(text.chars().filter(|c| !c.is_control())),
         _ => {}
     }

@@ -1,8 +1,10 @@
 //! The frontend's edges: `run` turns what the user's terminal and the daemons
 //! send into `Input`s for `step`, and carries out the `Effect`s it asks for.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::OsStr;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +24,7 @@ use wire_rpc_socket::{Client, Error, socket_path};
 use workspaces::{Folder, Size};
 
 use crate::logic::draw::draw;
-use crate::logic::model::{Effect, Held, Input, Model, Op, Reply, TermSize};
+use crate::logic::model::{Agent, Effect, Held, Input, Model, Op, Reply, TermSize};
 use crate::logic::step::{start, step};
 use crate::terminal::{Restore, copy, install_panic_hook, notify};
 
@@ -50,7 +52,9 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
         *size.as_ref().unwrap_or(&fallback),
         opened,
     )?;
-    let model = model.with_user_home(std::env::var("HOME").ok());
+    let model = model
+        .with_user_home(std::env::var("HOME").ok())
+        .with_agents_found(agents_on(std::env::var_os("PATH").as_deref()));
     size.map_err(|e| format!("cannot read the terminal's size: {e}"))?;
     let daemons = Daemons {
         mux: socket_path("mux").map_err(|e| e.to_string())?,
@@ -75,6 +79,22 @@ pub async fn run(name: String, build: Build) -> Result<(), String> {
     drop(restore);
     drop(hook);
     ran
+}
+
+/// The agents, by the word `godel bridge` takes, that `path`, a `PATH`,
+/// holds: an executable file of that name in one of its folders.
+#[doc(hidden)]
+pub fn agents_on(path: Option<&OsStr>) -> BTreeSet<&'static str> {
+    let folders: Vec<PathBuf> = path
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let runs = |file: PathBuf| {
+        std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    };
+    (Agent::all().into_iter())
+        .map(Agent::name)
+        .filter(|name| folders.iter().any(|folder| runs(folder.join(name))))
+        .collect()
 }
 
 /// The sockets of the daemons the frontend calls.

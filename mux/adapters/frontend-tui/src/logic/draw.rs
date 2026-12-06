@@ -492,24 +492,15 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
             (String::new(), None)
         }
+        Mode::Form(_) => (String::new(), None),
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),
                 Field::ProjectLabel => "project name: ".to_string(),
-                Field::SessionLabel(project) => {
-                    format!("session in {}: ", model.label_of(project))
-                }
-                Field::ProjectFolder(label) | Field::SessionFolder(_, label) => {
-                    format!("folder of {label}: ")
-                }
+                Field::ProjectFolder(label) => format!("folder of {label}: "),
                 Field::Rename(path) => format!("rename {}: ", model.label_of(path)),
-                Field::SessionAgent(_, label, _, agent) => {
-                    format!("agent of {label}: {}", agent.name())
-                }
             };
-            // The agent is chosen, not typed, so it draws no cursor.
-            let typed = !matches!(field, Field::SessionAgent(..));
-            (label, typed.then_some(text.as_str()))
+            (label, Some(text.as_str()))
         }
         Mode::Confirm(list) => {
             let text = match list.as_slice() {
@@ -525,14 +516,6 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
     };
     let placed = foot(model, screen.width);
     let x = placed.first().map_or(screen.width, |p| p.x);
-    // The agent is what Enter starts, so a label too long for the room
-    // gives way to it.
-    let left = match model.mode() {
-        Mode::Line(Field::SessionAgent(.., agent), _) if width(&left) > x => {
-            format!("agent: {}", agent.name())
-        }
-        _ => left,
-    };
     let plain = Style::new();
     let mut cursor = None;
     // An error outranks the words, which give way first.

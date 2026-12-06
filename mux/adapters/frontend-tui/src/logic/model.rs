@@ -13,6 +13,8 @@ use workspaces::{
     Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
 };
 
+use super::form::Form;
+
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
 pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
 
@@ -182,7 +184,7 @@ pub enum Effect {
 }
 
 /// The agents a new session may run, each the word `godel bridge` takes,
-/// in the order Tab moves through them; the first is offered until one is
+/// in the order the form shows them; the first is offered until one is
 /// started.
 const AGENTS: [&str; 4] = ["claude", "pi", "opencode", "codex"];
 
@@ -204,6 +206,11 @@ impl Agent {
         let mut after = AGENTS.iter().skip_while(|a| **a != self.0).skip(1);
         Agent(after.next().copied().unwrap_or(AGENTS[0]))
     }
+
+    /// Every agent, in the order the form shows them.
+    pub fn all() -> [Agent; 4] {
+        AGENTS.map(Agent)
+    }
 }
 
 /// What a line typed at the foot is for.
@@ -215,13 +222,6 @@ pub enum Field {
     ProjectLabel,
     /// The folder of a new project of this label.
     ProjectFolder(Label),
-    /// The label of a new session in this project.
-    SessionLabel(Path),
-    /// The folder of a new session of this label in this project.
-    SessionFolder(Path, Label),
-    /// The agent of a new session of this label and folder in this project,
-    /// chosen by Tab rather than typed, so its line stays empty.
-    SessionAgent(Path, Label, Folder, Agent),
     /// The new label of this project or process.
     Rename(Path),
 }
@@ -241,6 +241,8 @@ pub enum Mode {
     Resize,
     /// It edits the line typed at the foot.
     Line(Field, String),
+    /// It fills in the form of a new session or project.
+    Form(Form),
     /// `y` ends these projects and processes, the first and what is below
     /// it; any other key cancels.
     Confirm(Vec<Path>),
@@ -534,6 +536,9 @@ pub struct Model {
     pub(crate) toast: Option<Toast>,
     /// The user's home folder, shown as `~` in a toast.
     pub(crate) user_home: Option<String>,
+    /// The agents the edges found on `PATH`; none when never told, which
+    /// counts every agent found.
+    pub(crate) found: Option<BTreeSet<&'static str>>,
 }
 
 /// A short message at the foot that acknowledges what happened.
@@ -622,6 +627,30 @@ impl Model {
             flashes: BTreeMap::new(),
             toast: None,
             user_home: None,
+            found: None,
+        }
+    }
+
+    /// The model with `found` as the agents on `PATH`, by the word `godel
+    /// bridge` takes; the edges look, since the logic reads no environment.
+    pub fn with_agents_found(mut self, found: BTreeSet<&'static str>) -> Model {
+        self.found = Some(found);
+        self
+    }
+
+    /// Whether `agent` was found on `PATH`: every agent is while the edges
+    /// never said.
+    pub fn agent_found(&self, agent: Agent) -> bool {
+        self.found
+            .as_ref()
+            .is_none_or(|found| found.contains(agent.name()))
+    }
+
+    /// The form being filled in, if one is open.
+    pub fn form(&self) -> Option<&Form> {
+        match &self.mode {
+            Mode::Form(form) => Some(form),
+            _ => None,
         }
     }
 
