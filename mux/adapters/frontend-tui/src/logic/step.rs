@@ -18,7 +18,9 @@ use workspaces::{
     Refused, Size, Status,
 };
 
-use super::chrome::{FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
+use super::chrome::{
+    self, FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot,
+};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::form::{self, FormField, Outcome};
 use super::model::{
@@ -435,6 +437,7 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
             let outcome = palette::key(model, open, &key);
             palette_done(model, outcome, fx);
         }
+        Mode::Help { scroll } => in_help(model, scroll, &key),
         Mode::Confirm(list) => {
             if key.code == KeyCode::Char('y')
                 && key.modifiers == KeyModifiers::NONE
@@ -465,15 +468,30 @@ fn palette_done(model: &mut Model, outcome: palette::Outcome, fx: &mut Vec<Effec
     }
 }
 
+/// A key on the keys sheet: the arrows scroll it, as far as its ends, and
+/// Esc, `q` or `?` close it; the prefix and every other key are dropped.
+fn in_help(model: &mut Model, scroll: u16, key: &KeyEvent) {
+    model.mode = match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | '?') => Mode::Work,
+        KeyCode::Up => Mode::Help {
+            scroll: scroll.saturating_sub(1),
+        },
+        KeyCode::Down => Mode::Help {
+            scroll: scroll.saturating_add(1).min(chrome::help_last(model)),
+        },
+        _ => Mode::Help { scroll },
+    };
+}
+
 /// Whether a box over the view is open: Ctrl+Space is no key of it, and a
 /// press outside it closes it.
 fn overlay_open(model: &Model) -> bool {
-    matches!(model.mode, Mode::Palette(_))
+    matches!(model.mode, Mode::Palette(_) | Mode::Help { .. })
 }
 
 /// Whether `at` is on the box over the view.
 fn on_overlay(at: &Spot) -> bool {
-    matches!(at, Spot::Palette(_) | Spot::PaletteBox)
+    matches!(at, Spot::Palette(_) | Spot::PaletteBox | Spot::HelpBox)
 }
 
 /// A key in the menu: the arrows walk it and Enter does the item they are on,
@@ -616,6 +634,17 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                 model.grip = None;
             }
         }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            if let Mode::Help { scroll } = model.mode =>
+        {
+            let notch = u16::try_from(NOTCH).unwrap_or(u16::MAX);
+            let scroll = if mouse.kind == MouseEventKind::ScrollUp {
+                scroll.saturating_sub(notch)
+            } else {
+                scroll.saturating_add(notch).min(chrome::help_last(model))
+            };
+            model.mode = Mode::Help { scroll };
+        }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !waiting => {
             wheel(model, &mouse, fx);
         }
@@ -639,7 +668,7 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
                 palette_done(model, outcome, fx);
             }
         }
-        Spot::PaletteBox => {}
+        Spot::PaletteBox | Spot::HelpBox => {}
         _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
         Spot::Tab(tab) => {
@@ -1118,6 +1147,7 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
         },
         (' ', _, _) => model.mode = Mode::Palette(palette::open(model, PaletteKind::GoTo)),
         (':', _, _) => model.mode = Mode::Palette(palette::open(model, PaletteKind::Commands)),
+        ('?', _, _) => model.mode = Mode::Help { scroll: 0 },
         ('p', _, _) => enter_panel(model),
         ('f', _, _) => model.panel.shown = !model.panel.shown,
         ('c', Some(tab), _) => fx.push(Effect::Call(Op::Close(tab))),

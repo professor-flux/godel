@@ -122,6 +122,7 @@ pub const COMMANDS: &[Command] = &[
         "commands\u{2026}",
         Needs::Nothing,
     ),
+    command('?', Group::View, "keys", "all keys", Needs::Nothing),
     command('q', Group::View, "quit", "quit the view", Needs::Nothing),
 ];
 
@@ -197,7 +198,8 @@ const fn spare(key: &'static str, does: &'static str) -> Item {
     }
 }
 
-const WORK_ITEMS: &[Item] = &[
+/// The foot while working: the menu, and its keys while they fit.
+pub const WORK_ITEMS: &[Item] = &[
     item("Ctrl+Space", "menu", Press::Menu),
     spare("w", "project"),
     spare("a", "session"),
@@ -233,7 +235,8 @@ pub const MENU_ITEMS: &[Item] = &[
     action("j", "next"),
     action("q", "quit"),
 ];
-const PANEL_ITEMS: &[Item] = &[
+/// The keys while they move in the panel.
+pub const PANEL_ITEMS: &[Item] = &[
     item("\u{2191}\u{2193}", "move", Press::Nothing),
     item("Enter", "open", Press::Key(KeyCode::Enter)),
     item("Space", "fold", Press::Key(KeyCode::Char(' '))),
@@ -241,7 +244,8 @@ const PANEL_ITEMS: &[Item] = &[
     item("e", "end", Press::Key(KeyCode::Char('e'))),
     item("Esc", "leave", Press::Key(KeyCode::Esc)),
 ];
-const ARRANGE_ITEMS: &[Item] = &[
+/// The keys of arrange mode.
+pub const ARRANGE_ITEMS: &[Item] = &[
     item("arrows", "move it", Press::Nothing),
     item("h", "hide it", Press::Key(KeyCode::Char('h'))),
     item(
@@ -257,28 +261,32 @@ const ARRANGE_ITEMS: &[Item] = &[
     ),
     item("Esc", "done", Press::Key(KeyCode::Esc)),
 ];
-const RESIZE_ITEMS: &[Item] = &[
+/// The keys of resize mode.
+pub const RESIZE_ITEMS: &[Item] = &[
     item("arrows", "size it", Press::Nothing),
     item("Enter", "done", Press::Key(KeyCode::Enter)),
     item("Esc", "done", Press::Key(KeyCode::Esc)),
 ];
-const LINE_ITEMS: &[Item] = &[
+/// The keys while a line is typed at the foot.
+pub const LINE_ITEMS: &[Item] = &[
     item("Enter", "ok", Press::Key(KeyCode::Enter)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
-/// The foot of a form: its keys, each pressed as the key.
-const SESSION_FORM_ITEMS: &[Item] = &[
+/// The foot of a new session's form: its keys, each pressed as the key.
+pub const SESSION_FORM_ITEMS: &[Item] = &[
     item("Enter", "start", Press::Key(KeyCode::Enter)),
     item("Tab", "next field", Press::Key(KeyCode::Tab)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
-const PROJECT_FORM_ITEMS: &[Item] = &[
+/// The foot of a new project's form.
+pub const PROJECT_FORM_ITEMS: &[Item] = &[
     item("Enter", "make", Press::Key(KeyCode::Enter)),
     item("\u{2191}\u{2193}", "pick", Press::Nothing),
     item("Tab", "next field", Press::Key(KeyCode::Tab)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
 ];
-const CONFIRM_ITEMS: &[Item] = &[
+/// The keys while an end waits to be confirmed.
+pub const CONFIRM_ITEMS: &[Item] = &[
     item("y", "end", Press::Key(KeyCode::Char('y'))),
     item("other", "cancels", Press::Key(KeyCode::Esc)),
 ];
@@ -312,7 +320,7 @@ fn items(model: &Model) -> &'static [Item] {
         },
         Mode::Confirm(_) => CONFIRM_ITEMS,
         // A box names its own keys on its border.
-        Mode::Palette(_) => &[],
+        Mode::Palette(_) | Mode::Help { .. } => &[],
     }
 }
 
@@ -961,6 +969,75 @@ pub fn place_row(model: &Model, path: &Path) -> (String, String) {
     (format!("{glyph} {}", palette::place_text(model, path)), age)
 }
 
+/// The groups of the menu, in the order the guide and the sheet show them.
+pub const GROUPS: [Group; 4] = [Group::Make, Group::GoTo, Group::Pane, Group::View];
+
+/// The keys sheet: a row of each key and its words, under the heading of
+/// its section, a heading a row with no words and a blank row before each
+/// section but the first. Built from the lists the foot uses and from
+/// [`COMMANDS`], so it says what the keys do.
+pub fn help_lines() -> Vec<(String, String)> {
+    let mut lines: Vec<(String, String)> = Vec::new();
+    let row = |key: &str, words: &str| (key.to_string(), words.to_string());
+    let section = |lines: &mut Vec<(String, String)>, heading: &str, items: &[Item]| {
+        if !lines.is_empty() {
+            lines.push(row("", ""));
+        }
+        lines.push(row(heading, ""));
+        for item in items {
+            let line = row(item.key, item.does);
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    };
+    let needed: Vec<Item> = WORK_ITEMS.iter().filter(|i| !i.optional).copied().collect();
+    section(&mut lines, "while working", &needed);
+    lines.push(row("Alt+arrows", "move focus"));
+    section(&mut lines, "menu", &[]);
+    for group in GROUPS {
+        lines.push(row(group.title(), ""));
+        let keys = COMMANDS.iter().filter(|c| c.group == group);
+        lines.extend(keys.map(|c| (key_name(c.key), c.word.to_string())));
+    }
+    section(&mut lines, "panel", PANEL_ITEMS);
+    section(&mut lines, "arrange", ARRANGE_ITEMS);
+    section(&mut lines, "resize", RESIZE_ITEMS);
+    section(&mut lines, "a line", LINE_ITEMS);
+    let form: Vec<Item> = [SESSION_FORM_ITEMS, PROJECT_FORM_ITEMS].concat();
+    section(&mut lines, "the form", &form);
+    section(&mut lines, "a confirmation", CONFIRM_ITEMS);
+    lines
+}
+
+/// Where the keys sheet lies while it is open: the rows between the tab
+/// line and the foot, less a column each side, or the whole screen when it
+/// is too small for that.
+pub fn help_rect(model: &Model) -> Rect {
+    if matches!(model.mode(), Mode::Help { .. }) {
+        help_area(model.size)
+    } else {
+        Rect::ZERO
+    }
+}
+
+/// Where the keys sheet lies on a terminal of `size`.
+fn help_area(size: TermSize) -> Rect {
+    let TermSize { rows, cols } = size;
+    let (top, room) = if rows >= 5 { (1, rows - 2) } else { (0, rows) };
+    let (left, width) = if cols >= 3 { (1, cols - 2) } else { (0, cols) };
+    Rect::new(left, top, width, room)
+}
+
+/// The furthest the keys sheet scrolls on this terminal: its last row at
+/// the bottom of its box.
+pub fn help_last(model: &Model) -> u16 {
+    let inside = help_area(model.size).height.saturating_sub(2);
+    u16::try_from(help_lines().len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(inside)
+}
+
 /// What lies at a column and row of the terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Spot {
@@ -986,6 +1063,8 @@ pub enum Spot {
     Palette(usize),
     /// The rest of the palette's box.
     PaletteBox,
+    /// The keys sheet.
+    HelpBox,
     /// Nothing that answers.
     Nothing,
 }
@@ -1006,6 +1085,9 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     }
     if let Some(at) = palette_spot(model, col, row) {
         return at;
+    }
+    if help_rect(model).contains(at) {
+        return Spot::HelpBox;
     }
     if row == 0 && area.row == 1 {
         if not_shown(model).is_some_and(|(_, x)| col >= x) {

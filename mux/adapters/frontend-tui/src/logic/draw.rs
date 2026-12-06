@@ -13,9 +13,9 @@ use workspaces::Code;
 use super::chrome::{
     FORM_LABEL, FormRow, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, agent_spans,
     agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot, foot_error,
-    foot_toast, form_rect, form_rows, form_text_x, key_name, marked_row, not_shown, palette_rect,
-    palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text, tab_label,
-    tabs, view_label, width,
+    foot_toast, form_rect, form_rows, form_text_x, help_lines, help_rect, key_name, marked_row,
+    not_shown, palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text, screen_top,
+    summary_text, tab_label, tabs, view_label, width,
 };
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
@@ -132,6 +132,9 @@ pub fn draw(model: &Model, frame: &mut Frame) {
     }
     if let Some(open) = model.palette() {
         cursor = palette_box(model, open, buf);
+    }
+    if let Mode::Help { scroll } = model.mode() {
+        help_box(model, *scroll, buf);
     }
     if let Some((x, y)) = cursor.filter(|_| takes_keys)
         && x < screen.width
@@ -406,6 +409,55 @@ fn palette_box(model: &Model, open: &Palette, buf: &mut Buffer) -> Option<(u16, 
         }
     }
     cursor
+}
+
+/// The keys the keys sheet names on its bottom border.
+const HELP_FOOT: &str = " \u{2191}\u{2193} scroll \u{b7} Esc ";
+
+/// The keys sheet, from row `scroll`: each heading bold, each key in the
+/// accent colour in a column as wide as the widest, its words plain.
+fn help_box(model: &Model, scroll: u16, buf: &mut Buffer) {
+    let rect = help_rect(model);
+    if rect.is_empty() {
+        return;
+    }
+    let inner = boxed(buf, rect, Some(" keys "), HELP_FOOT);
+    let lines = help_lines();
+    let keys = (lines.iter())
+        .filter(|(_, words)| !words.is_empty())
+        .map(|(key, _)| width(key))
+        .max()
+        .unwrap_or(0);
+    // The menu's groups are headings within its section, a level in.
+    let deep: Vec<bool> = (lines.iter())
+        .scan(false, |menu, (key, words)| {
+            if key.is_empty() {
+                *menu = false;
+            }
+            let deep = *menu && key != "menu";
+            *menu = *menu || (key == "menu" && words.is_empty());
+            Some(deep)
+        })
+        .collect();
+    let left = inner.x.saturating_add(1);
+    let words_at = left.saturating_add(keys + 6);
+    let shown = lines.iter().zip(deep).skip(usize::from(scroll));
+    for (((key, words), deep), y) in shown.zip(inner.y..inner.bottom()) {
+        let from = left.saturating_add(if deep { 2 } else { 0 });
+        let room = inner.right().saturating_sub(from);
+        if words.is_empty() {
+            let bold = Style::new().add_modifier(Modifier::BOLD);
+            buf.set_stringn(from, y, cut(key, room), usize::from(room), bold);
+            continue;
+        }
+        let at = from.saturating_add(2);
+        let key_room = inner.right().saturating_sub(at);
+        let accent = Style::new().fg(ACCENT);
+        buf.set_stringn(at, y, cut(key, key_room), usize::from(key_room), accent);
+        let words_room = inner.right().saturating_sub(words_at);
+        let text = cut(words, words_room);
+        buf.set_stringn(words_at, y, text, usize::from(words_room), Style::new());
+    }
 }
 
 /// A drawn process's screen and mark, and its cursor if it is in focus.
@@ -772,7 +824,7 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
             (String::new(), None)
         }
-        Mode::Form(_) | Mode::Palette(_) => (String::new(), None),
+        Mode::Form(_) | Mode::Palette(_) | Mode::Help { .. } => (String::new(), None),
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),

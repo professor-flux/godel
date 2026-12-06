@@ -286,6 +286,11 @@ pub enum Mode {
     Confirm(Vec<Path>),
     /// It filters or picks in a palette.
     Palette(Palette),
+    /// It scrolls the keys sheet, this many rows down.
+    Help {
+        /// The sheet's first row shown.
+        scroll: u16,
+    },
 }
 
 /// The left panel, this frontend's alone.
