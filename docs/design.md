@@ -47,7 +47,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
 | inbox | the place items from outside the terminal wait until the user sends each to a project: the items and their topics in the hub, and the transitions between them |
-| bridge | what ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
+| bridge | what ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, tells it the items the user sent its project's inbox, names the session in the agent after its label, and writes the guide any agent in a session reads |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -758,6 +758,7 @@ The rules that span parts, each guarded in the part that keeps it:
 | a process and its view outlive the daemon, while the view's shape is unchanged | godel test `a_process_and_its_view_outlive_the_daemon` |
 | a kept process outlives its holder | godel test `a_process_whose_holder_died_comes_back_saved` |
 | every bridge `status` reads as the mux's activity | godel test `every_bridge_status_reads_as_its_activity` |
+| every item the inbox delivers reads, in the bridge, as the item it tells the agent | godel test `every_inbox_item_reads_as_the_item_the_bridge_tells` |
 
 ## Open assumptions
 

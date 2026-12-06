@@ -585,9 +585,9 @@ async fn told(
     };
     let (held, place) = tokio::join!(held, place);
     if from_agy {
-        Some(said_agy(&session, held.as_ref(), place.as_ref()))
+        Some(said_agy(&session, &moment, held.as_ref(), place.as_ref()))
     } else if from_codex {
-        said_codex(&session, held.as_ref(), place.as_ref())
+        said_codex(&session, &moment, held.as_ref(), place.as_ref())
     } else {
         let say = if from_opencode {
             said_opencode
