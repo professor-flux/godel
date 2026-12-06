@@ -207,10 +207,10 @@ fn foot_note(model: &Model) -> Option<&str> {
 
 /// The foot's items on a terminal `cols` wide: every item not optional, those
 /// optional that fit after the words of the rest, in order, and the words of as many of the leading ones as there is
-/// room for: from the left edge, or against the right beside an error, a line
-/// or a confirmation.
+/// room for: from the left edge, or against the right beside an error or a
+/// toast, a blank kept between, a line or a confirmation.
 pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
-    let room = cols.saturating_sub(foot_note(model).map_or(0, width));
+    let room = cols.saturating_sub(foot_note(model).map_or(0, |note| width(note) + 1));
     let columns =
         |item: &Item, worded| -> u16 { ribbons(item, worded).iter().map(|text| width(text)).sum() };
     let alone = |item: &Item| columns(item, false);

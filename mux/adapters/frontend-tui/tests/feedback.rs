@@ -1167,6 +1167,26 @@ fn an_error_wins_the_foot_over_a_toast() {
 }
 
 #[test]
+fn a_toast_or_an_error_keeps_a_blank_before_the_keys() {
+    let ended = Input::Answer(Op::End(p("/g/s2")), Reply::Value(Value::Null));
+    let (toasted, _) = feed(working(), [ended]);
+    let close = Input::Answer(Op::Close(p("/x")), Reply::Failed("boom".into()));
+    let (failed, _) = feed(working(), [close]);
+    for (model, note) in [(&toasted, "ended s2"), (&failed, "close x failed: boom")] {
+        let note = u16::try_from(note.chars().count()).expect("short");
+        for cols in 40..=200 {
+            let placed = mux_frontend_tui::logic::chrome::foot(model, cols);
+            let first = placed.first().expect("a key");
+            assert!(
+                first.x > note,
+                "at {cols} columns the keys start at {}, the note ends at {note}",
+                first.x
+            );
+        }
+    }
+}
+
+#[test]
 fn a_toast_ends_after_four_seconds() {
     let (model, _) = feed(
         two_projects(),
