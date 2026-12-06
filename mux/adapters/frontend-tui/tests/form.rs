@@ -676,7 +676,9 @@ fn a_path_typed_is_the_folder_or_one_picked() {
         model.form().expect("the form stays")
     ));
 
-    // A folder that starts with the path typed is listed, but not made in.
+    // A folder that starts with the path typed is listed, but not made in;
+    // the field is not red, as the path may be typed on to it, and the form
+    // says how to reach it.
     let (model, _) = feed(with_known(), [to_folder(), typed("/tmp/a")].concat());
     let (model, effects) = feed(
         model,
@@ -684,10 +686,12 @@ fn a_path_typed_is_the_folder_or_one_picked() {
     );
     assert_eq!(calls(&effects), vec![]);
     assert_eq!(listed(&model), owned(&["/tmp/abc"]));
-    assert!(folder_missing(
-        &model,
-        model.form().expect("the form stays")
-    ));
+    let form = model.form().expect("the form stays");
+    assert!(!folder_missing(&model, form));
+    assert_eq!(
+        form.error.as_deref(),
+        Some("/tmp/a is not a folder: Tab completes it, \u{2193} picks one")
+    );
     // Picked with the arrows, it is.
     let (_, effects) = feed(model, [code(KeyCode::Down), code(KeyCode::Enter)]);
     assert_eq!(started_in(&effects), Some("/tmp/abc".into()));

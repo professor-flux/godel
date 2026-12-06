@@ -335,16 +335,16 @@ fn target(model: &Model, form: &Form) -> Option<String> {
 }
 
 /// Whether the folder typed is known not to be there: a path not absolute,
-/// letters no folder holds, or a path its folder's listing answered without
-/// and none picked instead.
+/// or letters or a path no folder listed matches once its folder's listing
+/// answered. A path some folder only starts with is not, as more typed may
+/// reach it.
 pub fn folder_missing(model: &Model, form: &Form) -> bool {
+    let none = || folder_choices(model, form).is_empty();
     match typed(model, form) {
         Typed::All => false,
         Typed::Not => true,
-        Typed::Letters(_) => picked_row(model, form).is_none(),
-        Typed::Path(..) => {
-            matches!(form.listing, Listing::Answered(..)) && picked_row(model, form).is_none()
-        }
+        Typed::Letters(_) => none(),
+        Typed::Path(..) => matches!(form.listing, Listing::Answered(..)) && none(),
     }
 }
 
@@ -639,9 +639,14 @@ fn enter(model: &Model, mut form: Form) -> Outcome {
         return Outcome::Open(form);
     }
     let Some(folder) = target(model, &form).and_then(|t| Folder::parse(t).ok()) else {
-        let asked = matches!(form.listing, Listing::Asked(..));
-        if asked && matches!(typed(model, &form), Typed::Path(..)) {
+        let path = matches!(typed(model, &form), Typed::Path(..));
+        if path && matches!(form.listing, Listing::Asked(..)) {
             form.error = Some(LOOKING.to_string());
+        } else if path && !folder_missing(model, &form) {
+            let typed = form.folder.trim();
+            form.error = Some(format!(
+                "{typed} is not a folder: Tab completes it, \u{2193} picks one"
+            ));
         }
         return Outcome::Open(form);
     };
