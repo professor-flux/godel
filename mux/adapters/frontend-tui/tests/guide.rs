@@ -152,8 +152,8 @@ fn the_menu_shows_the_guide_in_four_groups() {
     assert_eq!(rect.bottom(), TERM.rows - 1, "just above the foot");
     assert_eq!(
         rect.height,
-        5 + 3,
-        "the longest group, a title and a border"
+        6 + 3,
+        "the longest group, go to, a title and a border"
     );
     let titles = line(&buffer, rect.y + 1);
     let at: Vec<usize> = ["make", "go to", "pane", "view"]

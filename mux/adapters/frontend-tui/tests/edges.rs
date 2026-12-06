@@ -35,6 +35,8 @@ const END_TAKES: Duration = Duration::from_secs(2);
 #[derive(Default)]
 struct Record {
     calls: Vec<(String, Map<String, Value>)>,
+    /// Who made each call, in order, where a stand-in keeps it.
+    callers: Vec<Path>,
     attaches: Vec<mpsc::Sender<Result<Value, Fault>>>,
     watches: Vec<mpsc::Sender<Result<Value, Fault>>>,
 }
@@ -153,7 +155,7 @@ impl Handler for Workspaces {
 }
 
 /// A stand-in hub, whose subscription sends a status and `Live`, then stays
-/// open.
+/// open, and which takes every `declare` and `publish`.
 struct Hub {
     describe: Describe,
     record: Shared,
@@ -167,15 +169,19 @@ impl Handler for Hub {
     async fn call(
         &self,
         method: &str,
-        _caller: Path,
+        caller: Path,
         params: Map<String, Value>,
     ) -> Result<Answer, Fault> {
         let mut record = self.record.lock().expect("not poisoned");
         record.calls.push((method.into(), params));
+        record.callers.push(caller);
         if method == "latest" {
             return Ok(Answer::Value(json!({
                 "seq": 4, "time": 0, "version": 1, "value": {"summary": "added retry"},
             })));
+        }
+        if method != "subscribe" {
+            return Ok(Answer::Value(json!({})));
         }
         let status = json!({"Published": {
             "topic": {"owner": "/g/s", "name": "status"},
@@ -417,6 +423,17 @@ fn frontend_seen_to<W: Write + Send + 'static>(
     (running, keys, seen)
 }
 
+/// The hub's status watch, of the watches its `subscribe`s hold, one each
+/// in the order made: the one that names `status`.
+fn status_watch(hub: &Shared) -> mpsc::Sender<Result<Value, Fault>> {
+    let record = hub.lock().expect("not poisoned");
+    let at = (record.calls.iter())
+        .filter(|(m, _)| m == "subscribe")
+        .position(|(_, p)| p.get("name") == Some(&json!("status")))
+        .expect("a status watch");
+    record.watches[at].clone()
+}
+
 fn count(record: &Shared, method: &str) -> usize {
     let record = record.lock().expect("not poisoned");
     record.calls.iter().filter(|(m, _)| m == method).count()
@@ -464,12 +481,88 @@ async fn the_status_watch_reaches_the_hub() {
     let stand = stand_in(BUILD);
     let (_running, _keys) = frontend(&stand);
     let hub = &stand.hub;
-    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 1).await);
+    // The status watch and the inbox's.
+    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 2).await);
     let record = hub.lock().expect("not poisoned");
-    let (_, params) = &record.calls[0];
-    assert!(params.get("owner").is_none(), "{params:?}");
-    // Only `status` topics: the hub sends nothing of any other.
-    assert_eq!(params.get("name"), Some(&json!("status")), "{params:?}");
+    let mut named: Vec<Option<&Value>> = Vec::new();
+    for (_, params) in &record.calls {
+        assert!(params.get("owner").is_none(), "{params:?}");
+        named.push(params.get("name"));
+    }
+    named.sort_by_key(|name| name.is_some());
+    // Only `status` topics for the one; every topic for the inbox's.
+    assert_eq!(named, vec![None, Some(&json!("status"))]);
+    assert!(
+        record.callers.iter().all(Path::is_root),
+        "{:?}",
+        record.callers
+    );
+}
+
+/// A publish of the inbox declares its topic as the inbox does, then
+/// publishes, both as `/`, the user, on the hub's socket.
+#[tokio::test]
+async fn a_publish_reaches_the_hub_as_the_user() {
+    let stand = stand_in(BUILD);
+    let (model, mut effects) = start(
+        "main",
+        false,
+        TermSize { rows: 24, cols: 80 },
+        Folder::parse("/work").expect("a folder"),
+    )
+    .expect("starts");
+    let id = inbox::ItemId::parse("tg-1-901").expect("an id");
+    let intake = Path::parse("/inbox").expect("a path");
+    let (topic, schema) = inbox::declares_intake(&intake, &id);
+    effects.push(mux_frontend_tui::Effect::Call(
+        mux_frontend_tui::Op::Publish {
+            topic: topic.clone(),
+            value: json!({"dismissed": {}}),
+            then: Vec::new(),
+        },
+    ));
+    let (_keys, events) = mpsc::channel(8);
+    let daemons = Daemons {
+        mux: stand.daemons.mux.clone(),
+        workspaces: stand.daemons.workspaces.clone(),
+        hub: stand.daemons.hub.clone(),
+    };
+    let _running = tokio::spawn(edges(
+        model,
+        effects,
+        daemons,
+        Build(BUILD.into()),
+        events,
+        std::io::sink(),
+    ));
+    let hub = &stand.hub;
+    assert!(until(Duration::from_secs(5), || count(hub, "publish") == 1).await);
+    let record = hub.lock().expect("not poisoned");
+    let asked: Vec<(&str, &Path)> = record
+        .calls
+        .iter()
+        .zip(&record.callers)
+        .filter(|((m, _), _)| m != "subscribe")
+        .map(|((m, _), caller)| (m.as_str(), caller))
+        .collect();
+    assert_eq!(
+        asked,
+        vec![("declare", &Path::root()), ("publish", &Path::root())]
+    );
+    let params = |method: &str| {
+        record
+            .calls
+            .iter()
+            .find(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .expect("the call")
+    };
+    let at = |p: &Map<String, Value>| (p["owner"].clone(), p["name"].clone());
+    let want = (json!(topic.owner), json!(topic.name));
+    assert_eq!(at(&params("declare")), want);
+    assert_eq!(params("declare")["schema"], schema);
+    assert_eq!(at(&params("publish")), want);
+    assert_eq!(params("publish")["value"], json!({"dismissed": {}}));
 }
 
 /// Every input but a `Tick` reaches `step` with a `Tick` just before it, so
@@ -486,7 +579,8 @@ async fn every_input_reaches_the_step_just_after_a_tick() {
             .any(|i| matches!(i, Input::Heard(hub::Event::Live(_))))
     };
     assert!(until(Duration::from_secs(5), heard).await);
-    assert!(count(hub, "subscribe") == 1);
+    // The status watch and, as it may come later, the inbox's.
+    assert!((1..=2).contains(&count(hub, "subscribe")));
     let x = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
     keys.send(Event::Key(x))
         .await
@@ -522,7 +616,8 @@ async fn a_done_unseen_asks_the_hub_for_its_report() {
     let stand = stand_in(BUILD);
     let (_running, _keys) = frontend(&stand);
     let (ws, hub) = (&stand.workspaces, &stand.hub);
-    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 1).await);
+    // The status watch and the inbox's.
+    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 2).await);
     assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
     // The tree shows `/g/s` running, in the tab not shown.
     let s = json!({"Changed": {
@@ -539,7 +634,7 @@ async fn a_done_unseen_asks_the_hub_for_its_report() {
         "topic": {"owner": "/g/s", "name": "status"},
         "entry": {"seq": 5, "time": 1, "version": 1, "value": {"state": "done"}},
     }});
-    let statuses = hub.lock().expect("not poisoned").watches[0].clone();
+    let statuses = status_watch(hub);
     statuses
         .send(Ok(done))
         .await
@@ -563,7 +658,8 @@ async fn a_latest_answered_by_a_hub_of_another_build_says_nothing() {
     let written = Written::default();
     let (running, _keys, seen) = frontend_seen_to(&stand, written.clone());
     let (ws, hub) = (&stand.workspaces, &stand.hub);
-    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 1).await);
+    // The status watch and the inbox's.
+    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 2).await);
     assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
     let s = json!({"Changed": {
         "path": "/g/s",
@@ -592,7 +688,7 @@ async fn a_latest_answered_by_a_hub_of_another_build_says_nothing() {
         "topic": {"owner": "/g/s", "name": "status"},
         "entry": {"seq": 5, "time": 1, "version": 1, "value": {"state": "done"}},
     }});
-    let statuses = hub.lock().expect("not poisoned").watches[0].clone();
+    let statuses = status_watch(hub);
     statuses
         .send(Ok(done))
         .await

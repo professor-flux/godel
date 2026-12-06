@@ -266,7 +266,8 @@ fn a_view_named_as_a_part_is_refused() {
         vec![
             Effect::Call(Op::WatchView),
             Effect::Call(Op::WatchTree),
-            Effect::Call(Op::WatchStatus)
+            Effect::Call(Op::WatchStatus),
+            Effect::Call(Op::WatchInbox)
         ]
     );
 }
@@ -3092,4 +3093,487 @@ fn a_give_way_cancels_a_waiting_show() {
     assert_eq!(model.shown(), Some(&p("/p")));
     let (model, _) = feed(model, [viewed(&["/p/a", "/p", "/n"])]);
     assert_eq!(model.shown(), Some(&p("/p")));
+}
+
+// The inbox screen.
+
+/// The time the inbox tests run at, in milliseconds since the epoch.
+const NOW: u64 = 1_800_000_000_000;
+const MINUTE: u64 = 60_000;
+
+fn item_id(text: &str) -> inbox::ItemId {
+    inbox::ItemId::parse(text).expect("an item id")
+}
+
+fn item(source: inbox::Source, text: &str, links: &[&str], ago: u64) -> inbox::Item {
+    inbox::Item {
+        source,
+        text: text.into(),
+        links: links.iter().map(|l| l.to_string()).collect(),
+        received: NOW - ago,
+    }
+}
+
+/// What the inbox's subscription heard of `topic` holding `value`.
+fn inboxed(topic: wire::Topic, value: serde_json::Value) -> Input {
+    Input::Inbox(hub::Event::Published {
+        topic,
+        entry: hub::Entry {
+            seq: hub::Seq(1),
+            time: hub::Time(0),
+            version: hub::Version(std::num::NonZeroU64::MIN),
+            value,
+        },
+    })
+}
+
+fn intake(id: &str, state: &inbox::Intake) -> Input {
+    let topic = inbox::intake_topic(&p("/inbox"), &item_id(id));
+    inboxed(topic, serde_json::to_value(state).expect("json"))
+}
+
+fn reel() -> inbox::Item {
+    item(
+        inbox::Source::Telegram,
+        "I like this type of transition",
+        &["https://instagram.com/reel/Cx1"],
+        2 * MINUTE,
+    )
+}
+
+/// The three items of the design's mockup, newest first: a reel, a note and
+/// a terminal's idea.
+fn three_items() -> Vec<Input> {
+    use inbox::{Intake, Source};
+    vec![
+        intake("tg-1-901", &Intake::Unsorted(reel())),
+        intake(
+            "tg-1-902",
+            &Intake::Unsorted(item(
+                Source::Telegram,
+                "remember: ask Riya about the referral",
+                &[],
+                60 * MINUTE,
+            )),
+        ),
+        intake(
+            "t-0000000000000001",
+            &Intake::Unsorted(item(
+                Source::Terminal,
+                "idea: thread on rust error handling",
+                &[],
+                180 * MINUTE,
+            )),
+        ),
+    ]
+}
+
+/// The intake, `/inbox`, labelled `inbox`, directly under `/`.
+fn the_intake(status: Status) -> Input {
+    changed("/inbox", status)
+}
+
+/// A frontend showing `/`, with three projects, the intake in `status`, and
+/// `items` in the inbox.
+fn with_inbox(status: Status, items: Vec<Input>) -> Model {
+    let mut inputs = vec![
+        viewed(&["/"]),
+        project("/j", "job-search"),
+        project("/c", "content-creation"),
+        project("/g", "godel"),
+        the_intake(status),
+        Input::Watched(Event::Live),
+    ];
+    inputs.extend(items);
+    inputs.push(Input::Inbox(hub::Event::Live(hub::Seq(1))));
+    feed(begun(), inputs).0
+}
+
+/// The inbox screen open on `items`, the time learnt.
+fn in_inbox(items: Vec<Input>) -> Model {
+    let model = with_inbox(RUNNING, items);
+    feed(model, [prefix(), key('i'), Input::Tick(NOW)]).0
+}
+
+/// The hub topics the model holds, as the inbox core reads them.
+fn held(items: Vec<Input>) -> inbox::Held {
+    let topics = items
+        .into_iter()
+        .map(|input| match input {
+            Input::Inbox(hub::Event::Published { topic, entry }) => (topic, entry.value),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    inbox::Held(topics)
+}
+
+fn publishes(effects: &[Effect]) -> Vec<Op> {
+    calls(effects)
+        .into_iter()
+        .filter(|op| matches!(op, Op::Publish { .. }))
+        .collect()
+}
+
+/// The publish of the first of `out`, with the rest to follow.
+fn publish_of(mut out: Vec<(wire::Topic, serde_json::Value)>) -> Op {
+    let (topic, value) = out.remove(0);
+    Op::Publish {
+        topic,
+        value,
+        then: out,
+    }
+}
+
+fn ok() -> Reply {
+    Reply::Value(serde_json::json!({}))
+}
+
+#[test]
+fn i_opens_the_inbox() {
+    let model = with_inbox(RUNNING, three_items());
+    let (model, effects) = feed(model, [prefix(), key('i')]);
+    assert_eq!(*model.mode(), Mode::Inbox { selected: 0 });
+    // The ages shown need the time, which comes as a tick.
+    assert!(effects.contains(&Effect::Wake(0)), "{effects:?}");
+    let (_, effects) = start("main", false, TERM, opened()).expect("starts");
+    assert!(
+        effects.contains(&Effect::Call(Op::WatchInbox)),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_number_sends_in_order() {
+    let model = in_inbox(three_items());
+    let id = item_id("tg-1-901");
+    let out = inbox::send(&held(three_items()), &id, &p("/c"), NOW).expect("a send");
+    assert_eq!(out.len(), 3, "Sending, New, then Sent");
+    // Projects are numbered in the panel's order: by label.
+    let (model, effects) = step(model, key('1'));
+    let first = publish_of(out.clone());
+    assert_eq!(publishes(&effects), vec![first.clone()]);
+    let (model, effects) = step(model, Input::Answer(first, ok()));
+    let second = publish_of(out[1..].to_vec());
+    assert_eq!(publishes(&effects), vec![second.clone()]);
+    let (model, effects) = step(model, Input::Answer(second, ok()));
+    let third = publish_of(out[2..].to_vec());
+    assert_eq!(publishes(&effects), vec![third.clone()]);
+    let (model, effects) = step(model, Input::Answer(third, ok()));
+    assert!(publishes(&effects).is_empty());
+    assert_eq!(model.note(), Some("sent to content-creation"));
+    assert!(matches!(model.mode(), Mode::Inbox { .. }));
+}
+
+#[test]
+fn a_failed_publish_stops_the_send_and_says_why() {
+    let model = in_inbox(three_items());
+    let (model, effects) = step(model, key('1'));
+    let first = publishes(&effects).remove(0);
+    let (model, effects) = step(model, Input::Answer(first, Reply::Failed("down".into())));
+    assert!(publishes(&effects).is_empty(), "{effects:?}");
+    let error = model.error().expect("an error");
+    assert!(error.contains("down"), "{error}");
+    let (_, effects) = step(
+        in_inbox(three_items()),
+        Input::Answer(
+            publishes(&step(in_inbox(three_items()), key('1')).1).remove(0),
+            Reply::Refused("OutOfReach".into()),
+        ),
+    );
+    assert!(publishes(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn a_sending_row_only_finishes_to_its_project() {
+    let sending = vec![intake(
+        "tg-1-901",
+        &inbox::Intake::Sending {
+            item: reel(),
+            to: p("/c"),
+        },
+    )];
+    let model = in_inbox(sending.clone());
+    let (model, effects) = step(model, key('2'));
+    assert!(publishes(&effects).is_empty(), "{effects:?}");
+    assert_eq!(
+        model.error(),
+        Some("finish sending to content-creation first")
+    );
+    let (_, effects) = step(model, code(KeyCode::Enter));
+    let out = inbox::send(&held(sending), &item_id("tg-1-901"), &p("/c"), NOW).expect("a send");
+    assert_eq!(publishes(&effects), vec![publish_of(out)]);
+}
+
+#[test]
+fn d_dismisses() {
+    let model = in_inbox(three_items());
+    let (model, effects) = feed(model, [code(KeyCode::Down), key('d')]);
+    let out = inbox::dismiss(&held(three_items()), &item_id("tg-1-902")).expect("a dismiss");
+    assert_eq!(publishes(&effects), vec![publish_of(out.clone())]);
+    let (model, _) = step(model, Input::Answer(publish_of(out), ok()));
+    assert_eq!(model.note(), Some("dismissed"));
+}
+
+#[test]
+fn a_second_key_during_a_send_is_refused() {
+    // The first item's send is out; the hub has not answered, so the item
+    // still shows unsorted.
+    let sending = || {
+        let (model, effects) = step(in_inbox(three_items()), key('1'));
+        (model, publishes(&effects).remove(0))
+    };
+    for second in [key('2'), key('d')] {
+        let (refused, effects) = step(sending().0, second);
+        assert!(publishes(&effects).is_empty(), "{effects:?}");
+        let error = refused.error().expect("the foot says why");
+        assert!(error.contains("not answered"), "{error}");
+    }
+    // Another item is free to go meanwhile.
+    let (_, effects) = feed(sending().0, [code(KeyCode::Down), key('2')]);
+    assert_eq!(publishes(&effects).len(), 1, "{effects:?}");
+    // The chain's end, failed or answered, frees the item.
+    let (model, first) = sending();
+    let (failed, _) = step(model, Input::Answer(first, Reply::Failed("down".into())));
+    let (_, effects) = step(failed, key('2'));
+    assert_eq!(publishes(&effects).len(), 1, "{effects:?}");
+    let (mut model, mut next) = sending();
+    loop {
+        let (answered, effects) = step(model, Input::Answer(next, ok()));
+        model = answered;
+        match publishes(&effects).pop() {
+            Some(op) => next = op,
+            None => break,
+        }
+    }
+    let (_, effects) = step(model, key('d'));
+    assert_eq!(publishes(&effects).len(), 1, "{effects:?}");
+}
+
+#[test]
+fn a_send_stuck_to_an_ended_project_can_go_elsewhere() {
+    let id = item_id("tg-1-901");
+    let sending = vec![intake(
+        "tg-1-901",
+        &inbox::Intake::Sending {
+            item: reel(),
+            to: p("/c"),
+        },
+    )];
+    let unsorted = held(vec![intake("tg-1-901", &inbox::Intake::Unsorted(reel()))]);
+    let released = inbox::release(&held(sending.clone()), &id).expect("a release");
+    let ended = || {
+        let model = in_inbox(sending.clone());
+        step(model, Input::Watched(Event::Ended(p("/c")))).0
+    };
+    // `godel` is first now `content-creation` is gone.
+    let (_, effects) = step(ended(), key('1'));
+    let mut out = released.clone();
+    out.extend(inbox::send(&unsorted, &id, &p("/g"), NOW).expect("a send"));
+    assert_eq!(publishes(&effects), vec![publish_of(out)]);
+    let (_, effects) = step(ended(), key('d'));
+    let mut out = released;
+    out.extend(inbox::dismiss(&unsorted, &id).expect("a dismiss"));
+    assert_eq!(publishes(&effects), vec![publish_of(out)]);
+    // A send to a project still in the tree is not released.
+    let (_, effects) = step(in_inbox(sending), key('d'));
+    assert!(publishes(&effects).is_empty(), "{effects:?}");
+}
+
+#[test]
+fn no_release_before_the_tree_is_known() {
+    // The inbox is live but the tree is not: a `Sending` row's project is
+    // not in the tree only because the tree has not come yet.
+    let mut inputs = vec![
+        viewed(&["/"]),
+        intake(
+            "tg-1-901",
+            &inbox::Intake::Sending {
+                item: reel(),
+                to: p("/c"),
+            },
+        ),
+    ];
+    inputs.push(Input::Inbox(hub::Event::Live(hub::Seq(1))));
+    inputs.extend([prefix(), key('i'), Input::Tick(NOW)]);
+    let model = feed(begun(), inputs).0;
+    assert!(
+        matches!(model.mode(), Mode::Inbox { .. }),
+        "{:?}",
+        model.mode()
+    );
+    let (model, effects) = step(model, key('d'));
+    assert!(publishes(&effects).is_empty(), "{effects:?}");
+    assert_eq!(model.error(), Some("the projects are not loaded yet"));
+}
+
+#[test]
+fn a_project_gone_from_the_tree_is_not_offered() {
+    let model = in_inbox(three_items());
+    let (model, _) = step(model, Input::Watched(Event::Ended(p("/c"))));
+    // `content-creation` is gone: `godel` is first now, and there is no third.
+    let (model, effects) = step(model, key('3'));
+    assert!(publishes(&effects).is_empty(), "{effects:?}");
+    let (_, effects) = step(model, key('1'));
+    let out =
+        inbox::send(&held(three_items()), &item_id("tg-1-901"), &p("/g"), NOW).expect("a send");
+    assert_eq!(publishes(&effects), vec![publish_of(out)]);
+}
+
+#[test]
+fn a_slash_filters_the_projects_and_enter_sends_to_the_first_match() {
+    let model = in_inbox(three_items());
+    let (model, effects) = feed(model, [key('/'), key('J'), key('o')]);
+    assert!(publishes(&effects).is_empty());
+    let (model, effects) = step(model, code(KeyCode::Enter));
+    let out =
+        inbox::send(&held(three_items()), &item_id("tg-1-901"), &p("/j"), NOW).expect("a send");
+    assert_eq!(publishes(&effects), vec![publish_of(out)]);
+    assert!(matches!(model.mode(), Mode::Inbox { .. }));
+    // Esc leaves the filter for the inbox, and no match sends nothing.
+    let (model, effects) = feed(in_inbox(three_items()), [key('/'), key('x')]);
+    assert!(publishes(&effects).is_empty());
+    let (model, _) = step(model, code(KeyCode::Esc));
+    assert_eq!(*model.mode(), Mode::Inbox { selected: 0 });
+    let (model, effects) = feed(model, [key('/'), key('z'), code(KeyCode::Enter)]);
+    assert!(publishes(&effects).is_empty());
+    assert_eq!(
+        model.error(),
+        Some("no project matches z; nothing was sent")
+    );
+    // An empty filter matches every label: it sends nothing, and says so.
+    for typed in [&[][..], &[key(' '), key(' ')]] {
+        let model = in_inbox(three_items());
+        let (model, _) = step(model, key('/'));
+        let (model, _) = feed(model, typed.iter().cloned());
+        let (model, effects) = step(model, code(KeyCode::Enter));
+        assert!(publishes(&effects).is_empty(), "{typed:?}");
+        assert_eq!(*model.mode(), Mode::Inbox { selected: 0 });
+        assert_eq!(
+            model.error(),
+            Some("type part of a project's name; nothing was sent")
+        );
+    }
+}
+
+#[test]
+fn the_selection_stays_on_its_item_as_items_arrive() {
+    let model = in_inbox(three_items());
+    let (model, _) = step(model, code(KeyCode::Down));
+    assert_eq!(*model.mode(), Mode::Inbox { selected: 1 });
+    let newer = intake(
+        "tg-1-903",
+        &inbox::Intake::Unsorted(item(inbox::Source::Telegram, "newest", &[], 0)),
+    );
+    let (model, _) = step(model, newer);
+    assert_eq!(*model.mode(), Mode::Inbox { selected: 2 });
+    let (_, effects) = step(model, key('d'));
+    let out = inbox::dismiss(&held(three_items()), &item_id("tg-1-902")).expect("a dismiss");
+    assert_eq!(publishes(&effects), vec![publish_of(out)]);
+}
+
+/// The menu says how many items wait and whether the bot is stopped: the
+/// key guide's `i` the count, the foot beside it the bot; the foot that
+/// stands for the guide on a small terminal both, on its `i`.
+#[test]
+fn a_stopped_intake_is_shown() {
+    use mux_frontend_tui::logic::chrome::{
+        BOT_STOPPED, MENU_ITEMS, command_of, foot_note, guide_rect, guide_text, words,
+    };
+    let i = MENU_ITEMS
+        .iter()
+        .find(|item| item.key == "i")
+        .expect("the menu's i");
+    let guide_i = |model: &Model| guide_text(model, command_of('i').expect("i")).1;
+    let running = feed(with_inbox(RUNNING, three_items()), [prefix()]).0;
+    assert!(!guide_rect(&running).is_empty(), "the guide shows");
+    assert_eq!(guide_i(&running), " inbox 3 ");
+    assert_eq!(foot_note(&running), None);
+    assert_eq!(words(&running, i), "inbox 3");
+    assert!(!running.intake_stopped());
+    let exited = Status::Exited(Code::Exit(1));
+    let stopped = feed(with_inbox(exited, three_items()), [prefix()]).0;
+    assert_eq!(guide_i(&stopped), " inbox 3 ");
+    assert_eq!(foot_note(&stopped), Some(BOT_STOPPED));
+    assert_eq!(words(&stopped, i), "inbox 3, bot stopped");
+    assert!(stopped.intake_stopped());
+    let saved = with_inbox(Status::Saved, Vec::new());
+    assert!(saved.intake_stopped());
+}
+
+#[test]
+fn r_runs_the_intake() {
+    let stopped = with_inbox(Status::Exited(Code::Exit(1)), three_items());
+    let (_, effects) = feed(stopped, [prefix(), key('i'), key('r')]);
+    assert!(
+        calls(&effects).contains(&Op::Run {
+            path: p("/inbox"),
+            size: None
+        }),
+        "{effects:?}"
+    );
+    let (_, effects) = feed(in_inbox(three_items()), [key('r')]);
+    assert!(
+        !calls(&effects)
+            .iter()
+            .any(|op| matches!(op, Op::Run { .. })),
+        "a running intake is not run again: {effects:?}"
+    );
+}
+
+#[test]
+fn esc_leaves_the_inbox() {
+    let (model, effects) = step(in_inbox(three_items()), code(KeyCode::Esc));
+    assert_eq!(*model.mode(), Mode::Work);
+    assert!(sends(&effects).is_empty(), "no key reaches a process");
+}
+
+#[test]
+fn enter_opens_the_link() {
+    let (_, effects) = step(in_inbox(three_items()), code(KeyCode::Enter));
+    assert!(
+        effects.contains(&Effect::Open("https://instagram.com/reel/Cx1".into())),
+        "{effects:?}"
+    );
+    let (_, effects) = feed(
+        in_inbox(three_items()),
+        [code(KeyCode::Down), code(KeyCode::Enter)],
+    );
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Open(_))),
+        "an item with no link opens nothing"
+    );
+    for link in ["file:///etc/passwd", "-a Calculator", "javascript:alert(1)"] {
+        let odd = intake(
+            "tg-1-904",
+            &inbox::Intake::Unsorted(item(inbox::Source::Telegram, "odd", &[link], 0)),
+        );
+        let (_, effects) = feed(in_inbox(vec![odd]), [code(KeyCode::Enter)]);
+        assert!(
+            !effects.iter().any(|e| matches!(e, Effect::Open(_))),
+            "{link} is no web page"
+        );
+    }
+}
+
+#[test]
+fn the_inbox_holds_only_its_topics_and_is_made_again_when_lost() {
+    let model = with_inbox(RUNNING, three_items());
+    let status = wire::Topic::new(p("/g/s"), wire::Name::parse("status").expect("a name"));
+    let (model, _) = step(model, inboxed(status, serde_json::json!({"state": "idle"})));
+    assert_eq!(model.inbox(), &held(three_items()));
+    let (model, effects) = step(model, Input::Lost(Held::Inbox));
+    assert!(effects.contains(&Effect::Wake(0)), "{effects:?}");
+    let (model, _) = step(model, Input::Tick(NOW));
+    let (model, effects) = step(model, Input::Tick(NOW + 1000));
+    assert!(
+        effects.contains(&Effect::Call(Op::WatchInbox)),
+        "{effects:?}"
+    );
+    // What comes again is taken whole at `Live`: the third went meanwhile.
+    let mut again = three_items();
+    again.pop();
+    let (model, _) = feed(model, again.clone());
+    assert_eq!(model.inbox(), &held(three_items()), "kept until Live");
+    let (model, _) = step(model, Input::Inbox(hub::Event::Live(hub::Seq(2))));
+    assert_eq!(model.inbox(), &held(again));
 }

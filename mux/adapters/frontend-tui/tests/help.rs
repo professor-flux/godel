@@ -3,9 +3,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use mux_frontend_tui::logic::chrome::{
-    ARRANGE_ITEMS, COMMANDS, CONFIRM_ITEMS, HELP_ITEMS, Item, LINE_ITEMS, MENU_FOOT_ITEMS,
-    MENU_ITEMS, MOUSE_ITEMS, PALETTE_ITEMS, PANEL_ITEMS, PROJECT_FORM_ITEMS, RESIZE_ITEMS,
-    SESSION_FORM_ITEMS, WORK_ITEMS, help_lines, help_rect, key_name,
+    ARRANGE_ITEMS, COMMANDS, CONFIRM_ITEMS, HELP_ITEMS, INBOX_ITEMS, Item, LINE_ITEMS,
+    MENU_FOOT_ITEMS, MENU_ITEMS, MOUSE_ITEMS, PALETTE_ITEMS, PANEL_ITEMS, PROJECT_FORM_ITEMS,
+    RESIZE_ITEMS, SESSION_FORM_ITEMS, WORK_ITEMS, help_lines, help_rect, key_name,
 };
 use mux_frontend_tui::{Effect, Input, Mode, Model, PREFIX, TermSize, draw, start, step};
 use ratatui::Terminal;
@@ -100,7 +100,7 @@ fn scroll(model: &Model) -> u16 {
 fn the_help_holds_every_key_of_every_mode() {
     let lines = help_lines(&world());
     let holds = |key: &str, words: &str| lines.iter().any(|(k, w)| k == key && w == words);
-    let lists: [(&str, &[Item]); 13] = [
+    let lists: [(&str, &[Item]); 14] = [
         ("palette", PALETTE_ITEMS),
         ("sheet", HELP_ITEMS),
         ("mouse", MOUSE_ITEMS),
@@ -113,6 +113,7 @@ fn the_help_holds_every_key_of_every_mode() {
         ("line", LINE_ITEMS),
         ("session form", SESSION_FORM_ITEMS),
         ("project form", PROJECT_FORM_ITEMS),
+        ("inbox", INBOX_ITEMS),
         ("confirm", CONFIRM_ITEMS),
     ];
     for (list, items) in lists {
@@ -142,6 +143,7 @@ fn the_help_holds_every_key_of_every_mode() {
             "resize",
             "a line",
             "the form",
+            "the inbox",
             "a confirmation",
             "a palette",
             "the keys sheet",
@@ -157,7 +159,7 @@ fn each_section_holds_every_key_of_its_list() {
     let lines = help_lines(&world());
     let needed: Vec<Item> = WORK_ITEMS.iter().filter(|i| !i.optional).copied().collect();
     let form: Vec<Item> = [SESSION_FORM_ITEMS, PROJECT_FORM_ITEMS].concat();
-    let sections: [(&str, &[Item]); 11] = [
+    let sections: [(&str, &[Item]); 12] = [
         ("while working", &needed),
         ("menu", MENU_FOOT_ITEMS),
         ("panel", PANEL_ITEMS),
@@ -165,6 +167,7 @@ fn each_section_holds_every_key_of_its_list() {
         ("resize", RESIZE_ITEMS),
         ("a line", LINE_ITEMS),
         ("the form", &form),
+        ("the inbox", INBOX_ITEMS),
         ("a confirmation", CONFIRM_ITEMS),
         ("a palette", PALETTE_ITEMS),
         ("the keys sheet", HELP_ITEMS),

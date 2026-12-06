@@ -100,6 +100,7 @@ pub const COMMANDS: &[Command] = &[
         "next that needs you",
         Needs::Nothing,
     ),
+    command('i', Group::GoTo, "inbox", "the inbox", Needs::Nothing),
     command('t', Group::GoTo, "next tab", "next tab", Needs::Tab),
     command('n', Group::GoTo, "next pane", "next pane", Needs::Focus),
     command('p', Group::GoTo, "panel", "into the panel", Needs::Nothing),
@@ -267,6 +268,7 @@ pub const MENU_ITEMS: &[Item] = &[
     action("s", 's', "process"),
     action("Space", ' ', "find"),
     action("j", 'j', "needs you"),
+    action("i", 'i', "inbox"),
     action("t", 't', "next tab"),
     action("n", 'n', "next pane"),
     action("p", 'p', "panel"),
@@ -332,6 +334,16 @@ pub const PROJECT_FORM_ITEMS: &[Item] = &[
     item("\u{2191}\u{2193}", "pick", Press::Nothing),
     item("Tab", "next field", Press::Key(KeyCode::Tab)),
     item("Esc", "cancel", Press::Key(KeyCode::Esc)),
+];
+/// The keys of the inbox screen.
+pub const INBOX_ITEMS: &[Item] = &[
+    item("\u{2191}\u{2193}", "move", Press::Nothing),
+    item("1-9", "send", Press::Nothing),
+    item("/", "filter", Press::Key(KeyCode::Char('/'))),
+    item("d", "dismiss", Press::Key(KeyCode::Char('d'))),
+    item("Enter", "open link", Press::Key(KeyCode::Enter)),
+    item("r", "run bot", Press::Key(KeyCode::Char('r'))),
+    item("Esc", "back", Press::Key(KeyCode::Esc)),
 ];
 /// The keys while an end waits to be confirmed.
 pub const CONFIRM_ITEMS: &[Item] = &[
@@ -399,6 +411,7 @@ fn mode_items(model: &Model) -> &'static [Item] {
             FormKind::Project => PROJECT_FORM_ITEMS,
         },
         Mode::Confirm(_) => CONFIRM_ITEMS,
+        Mode::Inbox { .. } => INBOX_ITEMS,
         // A box names its own keys on its border.
         Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_) => &[],
     }
@@ -408,21 +421,42 @@ pub(super) fn width(text: &str) -> u16 {
     u16::try_from(Line::from(text).width()).unwrap_or(u16::MAX)
 }
 
+/// The words of a foot item: its own, but for the menu's `i`, which says
+/// how many items wait in the inbox, and when the intake is stopped or
+/// missing.
+pub fn words(model: &Model, item: &Item) -> String {
+    if *model.mode() != Mode::Prefix || item.press != Press::Action('i') {
+        return item.does.to_string();
+    }
+    let waiting = format!("{} {}", item.does, model.unsorted().len());
+    if model.intake_stopped() {
+        format!("{waiting}, bot stopped")
+    } else if model.no_intake() {
+        format!("{waiting}, no bot")
+    } else {
+        waiting
+    }
+}
+
 /// The two ribbons a foot item is drawn as: a blank and its key when it stands
 /// alone, or its key and its words, each with a blank either side.
-pub fn ribbons(item: &Item, worded: bool) -> [String; 2] {
+pub fn ribbons(model: &Model, item: &Item, worded: bool) -> [String; 2] {
     if worded {
-        [format!(" {} ", item.key), format!(" {} ", item.does)]
+        [
+            format!(" {} ", item.key),
+            format!(" {} ", words(model, item)),
+        ]
     } else {
         [" ".to_string(), item.key.to_string()]
     }
 }
 
-/// The error the foot shows, which a line or a confirmation holds back.
+/// What the foot says at its left, which a line or a confirmation holds back:
+/// the error, or else what the last action did.
 pub fn foot_error(model: &Model) -> Option<&str> {
     match model.mode() {
         Mode::Line(..) | Mode::Confirm(_) => None,
-        _ => model.error(),
+        _ => model.error().or(model.note()),
     }
 }
 
@@ -435,10 +469,32 @@ pub fn foot_toast(model: &Model) -> Option<&str> {
 }
 
 /// What the foot says at its left that the keys go beside: an error, or
-/// else a toast.
-fn foot_note(model: &Model) -> Option<&str> {
-    foot_error(model).or_else(|| foot_toast(model))
+/// else a toast, or else, while the key guide shows, that the inbox's bot
+/// is stopped or missing, as the guide's `i` has no room to say.
+pub fn foot_note(model: &Model) -> Option<&str> {
+    foot_error(model).or_else(|| foot_toast(model)).or_else(|| {
+        (!guide_rect(model).is_empty())
+            .then(|| intake_note(model))
+            .flatten()
+    })
 }
+
+/// What the inbox's screen and the key guide say of its bot: stopped, or
+/// missing; nothing while it runs.
+pub fn intake_note(model: &Model) -> Option<&'static str> {
+    if model.intake_stopped() {
+        Some(BOT_STOPPED)
+    } else if model.no_intake() {
+        Some(NO_BOT)
+    } else {
+        None
+    }
+}
+
+/// What the inbox says while its bot is stopped.
+pub const BOT_STOPPED: &str = "bot stopped: r to restart";
+/// What the inbox says while there is no bot.
+pub const NO_BOT: &str = "no bot: godel inbox setup telegram";
 
 /// The foot's items on a terminal `cols` wide: every item not optional,
 /// with the words of as many of the leading ones as there is room for, and
@@ -448,8 +504,12 @@ fn foot_note(model: &Model) -> Option<&str> {
 /// confirmation.
 pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
     let room = cols.saturating_sub(foot_note(model).map_or(0, |note| width(note) + 1));
-    let columns =
-        |item: &Item, worded| -> u16 { ribbons(item, worded).iter().map(|text| width(text)).sum() };
+    let columns = |item: &Item, worded| -> u16 {
+        ribbons(model, item, worded)
+            .iter()
+            .map(|text| width(text))
+            .sum()
+    };
     let alone = |item: &Item| columns(item, false);
     let words = |item: &Item| columns(item, true).saturating_sub(alone(item));
     let all = items(model);
@@ -1207,7 +1267,15 @@ pub fn guide_items(model: &Model) -> Vec<(Rect, char)> {
 pub fn guide_text(model: &Model, command: &Command) -> (String, String) {
     let cols = usize::from(group_key_cols(command.group));
     let key = key_name(command.key);
-    let word = command_word(model, command);
+    let word = if command.key == 'i' {
+        format!(
+            "{} {}",
+            command_word(model, command),
+            model.unsorted().len()
+        )
+    } else {
+        command_word(model, command).to_string()
+    };
     (format!(" {key:<cols$}"), format!(" {word} "))
 }
 
@@ -1415,6 +1483,7 @@ pub fn help_lines(model: &Model) -> Vec<(String, String)> {
     section(&mut lines, "a line", LINE_ITEMS);
     let form: Vec<Item> = [SESSION_FORM_ITEMS, PROJECT_FORM_ITEMS].concat();
     section(&mut lines, "the form", &form);
+    section(&mut lines, "the inbox", INBOX_ITEMS);
     section(&mut lines, "a confirmation", CONFIRM_ITEMS);
     section(&mut lines, "a palette", PALETTE_ITEMS);
     section(&mut lines, "the keys sheet", HELP_ITEMS);
@@ -1549,6 +1618,10 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
         return tab.map_or(Spot::Nothing, |(path, ..)| Spot::Tab(path));
     }
     let panel = model.panel_width();
+    // The inbox screen lies over the panes; only its foot answers.
+    if model.inbox_shown() && col >= panel {
+        return Spot::Nothing;
+    }
     if col + 1 < panel {
         let shown = panel_rows(model);
         let entry = shown.get(usize::from(row.saturating_sub(area.row)));

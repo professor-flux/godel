@@ -1445,6 +1445,7 @@ dependencies = [
  "base64",
  "crossterm",
  "hub",
+ "inbox",
  "insta",
  "mux",
  "proptest",
