@@ -456,8 +456,14 @@ pub fn row_text(model: &Model, path: &Path, depth: usize, cols: u16) -> (String,
     } else {
         width(&right) + 1
     };
-    let room = cols.saturating_sub(width(&left)).saturating_sub(beside);
-    (format!("{left}{}", cut(model.label_of(path), room)), right)
+    let room = cols.saturating_sub(beside);
+    // A row so deep its indent, mark and sigil leave no room is cut too, so
+    // nothing reaches its right.
+    if width(&left) >= room {
+        return (cut(&left, room), right);
+    }
+    let name = cut(model.label_of(path), room - width(&left));
+    (format!("{left}{name}"), right)
 }
 
 /// `text` in at most `cols` columns: whole, or cut and ended with `…`.
@@ -605,7 +611,8 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
         let (path, depth) = match entry {
             Some(PanelLine::Row(path, depth)) => (path, depth),
             Some(PanelLine::Detail(path, ..)) => return Spot::Row(path.clone()),
-            Some(PanelLine::Summary) => return Spot::Summary,
+            // Only while someone needs the user: `Jump` has somewhere to go.
+            Some(PanelLine::Summary) if model.needing().0 > 0 => return Spot::Summary,
             _ => return Spot::Nothing,
         };
         let folds = !model.children(path).is_empty();

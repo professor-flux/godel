@@ -310,7 +310,10 @@ fn panel(model: &Model, buf: &mut Buffer) {
         let (left, right) = row_text(model, &path, depth, bounds.width);
         put(buf, bounds, 0, y, &left, style);
         let at = fold_mark(depth).end;
-        if let Some(activity) = model.activity(&path) {
+        // The glyph, unless a deep row's cut left it out.
+        if let Some(activity) = model.activity(&path)
+            && at < width(&left)
+        {
             tint_apart(buf, (at, bounds.y + y), bounds.width, activity, flashes);
         }
         if right.is_empty() {

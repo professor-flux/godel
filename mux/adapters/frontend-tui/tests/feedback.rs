@@ -448,9 +448,57 @@ fn clicking_the_summary_line_goes_to_the_next_that_needs_you() {
     let (model, _) = feed(model, [click(2, top)]);
     assert_eq!(model.shown(), Some(&p("/h")));
     assert_eq!(model.focus(), Some(&p("/h/t1")));
-    // With none, it says so as `j` does.
-    let (model, _) = feed(model, [status("/h/t1", "working"), click(2, top)]);
-    assert_eq!(model.error(), Some("no session needs you"));
+    // Only working: the line counts them, but a click on it does nothing.
+    let (model, _) = feed(model, [status("/h/t1", "working")]);
+    assert_eq!(panel(&model)[0], "3 working");
+    let (shown, focus) = (model.shown().cloned(), model.focus().cloned());
+    let (after, effects) = feed(model, [click(2, top)]);
+    assert_eq!(after.error(), None);
+    assert_eq!(after.shown(), shown.as_ref());
+    assert_eq!(after.focus(), focus.as_ref());
+    assert!(
+        !effects.iter().any(|e| matches!(e, Effect::Call(_))),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn a_deep_row_is_cut_so_its_age_stays_clear() {
+    // Sessions each under the last, ten deep under `godel`.
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let mut path = String::from("/g");
+    let mut inputs = vec![viewed(&["/g"]), project("/g", "godel")];
+    let mut deep = Vec::new();
+    for n in 1..=10 {
+        path = format!("{path}/d{n}");
+        inputs.push(session(&path));
+        deep.push(path.clone());
+    }
+    inputs.push(Input::Watched(Event::Live));
+    inputs.extend(deep.iter().map(|d| status(d, "working")));
+    inputs.extend([live(), Input::Tick(0)]);
+    inputs.extend(deep.iter().map(|d| status(d, "done")));
+    let (model, _) = feed(model, inputs);
+    let buf = buffer(&model);
+    for (depth, d) in deep.iter().enumerate() {
+        let (left, right) =
+            mux_frontend_tui::logic::chrome::row_text(&model, &p(d), depth + 1, PANEL);
+        let cols = |t: &str| t.chars().count();
+        assert!(
+            cols(&left) + 1 + cols(&right) <= usize::from(PANEL),
+            "{left:?} {right:?}"
+        );
+        assert_eq!(right, "now");
+    }
+    // Drawn, every row ends in its age, a blank before it.
+    let aged: Vec<String> = (model.area().row..TERM.rows - 1)
+        .map(|y| panel_line(&buf, y))
+        .filter(|line| line.contains("now"))
+        .collect();
+    assert_eq!(aged.len(), 10, "{aged:#?}");
+    for line in &aged {
+        assert!(line.ends_with(" now"), "{line:?}: {aged:#?}");
+    }
 }
 
 #[test]
