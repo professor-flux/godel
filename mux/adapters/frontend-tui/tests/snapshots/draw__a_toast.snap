@@ -1,6 +1,5 @@
 ---
 source: mux/adapters/frontend-tui/tests/draw.rs
-assertion_line: 1253
 expression: "shown(&model, 12, 80)"
 ---
 " main   dev                                                                     "
@@ -14,6 +13,6 @@ expression: "shown(&model, 12, 80)"
 "                       │                                                        "
 "                       │                                                        "
 "                       │                                                        "
-"started claude-2 · claude · ~/shop-api   Ctrl+Space  menu  w a s l p f c t n z m"
+"started claude-2 · claude · ~/shop-api             Ctrl+Space  menu  a  session "
 
 cursor: 24,1

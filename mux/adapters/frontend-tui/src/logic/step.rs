@@ -669,6 +669,10 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
         Spot::PaletteBox | Spot::HelpBox => {}
+        Spot::Guide(c) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
         _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
         Spot::Tab(tab) => {

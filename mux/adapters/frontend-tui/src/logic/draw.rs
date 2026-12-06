@@ -11,11 +11,12 @@ use wire::Path;
 use workspaces::Code;
 
 use super::chrome::{
-    FORM_LABEL, FormRow, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, agent_spans,
-    agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot, foot_error,
-    foot_toast, form_rect, form_rows, form_text_x, help_lines, help_rect, key_name, marked_row,
-    not_shown, palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text, screen_top,
-    summary_text, tab_label, tabs, view_label, width,
+    FORM_LABEL, FormRow, MENU_ITEMS, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, Press,
+    agent_spans, agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot,
+    foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items, guide_rect, guide_text,
+    guide_titles, help_lines, help_rect, key_name, marked_row, not_shown, palette_rect,
+    palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text, tab_label,
+    tabs, view_label, width,
 };
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
@@ -136,6 +137,7 @@ pub fn draw(model: &Model, frame: &mut Frame) {
     if let Mode::Help { scroll } = model.mode() {
         help_box(model, *scroll, buf);
     }
+    guide(model, buf);
     if let Some((x, y)) = cursor.filter(|_| takes_keys)
         && x < screen.width
         && y < screen.height
@@ -409,6 +411,38 @@ fn palette_box(model: &Model, open: &Palette, buf: &mut Buffer) -> Option<(u16, 
         }
     }
     cursor
+}
+
+/// The key guide, while it shows: each group's title bold over its keys,
+/// each key in the accent colour and its words plain, the key the arrows
+/// are on reversed whole.
+fn guide(model: &Model, buf: &mut Buffer) {
+    let rect = guide_rect(model);
+    if rect.is_empty() {
+        return;
+    }
+    let inner = boxed(buf, rect, None, "");
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    for (group, x, y) in guide_titles(model) {
+        put(buf, inner, x - inner.x, y - inner.y, group.title(), bold);
+    }
+    let lit = MENU_ITEMS.get(model.menu()).map(|item| item.press);
+    for (cell, key) in guide_items(model) {
+        let Some(command) = command_of(key) else {
+            continue;
+        };
+        let on = lit == Some(Press::Action(key));
+        let (key_text, words) = guide_text(command);
+        let (key_style, words_style) = if on {
+            let reversed = Style::new().add_modifier(Modifier::REVERSED);
+            (reversed.fg(ACCENT), reversed)
+        } else {
+            (Style::new().fg(ACCENT), Style::new())
+        };
+        let (x, y) = (cell.x - inner.x, cell.y - inner.y);
+        put(buf, inner, x, y, &key_text, key_style);
+        put(buf, inner, x + width(&key_text), y, &words, words_style);
+    }
 }
 
 /// The keys the keys sheet names on its bottom border.
@@ -909,7 +943,8 @@ fn key_line(model: &Model, placed: &[Placed]) -> Line<'static> {
     placed
         .iter()
         .flat_map(|p| {
-            let on = *model.mode() == Mode::Prefix && p.index == model.menu();
+            let on = *model.mode() == Mode::Prefix
+                && MENU_ITEMS.get(model.menu()).map(|i| i.press) == Some(p.item.press);
             let [first, second] = ribbons(&p.item, p.worded);
             let styles = if p.worded {
                 let waits = p.item.optional;

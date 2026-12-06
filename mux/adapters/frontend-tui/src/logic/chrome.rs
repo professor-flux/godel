@@ -184,57 +184,54 @@ const fn item(key: &'static str, does: &'static str, press: Press) -> Item {
     }
 }
 
-const fn action(key: &'static str, does: &'static str) -> Item {
-    let code = key.as_bytes()[0] as char;
+/// The menu item of `code`, labelled `key`: its action.
+const fn action(key: &'static str, code: char, does: &'static str) -> Item {
     item(key, does, Press::Action(code))
 }
 
-/// A menu item on the foot in `Work`: there while it fits, clicked as it is, or
-/// pressed after the prefix.
-const fn spare(key: &'static str, does: &'static str) -> Item {
+/// A menu item on the foot in `Work`: there with its words while they fit,
+/// clicked as it is, or pressed after the prefix.
+const fn spare(key: &'static str, code: char, does: &'static str) -> Item {
     Item {
         optional: true,
-        ..action(key, does)
+        ..action(key, code, does)
     }
 }
 
-/// The foot while working: the menu, and its keys while they fit.
+/// The foot while working: the menu, and a few of its keys, each with its
+/// words, while they fit.
 pub const WORK_ITEMS: &[Item] = &[
     item("Ctrl+Space", "menu", Press::Menu),
-    spare("w", "project"),
-    spare("a", "session"),
-    spare("s", "process"),
-    spare("l", "rename"),
-    spare("p", "panel"),
-    spare("f", "fold"),
-    spare("c", "close"),
-    spare("t", "tab"),
-    spare("n", "pane"),
-    spare("z", "zoom"),
-    spare("m", "arrange"),
-    spare("r", "run"),
-    spare("e", "end"),
-    spare("j", "next"),
-    spare("q", "quit"),
+    spare("a", 'a', "session"),
+    spare("Space", ' ', "find"),
+    spare(":", ':', "commands"),
+    spare("?", '?', "keys"),
 ];
-/// The menu, as `step` binds its letters and walks it with arrows.
+/// The menu, in the order of [`COMMANDS`], as `step` binds its letters and
+/// walks it with arrows: the foot after the prefix where the key guide does
+/// not fit.
 pub const MENU_ITEMS: &[Item] = &[
-    action("w", "project"),
-    action("a", "session"),
-    action("s", "process"),
-    action("l", "rename"),
-    action("p", "panel"),
-    action("f", "fold"),
-    action("c", "close"),
-    action("t", "tab"),
-    action("n", "pane"),
-    action("z", "zoom"),
-    action("m", "arrange"),
-    action("r", "run"),
-    action("e", "end"),
-    action("j", "next"),
-    action("q", "quit"),
+    action("a", 'a', "session"),
+    action("w", 'w', "project"),
+    action("s", 's', "process"),
+    action("Space", ' ', "find"),
+    action("j", 'j', "needs you"),
+    action("t", 't', "next tab"),
+    action("n", 'n', "next pane"),
+    action("p", 'p', "panel"),
+    action("z", 'z', "zoom"),
+    action("m", 'm', "arrange"),
+    action("r", 'r', "run again"),
+    action("l", 'l', "rename"),
+    action("e", 'e', "end"),
+    action("f", 'f', "hide panel"),
+    action("c", 'c', "close tab"),
+    action(":", ':', "commands"),
+    action("?", '?', "keys"),
+    action("q", 'q', "quit"),
 ];
+/// The foot after the prefix while the key guide shows the menu.
+pub const MENU_FOOT_ITEMS: &[Item] = &[item("Esc", "cancel", Press::Key(KeyCode::Esc))];
 /// The keys while they move in the panel.
 pub const PANEL_ITEMS: &[Item] = &[
     item("\u{2191}\u{2193}", "move", Press::Nothing),
@@ -309,6 +306,7 @@ pub struct Placed {
 fn items(model: &Model) -> &'static [Item] {
     match model.mode() {
         Mode::Work => WORK_ITEMS,
+        Mode::Prefix if guide_fits(model.size) => MENU_FOOT_ITEMS,
         Mode::Prefix => MENU_ITEMS,
         Mode::InPanel => PANEL_ITEMS,
         Mode::Arrange => ARRANGE_ITEMS,
@@ -360,10 +358,12 @@ fn foot_note(model: &Model) -> Option<&str> {
     foot_error(model).or_else(|| foot_toast(model))
 }
 
-/// The foot's items on a terminal `cols` wide: every item not optional, those
-/// optional that fit after the words of the rest, in order, and the words of as many of the leading ones as there is
-/// room for: from the left edge, or against the right beside an error or a
-/// toast, a blank kept between, a line or a confirmation.
+/// The foot's items on a terminal `cols` wide: every item not optional,
+/// with the words of as many of the leading ones as there is room for, and
+/// those optional that fit whole, with their words, after the rest's, in
+/// order, so none shows as a bare key; from the left edge, or against the
+/// right beside an error or a toast, a blank kept between, a line or a
+/// confirmation.
 pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
     let room = cols.saturating_sub(foot_note(model).map_or(0, |note| width(note) + 1));
     let columns =
@@ -381,17 +381,30 @@ pub fn foot(model: &Model, cols: u16) -> Vec<Placed> {
             if !item.optional {
                 return true;
             }
-            full = full || used.saturating_add(alone(item)) > room;
-            used = used.saturating_add(if full { 0 } else { alone(item) });
+            let whole = alone(item) + words(item);
+            full = full || used.saturating_add(whole) > room;
+            used = used.saturating_add(if full { 0 } else { whole });
             !full
         })
         .collect();
-    let alones: u16 = kept.iter().map(|(_, item)| alone(item)).sum();
-    let mut left = room.saturating_sub(alones);
+    let taken: u16 = (kept.iter())
+        .map(|(_, item)| alone(item) + if item.optional { words(item) } else { 0 })
+        .sum();
+    let mut left = room.saturating_sub(taken);
     let mut words_stop = false;
     let mut placed: Vec<Placed> = kept
         .into_iter()
         .map(|(index, item)| {
+            if item.optional {
+                let width = alone(item) + words(item);
+                return Placed {
+                    item: *item,
+                    index,
+                    x: 0,
+                    width,
+                    worded: true,
+                };
+            }
             words_stop = words_stop || words(item) > left;
             let worded = !words_stop;
             if worded {
@@ -969,6 +982,106 @@ pub fn place_row(model: &Model, path: &Path) -> (String, String) {
     (format!("{glyph} {}", palette::place_text(model, path)), age)
 }
 
+/// The rows of the key guide: a title row, and each key of the longest
+/// group.
+fn guide_rows() -> u16 {
+    let longest = GROUPS
+        .iter()
+        .map(|g| COMMANDS.iter().filter(|c| c.group == *g).count())
+        .max()
+        .unwrap_or(0);
+    u16::try_from(longest).unwrap_or(u16::MAX).saturating_add(1)
+}
+
+/// The columns of a group's key: its widest.
+fn group_key_cols(group: Group) -> u16 {
+    (COMMANDS.iter())
+        .filter(|c| c.group == group)
+        .map(|c| width(&key_name(c.key)))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The columns a group's column of the guide needs: a blank, its keys, a
+/// blank, its widest words and a blank.
+fn group_cols(group: Group) -> u16 {
+    let words = (COMMANDS.iter())
+        .filter(|c| c.group == group)
+        .map(|c| width(c.word))
+        .max()
+        .unwrap_or(0);
+    group_key_cols(group) + words + 3
+}
+
+/// Where the key guide would lie on a terminal of `size`: just above the
+/// foot, the screen less a column each side, its border round a title row
+/// and the longest group's rows.
+fn guide_area(size: TermSize) -> Rect {
+    let height = guide_rows() + 2;
+    let y = size.rows.saturating_sub(1).saturating_sub(height);
+    Rect::new(1, y, size.cols.saturating_sub(2), height)
+}
+
+/// Whether the key guide fits a terminal of `size`: between the tab line
+/// and the foot, each group in a column of its own.
+fn guide_fits(size: TermSize) -> bool {
+    let area = guide_area(size);
+    let column = area.width.saturating_sub(2) / 4;
+    let needed = GROUPS.iter().map(|g| group_cols(*g)).max().unwrap_or(0);
+    size.cols >= 3 && size.rows >= area.height + 2 && column >= needed
+}
+
+/// Where the key guide lies: after the prefix, while it fits; nothing
+/// else.
+pub fn guide_rect(model: &Model) -> Rect {
+    if *model.mode() == Mode::Prefix && guide_fits(model.size) {
+        guide_area(model.size)
+    } else {
+        Rect::ZERO
+    }
+}
+
+/// Each group's title on the guide, with where it starts.
+pub fn guide_titles(model: &Model) -> Vec<(Group, u16, u16)> {
+    let rect = guide_rect(model);
+    if rect.is_empty() {
+        return Vec::new();
+    }
+    let inner = rect.inner(ratatui::layout::Margin::new(1, 1));
+    let column = inner.width / 4;
+    (GROUPS.iter().zip(0..))
+        .map(|(group, at)| (*group, inner.x + at * column + 1, inner.y))
+        .collect()
+}
+
+/// Each key on the guide, with the row of cells it lies in: under its
+/// group's title, in the order of [`COMMANDS`].
+pub fn guide_items(model: &Model) -> Vec<(Rect, char)> {
+    let rect = guide_rect(model);
+    if rect.is_empty() {
+        return Vec::new();
+    }
+    let inner = rect.inner(ratatui::layout::Margin::new(1, 1));
+    let column = inner.width / 4;
+    let mut items = Vec::new();
+    for (group, at) in GROUPS.iter().zip(0..) {
+        let x = inner.x + at * column;
+        let keys = COMMANDS.iter().filter(|c| c.group == *group);
+        for (command, y) in keys.zip(inner.y + 1..) {
+            items.push((Rect::new(x, y, group_cols(*group), 1), command.key));
+        }
+    }
+    items
+}
+
+/// What a key on the guide is drawn as: its key in its group's key
+/// columns, then its words, a blank before each.
+pub fn guide_text(command: &Command) -> (String, String) {
+    let cols = usize::from(group_key_cols(command.group));
+    let key = key_name(command.key);
+    (format!(" {key:<cols$}"), format!(" {} ", command.word))
+}
+
 /// The groups of the menu, in the order the guide and the sheet show them.
 pub const GROUPS: [Group; 4] = [Group::Make, Group::GoTo, Group::Pane, Group::View];
 
@@ -994,7 +1107,7 @@ pub fn help_lines() -> Vec<(String, String)> {
     let needed: Vec<Item> = WORK_ITEMS.iter().filter(|i| !i.optional).copied().collect();
     section(&mut lines, "while working", &needed);
     lines.push(row("Alt+arrows", "move focus"));
-    section(&mut lines, "menu", &[]);
+    section(&mut lines, "menu", MENU_FOOT_ITEMS);
     for group in GROUPS {
         lines.push(row(group.title(), ""));
         let keys = COMMANDS.iter().filter(|c| c.group == group);
@@ -1065,6 +1178,8 @@ pub enum Spot {
     PaletteBox,
     /// The keys sheet.
     HelpBox,
+    /// A key on the key guide.
+    Guide(char),
     /// Nothing that answers.
     Nothing,
 }
@@ -1088,6 +1203,12 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     }
     if help_rect(model).contains(at) {
         return Spot::HelpBox;
+    }
+    if guide_rect(model).contains(at) {
+        let key = guide_items(model)
+            .into_iter()
+            .find(|(cell, _)| cell.contains(at));
+        return key.map_or(Spot::Nothing, |(_, key)| Spot::Guide(key));
     }
     if row == 0 && area.row == 1 {
         if not_shown(model).is_some_and(|(_, x)| col >= x) {

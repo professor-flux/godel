@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 16a3bfcc74eecebe93da4b9cc8d916aadc4a12ae9a69aaa09fc2a319e27dfc47 # shrinks to inputs = [Key(KeyEvent { code: Char(' '), modifiers: KeyModifiers(CONTROL), kind: Press, state: KeyEventState(0x0) }), Mouse(MouseEvent { kind: Down(Left), column: 23, row: 20, modifiers: KeyModifiers(0x0) })]

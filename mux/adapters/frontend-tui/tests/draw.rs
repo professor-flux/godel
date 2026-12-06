@@ -382,23 +382,8 @@ fn the_foot_bar_is_always_drawn() {
     let model = || showing(24, 160, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 160), 23);
     assert!(foot(vec![]).contains("Ctrl+Space"));
-    let keys = foot(vec![Input::Key(PREFIX)]);
-    for word in [
-        "w  project",
-        "a  session",
-        "s  process",
-        "l  rename",
-        "p  panel",
-        "f  fold",
-        "c  close",
-    ] {
-        assert!(keys.contains(word), "{keys}");
-    }
-    for word in [
-        "t  tab", "n  pane", "r  run", "e  end", "j  next", "q  quit",
-    ] {
-        assert!(keys.contains(word), "{keys}");
-    }
+    // The menu's keys are on the guide above; the foot says how to leave.
+    assert!(foot(vec![Input::Key(PREFIX)]).contains("Esc  cancel"));
     let panel = foot(vec![Input::Key(PREFIX), key('p')]);
     assert!(
         panel.contains("Enter  open")
@@ -408,7 +393,6 @@ fn the_foot_bar_is_always_drawn() {
     );
     assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc  cancel"));
     assert!(foot(vec![Input::Key(PREFIX), key('e')]).contains("y  end"));
-    assert!(foot(vec![Input::Key(PREFIX)]).contains("m  arrange"));
     assert!(foot(vec![Input::Key(PREFIX), key('m')]).contains("Esc  done"));
     let hiding = vec![Input::Key(PREFIX), key('m'), key('h'), key('d')];
     assert!(foot(hiding).contains("Esc  done"));
@@ -599,39 +583,38 @@ fn whole_foot(cols: usize, left: &str, keys: &str) -> String {
     format!("{left:<room$.room$}{keys}")
 }
 
-/// A key past the edge is cut, not moved, so a foot of 22 columns and one too
-/// wide for them draw alike at 22: the column more tells them apart.
+/// The work foot leaves whole items from the right: at 65 columns every
+/// one shows, at 64 the last leaves with its words.
 #[test]
-fn the_whole_work_foot_fits_166_columns() {
+fn the_whole_work_foot_fits_65_columns() {
     let foot = |cols: u16| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&model, 24, cols), 23)
     };
-    let whole = foot(166);
-    for word in [
-        "Ctrl+Space  menu",
-        "z  zoom",
-        "e  end",
-        "j  next",
-        "q  quit",
-    ] {
-        assert!(whole.contains(word), "{whole}");
-    }
-    let cut = foot(165);
-    assert!(!cut.contains("q  quit"), "{cut}");
+    let whole = foot(65);
+    assert_eq!(
+        whole,
+        " Ctrl+Space  menu  a  session  Space  find  :  commands  ?  keys "
+    );
+    let cut = foot(64);
+    assert_eq!(
+        cut.trim_end(),
+        " Ctrl+Space  menu  a  session  Space  find  :  commands"
+    );
 }
 
 #[test]
-fn the_widest_foot_fits_30_columns() {
+fn the_widest_foot_fits_40_columns() {
     let foot = |cols: u16, inputs: Vec<Input>| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&feed(model, inputs), 24, cols), 23)
     };
     let prefix = || vec![Input::Key(PREFIX)];
     let then = |c: char| vec![Input::Key(PREFIX), key(c)];
-    // Each mode's keys alone, at their own width, the prefix's the widest.
+    // Each mode's keys alone, at their own width; the prefix's, where the
+    // guide does not fit, are the widest.
     for (inputs, keys, cols) in [
-        (prefix(), " w a s l p f c t n z m r e j q", 30),
+        (prefix(), " a w s Space j t n p z m r l e f c : ? q", 40),
         (then('p'), " \u{2191}\u{2193} Enter Space l e Esc", 23),
         (then('m'), " arrows h f r d Esc", 19),
         (
@@ -640,7 +623,7 @@ fn the_widest_foot_fits_30_columns() {
             17,
         ),
     ] {
-        assert!(cols <= 30);
+        assert!(cols <= 40);
         // Every key placed within the columns, not cut by the edge.
         let model = feed(
             showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]),
@@ -660,8 +643,8 @@ fn the_widest_foot_fits_30_columns() {
         assert_eq!(foot(22, inputs.clone()), whole_foot(22, left, keys));
         assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
     }
-    assert_eq!(foot(26, vec![]), " Ctrl+Space  menu  w a s l");
-    assert_eq!(foot(29, prefix()), " w a s l p f c t n z m r e j ");
+    assert_eq!(foot(26, vec![]), format!("{:<26}", " Ctrl+Space  menu"));
+    assert_eq!(foot(29, prefix()), " a w s Space j t n p z m r l ");
 }
 
 #[test]
@@ -737,12 +720,13 @@ fn m_enters_arrange_and_the_foot_shows_its_keys() {
 #[test]
 fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     let foot = |inputs: Vec<Input>| {
-        let model = showing(24, 80, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-        row(&buffer(&feed(model, inputs), 24, 80), 23)
+        let model = showing(9, 80, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        row(&buffer(&feed(model, inputs), 9, 80), 8)
     };
+    // Too short a terminal for the guide: the menu's keys are at the foot.
     assert_eq!(
         foot(vec![Input::Key(PREFIX)]).trim(),
-        "w  project  a  session  s  process  l  rename  p  panel  f c t n z m r e j q"
+        "a  session  w  project  s  process  Space  find  j t n p z m r l e f c : ? q"
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),

@@ -3,8 +3,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use mux_frontend_tui::logic::chrome::{
-    ARRANGE_ITEMS, COMMANDS, CONFIRM_ITEMS, Item, LINE_ITEMS, PANEL_ITEMS, PROJECT_FORM_ITEMS,
-    RESIZE_ITEMS, SESSION_FORM_ITEMS, WORK_ITEMS, help_lines, help_rect, key_name,
+    ARRANGE_ITEMS, COMMANDS, CONFIRM_ITEMS, Item, LINE_ITEMS, MENU_FOOT_ITEMS, MENU_ITEMS,
+    PANEL_ITEMS, PROJECT_FORM_ITEMS, RESIZE_ITEMS, SESSION_FORM_ITEMS, WORK_ITEMS, help_lines,
+    help_rect, key_name,
 };
 use mux_frontend_tui::{Effect, Input, Mode, Model, PREFIX, TermSize, draw, start, step};
 use ratatui::Terminal;
@@ -99,7 +100,10 @@ fn scroll(model: &Model) -> u16 {
 fn the_help_holds_every_key_of_every_mode() {
     let lines = help_lines();
     let holds = |key: &str, words: &str| lines.iter().any(|(k, w)| k == key && w == words);
-    let lists: [(&str, &[Item]); 7] = [
+    let lists: [(&str, &[Item]); 10] = [
+        ("work", WORK_ITEMS),
+        ("menu", MENU_ITEMS),
+        ("menu foot", MENU_FOOT_ITEMS),
         ("panel", PANEL_ITEMS),
         ("arrange", ARRANGE_ITEMS),
         ("resize", RESIZE_ITEMS),
@@ -112,9 +116,6 @@ fn the_help_holds_every_key_of_every_mode() {
         for item in items {
             assert!(holds(item.key, item.does), "{list}: {item:?}");
         }
-    }
-    for item in WORK_ITEMS.iter().filter(|i| !i.optional) {
-        assert!(holds(item.key, item.does), "work: {item:?}");
     }
     for command in COMMANDS {
         assert!(holds(&key_name(command.key), command.word), "{command:?}");
