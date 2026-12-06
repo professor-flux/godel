@@ -140,11 +140,36 @@ pub fn session_name(model: &Model, project: &Path, agent: Agent) -> String {
     let taken: Vec<&str> = (model.tree().iter())
         .filter(|(path, _)| path.is_below(project))
         .map(|(_, process)| process.label.as_str())
+        .chain(claimed(model, project))
         .collect();
     (1u32..)
         .map(|n| format!("{}-{n}", agent.name()))
         .find(|name| !taken.contains(&name.as_str()))
         .unwrap_or_else(|| agent.name().to_string())
+}
+
+/// The labels the makes and starts under way under `parent` claim.
+fn claimed<'a>(model: &'a Model, parent: &'a Path) -> impl Iterator<Item = &'a str> {
+    (model.claimed.iter())
+        .filter(move |(under, _)| under == parent)
+        .map(|(_, label)| label.as_str())
+}
+
+/// Whether a child of `parent`, a process or a project, has `label`, or a
+/// make or start under way under it claims it: workspaces refuses a sibling
+/// the same label.
+fn taken(model: &Model, parent: &Path, label: &str) -> bool {
+    let child = |path: &Path| path.parent() == *parent && !path.is_root();
+    (model.tree().iter())
+        .filter(|(path, _)| child(path))
+        .map(|(_, process)| process.label.as_str())
+        .chain(
+            (model.projects().iter())
+                .filter(|(path, _)| child(path))
+                .map(|(_, project)| project.label.as_str()),
+        )
+        .chain(claimed(model, parent))
+        .any(|other| other == label)
 }
 
 /// `typed` as an absolute path: `~` and `~/…` from `home`, else the text
@@ -623,6 +648,14 @@ fn enter(model: &Model, mut form: Form) -> Outcome {
         form.error = Some(not_a_name(&form.name));
         return Outcome::Open(form);
     };
+    let parent = match &form.kind {
+        FormKind::Project => Path::root(),
+        FormKind::Session(project) => project.clone(),
+    };
+    if taken(model, &parent, label.as_str()) {
+        form.error = Some(format!("{:?} is taken: pick another name", label.as_str()));
+        return Outcome::Open(form);
+    }
     match form.kind {
         FormKind::Project => Outcome::Make { label, folder },
         FormKind::Session(project) => Outcome::Start {

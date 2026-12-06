@@ -187,6 +187,7 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         }
     }
     ask_listing(&mut model, &mut fx);
+    unclaim_shown(&mut model);
     if lays_out {
         sync(&mut model, in_use, &mut fx);
     }
@@ -202,6 +203,17 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     fx.push(Effect::Draw);
     wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// Drops the claims of the makes and starts the tree now shows, which hold
+/// their labels from here.
+fn unclaim_shown(model: &mut Model) {
+    let Model { claimed, tree, .. } = model;
+    claimed.retain(|(parent, label)| {
+        let shown = |path: &Path, of: &Label| path.parent() == *parent && of == label;
+        !(tree.processes.iter()).any(|(path, p)| shown(path, &p.label))
+            && !(tree.projects.iter()).any(|(path, p)| shown(path, &p.label))
+    });
 }
 
 /// Asks the edges for the listing the open form wants, when it is not the
@@ -1165,7 +1177,10 @@ fn in_form(model: &mut Model, open: form::Form, key: &KeyEvent, fx: &mut Vec<Eff
     match form::key(model, open, key) {
         Outcome::Open(open) => model.mode = Mode::Form(open),
         Outcome::Cancelled => {}
-        Outcome::Make { label, folder } => fx.push(Effect::Call(Op::Make { label, folder })),
+        Outcome::Make { label, folder } => {
+            model.claimed.push((Path::root(), label.clone()));
+            fx.push(Effect::Call(Op::Make { label, folder }));
+        }
         Outcome::Start {
             project,
             label,
@@ -1173,6 +1188,7 @@ fn in_form(model: &mut Model, open: form::Form, key: &KeyEvent, fx: &mut Vec<Eff
             agent,
         } => {
             model.agent = agent;
+            model.claimed.push((project.clone(), label.clone()));
             // Laid out as the seat, by its label, as it will be once started.
             let new = stand_in(model, &project);
             let size = model
@@ -1392,6 +1408,18 @@ fn arrange_answered(model: &mut Model, tab: &Path, stored: bool) {
 }
 
 fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
+    // A make or start refused or failed claims its label no more.
+    let claim = match &op {
+        Op::Start { parent, label, .. } => Some((parent.clone(), label)),
+        Op::Make { label, .. } => Some((Path::root(), label)),
+        _ => None,
+    };
+    if let Some((parent, label)) = claim
+        && !matches!(reply, Reply::Value(_))
+        && let Some(at) = (model.claimed.iter()).position(|c| c.0 == parent && c.1 == *label)
+    {
+        model.claimed.remove(at);
+    }
     if let Op::LatestReport(path) = &op {
         report_answered(model, path, &reply);
         return;

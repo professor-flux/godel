@@ -489,6 +489,10 @@ pub struct Model {
     /// The project the user made with the form, pending, whose session form
     /// opens once the tree shows it.
     pub(crate) offering: Option<Path>,
+    /// The labels a make or start the form asked for claims, each with the
+    /// parent it goes under, until workspaces refuses it or the tree shows
+    /// it, so a second form does not offer them.
+    pub(crate) claimed: Vec<(Path, Label)>,
     pub(crate) screens: BTreeMap<Path, Pane>,
     pub(crate) mode: Mode,
     pub(crate) panel: Panel,
@@ -616,6 +620,7 @@ impl Model {
             pending: None,
             arrived: None,
             offering: None,
+            claimed: Vec::new(),
             screens: BTreeMap::new(),
             mode: Mode::Work,
             panel: Panel {

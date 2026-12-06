@@ -279,6 +279,75 @@ fn a_bad_name_keeps_the_form_open() {
     assert_eq!(label.as_str(), "ab");
 }
 
+/// A name a sibling has keeps the form open, saying so in it, and calls
+/// nothing: a session's in its project, a project's beside the others.
+#[test]
+fn a_name_taken_keeps_the_form_open() {
+    let mut inputs = vec![prefix(), key('a'), code(KeyCode::Tab), code(KeyCode::Tab)];
+    inputs.extend([code(KeyCode::Backspace), key('1'), code(KeyCode::Enter)]);
+    let (model, effects) = feed(in_project(&[("/g/k1", "claude-1")]), inputs);
+    assert_eq!(calls(&effects), vec![]);
+    let form = model.form().expect("the form stays");
+    assert_eq!(
+        form.error.as_deref(),
+        Some("\"claude-1\" is taken: pick another name")
+    );
+    // A label below another session is no sibling.
+    let model = in_project(&[("/g/k1", "lead"), ("/g/k1/k2", "other")]);
+    let mut inputs = vec![prefix(), key('a'), code(KeyCode::Tab), code(KeyCode::Tab)];
+    inputs.extend((0.."claude-1".len()).map(|_| code(KeyCode::Backspace)));
+    inputs.extend(typed("other"));
+    inputs.push(code(KeyCode::Enter));
+    let (_, effects) = feed(model, inputs);
+    assert!(the_start(&effects).is_some(), "{effects:?}");
+
+    let model = feed(at_root(), [project("/h", "work", "/srv")]).0;
+    let (model, effects) = feed(model, [prefix(), key('w'), code(KeyCode::Enter)]);
+    assert_eq!(the_make(&effects), None);
+    let form = model.form().expect("the form stays");
+    assert_eq!(
+        form.error.as_deref(),
+        Some("\"work\" is taken: pick another name")
+    );
+}
+
+/// A start asked and not yet in the tree claims its name, so a second form
+/// at once offers the next; a refusal gives it back.
+#[test]
+fn a_start_under_way_takes_its_name() {
+    let (model, effects) = feed(in_project(&[]), [prefix(), key('a'), code(KeyCode::Enter)]);
+    let start = the_start(&effects).expect("a start");
+    let (model, _) = feed(model, [prefix(), key('a')]);
+    assert_eq!(model.form().expect("a form").name, "claude-2");
+    let (model, effects) = feed(model, [code(KeyCode::Tab), code(KeyCode::Tab)]);
+    assert_eq!(calls(&effects), vec![]);
+    let (model, _) = feed(model, [code(KeyCode::Esc)]);
+    let refused = Input::Answer(start, mux_frontend_tui::Reply::Refused("Taken".into()));
+    let (model, _) = feed(model, [refused, prefix(), key('a')]);
+    assert_eq!(model.form().expect("a form").name, "claude-1");
+
+    // Once the tree shows it, the tree holds the name; once it goes, it is
+    // free.
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    let start = the_start(&effects).expect("a start");
+    let value = serde_json::to_value(Process {
+        path: p("/g/k1"),
+        label: Label::parse("claude-1").expect("a label"),
+        command: bridge("claude"),
+        status: Status::Running,
+        kind: Kind::Session,
+        folder: folder("/repo"),
+    })
+    .expect("a value");
+    let answered = Input::Answer(start, mux_frontend_tui::Reply::Value(value));
+    let shown = session("/g/k1", "claude-1", "/repo");
+    let gone = Input::Watched(Event::Ended(p("/g/k1")));
+    let (model, _) = feed(model, [answered, shown, prefix(), key('a')]);
+    assert_eq!(model.form().expect("a form").name, "claude-2");
+    let (model, _) = feed(model, [code(KeyCode::Esc), gone, prefix(), key('a')]);
+    assert_eq!(model.form().expect("a form").name, "claude-1");
+}
+
 /// The form offers the agent of the last session this frontend asked to
 /// start, `claude` until it asks; an agent picked and then cancelled is not
 /// kept.
