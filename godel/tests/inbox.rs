@@ -269,3 +269,61 @@ fn the_intake_runs_only_as_a_godel_process_with_its_config() {
     assert_eq!(code(&missing), Some(1), "{missing:?}");
     assert!(err(&missing).contains("no config file"), "{missing:?}");
 }
+
+impl Home {
+    /// Marks the user's item `id` as a cut send to `to`, as a send that
+    /// stopped after `Sending` leaves it.
+    fn cut_send(&self, id: &str, to: &str) {
+        let listed = self.godel(&["inbox", "list", "--json"]);
+        let rows: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let sending = serde_json::json!({"sending": {"item": row["item"], "to": to}});
+        let name = format!("intake/{id}");
+        let published = self.godel(&["hub", "publish", &name, &sending.to_string()]);
+        assert_eq!(code(&published), Some(0), "{published:?}");
+    }
+
+    fn end(&self, path: &str) {
+        let ended = self.godel(&["workspaces", "end", path]);
+        assert_eq!(code(&ended), Some(0), "{ended:?}");
+    }
+}
+
+#[test]
+fn a_send_stuck_to_an_ended_project_is_released() {
+    let mut home = Home::started();
+    let gone = home.project("gone");
+    let beta = home.project("beta");
+    let sent = home.add("to beta");
+    let dropped = home.add("to nowhere");
+    let kept = home.add("to the live one");
+    home.cut_send(&sent, &gone);
+    home.cut_send(&dropped, &gone);
+    home.cut_send(&kept, &beta);
+    home.end(&gone);
+
+    let send = home.godel(&["inbox", "send", &sent, &beta]);
+    assert_eq!(code(&send), Some(0), "{send:?}");
+    let name = format!("inbox/{sent}");
+    let latest = home.godel(&["hub", "latest", &name, "--owner", &beta, "--json"]);
+    assert!(out(&latest).contains("\"new\""), "{latest:?}");
+
+    let dismiss = home.godel(&["inbox", "dismiss", &dropped]);
+    assert_eq!(code(&dismiss), Some(0), "{dismiss:?}");
+    let listed = out(&home.godel(&["inbox", "list"]));
+    assert!(!listed.contains(&sent), "{listed}");
+    assert!(!listed.contains(&dropped), "{listed}");
+
+    // A send to a project still in the tree is not released.
+    let refused = home.godel(&["inbox", "dismiss", &kept]);
+    assert_eq!(code(&refused), Some(1), "{refused:?}");
+    assert!(
+        err(&refused).contains(&format!("finish sending to {beta} first")),
+        "{refused:?}"
+    );
+}

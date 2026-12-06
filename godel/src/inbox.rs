@@ -147,6 +147,7 @@ async fn made(verb: Verb, caller: &Path, build: &Build) -> Result<String, Unmade
             if !is_project(&to, caller, build).await? {
                 return Err(refused(format!("no project at {to}")));
             }
+            release_if_stuck(&mut topics, &id, caller, build).await?;
             inbox::send_to(&mut topics, &id, &to, now()?)
                 .await
                 .map_err(wrong)?;
@@ -154,6 +155,7 @@ async fn made(verb: Verb, caller: &Path, build: &Build) -> Result<String, Unmade
         }
         Verb::Dismiss(item) => {
             let id = item_id(&item)?;
+            release_if_stuck(&mut topics, &id, caller, build).await?;
             inbox::dismiss_item(&mut topics, &id).await.map_err(wrong)?;
             Ok(String::new())
         }
@@ -519,6 +521,37 @@ fn age(ms: u64) -> String {
         3600..=86399 => format!("{}h", seconds / 3600),
         _ => format!("{}d", seconds / 86400),
     }
+}
+
+/// Returns `id` to `Unsorted` where it is a send cut short to a path that is
+/// no project in the tree now, so it can be sent elsewhere or dismissed.
+async fn release_if_stuck(
+    topics: &mut HubTopics,
+    id: &ItemId,
+    caller: &Path,
+    build: &Build,
+) -> Result<(), Unmade> {
+    let held = topics
+        .held(&Path::root(), &name("intake"))
+        .await
+        .map_err(failed)?;
+    let Some(to) = sending_to(&held, id) else {
+        return Ok(());
+    };
+    if is_project(&to, caller, build).await? {
+        return Ok(());
+    }
+    inbox::release_item(topics, id).await.map_err(wrong)
+}
+
+/// The project `id` is being sent to, where it is `Sending`.
+fn sending_to(held: &Held, id: &ItemId) -> Option<Path> {
+    inbox::unsorted(held)
+        .into_iter()
+        .find_map(|(_, found, intake)| match intake {
+            Intake::Sending { to, .. } if &found == id => Some(to),
+            _ => None,
+        })
 }
 
 /// Whether the tree holds a project at `path`, read as the caller from a
