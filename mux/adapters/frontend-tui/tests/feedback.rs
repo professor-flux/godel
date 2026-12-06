@@ -1022,6 +1022,41 @@ fn a_toast_ends_after_four_seconds() {
     assert_eq!(model.toast(), None);
 }
 
+/// The edges' `Tick` before an answer, after a long calm with no tick, times
+/// its toast and flash from when it comes, so the next tick, as one before a
+/// hub event, does not end them.
+#[test]
+fn a_toast_after_a_long_calm_is_timed_from_when_it_comes() {
+    let (model, _) = feed(
+        two_projects(),
+        [
+            status("/g/s1", "idle"),
+            status("/g/s2", "idle"),
+            status("/h/t1", "idle"),
+            live(),
+            Input::Tick(1000),
+        ],
+    );
+    // Ten minutes on, the edges tick, then the answer comes.
+    let (model, _) = feed(
+        model,
+        [
+            Input::Tick(601_000),
+            started("/g/claude-2", "claude", "/work"),
+            Input::Tick(601_050),
+            session("/g/claude-2"),
+            Input::Tick(601_100),
+        ],
+    );
+    assert_eq!(
+        model.toast(),
+        Some("started claude-2 \u{b7} claude \u{b7} /work")
+    );
+    assert!(flashed(&model, "claude-2"));
+    let (model, _) = feed(model, [Input::Tick(605_000)]);
+    assert_eq!(model.toast(), None);
+}
+
 #[test]
 fn a_session_that_stops_drops_its_flash_and_toast() {
     let (model, _) = feed(working(), [status("/h/t1", "done")]);

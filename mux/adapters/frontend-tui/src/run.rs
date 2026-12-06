@@ -92,12 +92,27 @@ pub struct Daemons {
 /// `events` and drawing to `out`; tests pass their own daemons and keys.
 #[doc(hidden)]
 pub async fn edges<W: Write>(
+    model: Model,
+    effects: Vec<Effect>,
+    daemons: Daemons,
+    build: Build,
+    events: mpsc::Receiver<Event>,
+    out: W,
+) -> Result<(), String> {
+    edges_seen(model, effects, daemons, build, events, out, |_| {}).await
+}
+
+/// As [`edges`], handing `seen` each input before `step` takes it, so a test
+/// sees what reaches `step` and in what order.
+#[doc(hidden)]
+pub async fn edges_seen<W: Write>(
     mut model: Model,
     effects: Vec<Effect>,
     daemons: Daemons,
     build: Build,
     mut events: mpsc::Receiver<Event>,
     out: W,
+    mut seen: impl FnMut(&Input),
 ) -> Result<(), String> {
     // Which notification the user's terminal takes; see `notify`.
     let term = std::env::var("TERM").unwrap_or_default();
@@ -145,13 +160,8 @@ pub async fn edges<W: Write>(
                 continue;
             }
             let wait = due.unwrap_or_else(Instant::now);
-            tokio::select! {
+            let input = tokio::select! {
                 Some(arrived) = inputs.recv() => match calls.admit(arrived) {
-                    // The clock first, so a change heard is timed now.
-                    Some(heard @ Input::Heard(_)) => {
-                        ticks.push_back(heard);
-                        Input::Tick(now())
-                    }
                     Some(input) => input,
                     None => continue,
                 },
@@ -163,8 +173,17 @@ pub async fn edges<W: Write>(
                     None => return Err("the terminal's input ended".into()),
                 },
                 () = tokio::time::sleep_until(wait.into()), if dirty => continue,
+            };
+            // The clock first, so whatever the input starts, a toast, a
+            // flash or an age, is timed when it comes.
+            if matches!(input, Input::Tick(_)) {
+                input
+            } else {
+                ticks.push_back(input);
+                Input::Tick(now())
             }
         };
+        seen(&input);
         (model, effects) = step(model, input);
     }
 }
