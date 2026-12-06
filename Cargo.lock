@@ -639,6 +639,8 @@ dependencies = [
  "hub-datastore-sqlite",
  "hub-live-tokio",
  "hub-rpc-socket",
+ "inbox",
+ "inbox-topics-hub",
  "mux",
  "mux-frontend-tui",
  "mux-rpc-socket",

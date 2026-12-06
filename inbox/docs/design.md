@@ -70,6 +70,28 @@ a cut send's only way on is to finish it to `to`.
 holds, apply the transition and write its result. `take_in` answers false where
 nothing was new.
 
+### Commands
+
+`godel inbox <verb>` makes the calls above as its caller, one `HubTopics` for a
+run, so its 5 s `DEADLINE` covers the whole command.
+
+```
+add <text>            add as the caller; prints the item id
+list [--json]         as `/`: unsorted rows `<id>  <source>  <age>  <text cut to 80>`,
+                      a `Sending` one ending `(sending to <path>)`;
+                      as a session: its project's new items
+send <item> <path>    send_to, once <path> is a project in the tree
+dismiss <item>        dismiss_item
+done <item>           mark_done in the caller's project
+```
+
+`add` takes the source `Terminal` for caller `/` and `Agent` for any other, and
+as links every word of the text that starts `http://` or `https://`; its id is
+drawn. `send` reads the tree by a watch of `/` up to `Live` and refuses
+`no project at <path>` (exit 1) where no project is there. `done`, and `list`
+from a session, are refused (1) where the caller has no project. A usage error
+exits 64, a refused transition 1, a hub that fails or does not answer 2.
+
 ## 2. Invariants
 
 | Property | Failure it prevents | Guard |
@@ -83,6 +105,8 @@ nothing was new.
 | The wire shapes are tagged as above. | A reader in another part misreading | `the_json_shapes_are_tagged`, `declared_shapes_describe_the_wire_tags` |
 | The hub adapter makes every call as its caller, reads every owner at or below the path and no name outside the prefix, forgets removed topics, and fails a silent hub within `DEADLINE` (5 s, all of a value's calls together). | A call made as another owner; an item missed under a project; a removed item shown; a hung hub stalling the caller | `every_call_is_made_as_the_caller`, `held_reads_every_owner_below_and_only_names_below_the_prefix`, `held_drops_removed_topics`, `a_silent_hub_fails_within_the_deadline` |
 | Lists show what the user can act on, in a fixed order. | A sorted item on the screen; an unstable order | `unsorted_lists_newest_first_and_skips_sorted`, `new_items_are_only_the_projects` |
+| `godel inbox` reaches only projects, and draws an id and a source as above. | A send to a path that is no project, which no agent would read; an item taken as the wrong source | `send_to_a_path_that_is_no_project_is_refused`, `send_moves_it_to_the_project`, `add_then_list_shows_the_item`, `links_are_the_words_that_start_a_url` |
+| A session sees only its project's items. | One project's items shown in another | `a_session_lists_only_its_project`, `done_marks_the_projects_item` |
 
 ## 3. Imports
 

@@ -194,6 +194,13 @@ godel screen <path> a process's screen as text, for a reader that cannot see
                     Not a workspaces call: `godel <part> <call>` is read
                     from the calls' one description, and this renders on
                     the caller's side
+godel inbox <verb>  the inbox, as the caller: `add <text>` takes an item in and prints
+                    its id; `list [--json]` shows the user the unsorted items,
+                    and a session its project's new ones; `send <item> <path>`
+                    sends an item to a project, refused (1) where no project is
+                    at the path; `dismiss <item>`; `done <item>` marks the
+                    session's project's item done. A line it cannot read
+                    prints its usage (64) ([inbox](../inbox/docs/design.md))
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start, for claude, pi, opencode, codex or agy, and its moments,
                     each a process that exits
