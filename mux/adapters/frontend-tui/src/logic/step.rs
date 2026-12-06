@@ -23,6 +23,7 @@ use super::chrome::{
 };
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::form::{self, FormField, Outcome};
+use super::menu::{self, Do, Menu, Target};
 use super::model::{
     Agent, Claim, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState,
     Reply, Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
@@ -438,6 +439,11 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
             palette_done(model, outcome, fx);
         }
         Mode::Help { scroll } => in_help(model, scroll, &key),
+        Mode::Menu(menu) if is_prefix(&key) => model.mode = Mode::Menu(menu),
+        Mode::Menu(menu) => {
+            let outcome = menu::key(model, menu, &key);
+            menu_done(model, outcome, fx);
+        }
         Mode::Confirm(list) => {
             if key.code == KeyCode::Char('y')
                 && key.modifiers == KeyModifiers::NONE
@@ -486,12 +492,96 @@ fn in_help(model: &mut Model, scroll: u16, key: &KeyEvent) {
 /// Whether a box over the view is open: Ctrl+Space is no key of it, and a
 /// press outside it closes it.
 fn overlay_open(model: &Model) -> bool {
-    matches!(model.mode, Mode::Palette(_) | Mode::Help { .. })
+    matches!(
+        model.mode,
+        Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_)
+    )
 }
 
 /// Whether `at` is on the box over the view.
 fn on_overlay(at: &Spot) -> bool {
-    matches!(at, Spot::Palette(_) | Spot::PaletteBox | Spot::HelpBox)
+    matches!(
+        at,
+        Spot::Palette(_) | Spot::PaletteBox | Spot::HelpBox | Spot::Menu(_) | Spot::MenuBox
+    )
+}
+
+/// What a key or a click in a menu left: it stays open, is closed, or its
+/// item runs.
+fn menu_done(model: &mut Model, outcome: menu::Outcome, fx: &mut Vec<Effect>) {
+    match outcome {
+        menu::Outcome::Open(open) => model.mode = Mode::Menu(open),
+        menu::Outcome::Closed => model.mode = Mode::Work,
+        menu::Outcome::Run(target, does) => {
+            model.mode = Mode::Work;
+            run_menu(model, target, does, fx);
+        }
+    }
+}
+
+/// What a right click at `at` opens a menu on: a panel row, a tab, a
+/// float's border, a pane whose process does not ask for this press, or
+/// the panel below its rows; nothing while a mode waits, sizes or the mouse
+/// grips something.
+fn menu_target(model: &Model, at: &Spot, mouse: &MouseEvent) -> Option<Target> {
+    let plain = matches!(model.mode, Mode::Work | Mode::Prefix | Mode::InPanel);
+    if !plain || model.grip.is_some() {
+        return None;
+    }
+    match at {
+        Spot::Row(path) | Spot::Fold(path) => Some(Target::Row(path.clone())),
+        Spot::Tab(tab) => Some(Target::Tab(tab.clone())),
+        Spot::Border(path) => Some(Target::Pane(path.clone())),
+        Spot::Pane(path) if !asks(model, path, mouse) => Some(Target::Pane(path.clone())),
+        Spot::PanelSpace => Some(Target::Panel),
+        _ => None,
+    }
+}
+
+/// An item of a menu run on what it was opened on, as its key does: a
+/// pane's on that pane, given focus first, and a row's on that row,
+/// selected first.
+fn run_menu(model: &mut Model, target: Target, does: Do, fx: &mut Vec<Effect>) {
+    if let (Target::Pane(pane), Some(tab)) = (&target, model.shown.clone()) {
+        model.focus.insert(tab, pane.clone());
+    }
+    // A row's item selects the row, as a click on it does.
+    if let Target::Row(row) = &target
+        && let Some(selected) = model.rows().iter().position(|p| p == row)
+    {
+        model.panel.selected = selected;
+    }
+    let tab = model.shown.clone();
+    match (does, target) {
+        (Do::Open, Target::Row(row)) => choose_row(model, row, fx),
+        (Do::Rename, Target::Row(path) | Target::Tab(path) | Target::Pane(path))
+            if !path.is_root() =>
+        {
+            ask_rename(model, path);
+        }
+        (Do::NewSession, Target::Row(project)) => {
+            model.mode = Mode::Form(form::session_form(model, project));
+        }
+        (Do::Fold, Target::Row(row)) => toggle_fold(model, row),
+        (Do::End, Target::Row(path) | Target::Pane(path)) => confirm_end(model, &path),
+        (Do::CloseTab, Target::Tab(tab)) => fx.push(Effect::Call(Op::Close(tab))),
+        (Do::Zoom, Target::Pane(_)) => action(model, 'z', fx),
+        (Do::RunAgain, Target::Pane(_)) => action(model, 'r', fx),
+        (Do::FloatOrTile, Target::Pane(pane)) => {
+            if let Some(tab) = tab {
+                model.zoomed.remove(&tab);
+                float_or_tile(model, &tab, &pane, fx);
+            }
+        }
+        (Do::Hide, Target::Pane(pane)) => {
+            if let Some(tab) = tab {
+                model.zoomed.remove(&tab);
+                hide_pane(model, &tab, &pane, fx);
+            }
+        }
+        (Do::NewProject, _) => action(model, 'w', fx),
+        _ => {}
+    }
 }
 
 /// A key in the menu: the arrows walk it and Enter does the item they are on,
@@ -592,6 +682,22 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                     return;
                 }
             }
+            if button == MouseButton::Right
+                && let Some(target) = menu_target(model, &at, &mouse)
+            {
+                clear_error(model);
+                model.selection = None;
+                if let (Target::Pane(pane), Some(tab)) = (&target, model.shown.clone()) {
+                    model.focus.insert(tab, pane.clone());
+                }
+                let at = (mouse.column, mouse.row);
+                model.mode = Mode::Menu(Menu {
+                    target,
+                    at,
+                    picked: 0,
+                });
+                return;
+            }
             // Only the left button presses the frontend's own things, and
             // another leaves a drag to finish.
             if button != MouseButton::Left {
@@ -668,7 +774,13 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
                 palette_done(model, outcome, fx);
             }
         }
-        Spot::PaletteBox | Spot::HelpBox => {}
+        Spot::PaletteBox | Spot::HelpBox | Spot::MenuBox => {}
+        Spot::Menu(row) => {
+            if let Mode::Menu(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                let outcome = menu::run(model, open, Some(row));
+                menu_done(model, outcome, fx);
+            }
+        }
         Spot::Guide(c) => {
             model.mode = Mode::Work;
             action(model, c, fx);
@@ -736,7 +848,7 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
             model.grip = model.laid().map(|laid| Grip::Line(edge, laid));
         }
-        Spot::Nothing => {
+        Spot::Nothing | Spot::PanelSpace => {
             if matches!(model.mode, Mode::Prefix | Mode::InPanel) {
                 model.mode = Mode::Work;
             }
@@ -854,18 +966,26 @@ fn cell_at(model: &Model, path: &Path, mouse: &MouseEvent) -> Option<(u16, u16)>
     Some((row, (col - area.col).min(cols.get() - 1)))
 }
 
+/// Whether the process at `path` is running and asked for reports of the
+/// mouse of this kind.
+fn asks(model: &Model, path: &Path, mouse: &MouseEvent) -> bool {
+    model.screens.get(path).is_some_and(|pane| {
+        let live = matches!(pane.state, PaneState::Live | PaneState::Stale);
+        live && asks_for(pane.parser.screen().mouse_protocol_mode(), mouse.kind)
+    })
+}
+
 /// Reports the mouse to the process at `path`, if it is running and asked for
 /// such reports; whether it asked for reports of this kind.
 fn report(model: &Model, path: &Path, mouse: &MouseEvent, fx: &mut Vec<Effect>) -> bool {
+    if !asks(model, path, mouse) {
+        return false;
+    }
     let Some(pane) = model.screens.get(path) else {
         return false;
     };
     let screen = pane.parser.screen();
     let mode = screen.mouse_protocol_mode();
-    let live = matches!(pane.state, PaneState::Live | PaneState::Stale);
-    if !live || !asks_for(mode, mouse.kind) {
-        return false;
-    }
     let bytes = cell_at(model, path, mouse)
         .and_then(|cell| encode_mouse(mouse, cell, mode, screen.mouse_protocol_encoding()));
     if let Some(bytes) = bytes {
@@ -1020,19 +1140,8 @@ fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
         (KeyCode::Esc, _, _) => model.mode = Mode::Work,
         (KeyCode::Char('r'), Some(_), _) => model.mode = Mode::Resize,
         (KeyCode::Char('d'), Some(tab), _) => arrange(model, &tab, None, fx),
-        (KeyCode::Char('h'), Some(tab), Some(focus)) => {
-            let hidden = hide(&current(model, &tab), &focus);
-            arrange(model, &tab, Some(hidden), fx);
-        }
-        (KeyCode::Char('f'), Some(tab), Some(focus)) => {
-            let from = current(model, &tab);
-            let changed = if floats(&from, &focus) {
-                tile(&from, &focus)
-            } else {
-                float(&from, &focus, model.area())
-            };
-            arrange(model, &tab, Some(changed), fx);
-        }
+        (KeyCode::Char('h'), Some(tab), Some(focus)) => hide_pane(model, &tab, &focus, fx),
+        (KeyCode::Char('f'), Some(tab), Some(focus)) => float_or_tile(model, &tab, &focus, fx),
         (code, Some(tab), Some(focus)) => {
             if let Some(direction) = direction(code) {
                 let from = current(model, &tab);
@@ -1048,6 +1157,23 @@ fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
         }
         _ => {}
     }
+}
+
+/// Hides `pane` in `tab`.
+fn hide_pane(model: &mut Model, tab: &Path, pane: &Path, fx: &mut Vec<Effect>) {
+    let hidden = hide(&current(model, tab), pane);
+    arrange(model, tab, Some(hidden), fx);
+}
+
+/// Floats `pane` in `tab`, or tiles it again if it floats.
+fn float_or_tile(model: &mut Model, tab: &Path, pane: &Path, fx: &mut Vec<Effect>) {
+    let from = current(model, tab);
+    let changed = if floats(&from, pane) {
+        tile(&from, pane)
+    } else {
+        float(&from, pane, model.area())
+    };
+    arrange(model, tab, Some(changed), fx);
 }
 
 /// A key in resize mode: the arrows size the process in focus, Enter and Esc

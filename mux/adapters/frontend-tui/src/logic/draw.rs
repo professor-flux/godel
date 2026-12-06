@@ -14,11 +14,12 @@ use super::chrome::{
     FORM_LABEL, FormRow, MENU_ITEMS, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, Press,
     agent_spans, agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot,
     foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items, guide_rect, guide_text,
-    guide_titles, help_lines, help_rect, key_name, marked_row, not_shown, palette_rect,
-    palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text, tab_label,
-    tabs, view_label, width,
+    guide_titles, help_lines, help_rect, key_name, marked_row, menu_rect, menu_rows, not_shown,
+    palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text,
+    tab_label, tabs, view_label, width,
 };
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
+use super::menu::menu_items;
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 use super::palette::{Entry, Palette, PaletteKind, entries, picked_row as palette_pick};
 
@@ -138,6 +139,7 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         help_box(model, *scroll, buf);
     }
     guide(model, buf);
+    menu_box(model, buf);
     if let Some((x, y)) = cursor.filter(|_| takes_keys)
         && x < screen.width
         && y < screen.height
@@ -442,6 +444,33 @@ fn guide(model: &Model, buf: &mut Buffer) {
         let (x, y) = (cell.x - inner.x, cell.y - inner.y);
         put(buf, inner, x, y, &key_text, key_style);
         put(buf, inner, x + width(&key_text), y, &words, words_style);
+    }
+}
+
+/// The menu a right click opened: each item's words, the one the keys are
+/// on reversed.
+fn menu_box(model: &Model, buf: &mut Buffer) {
+    let Some(menu) = model.menu_open() else {
+        return;
+    };
+    let rect = menu_rect(model);
+    if rect.is_empty() {
+        return;
+    }
+    let inner = boxed(buf, rect, None, "");
+    let items = menu_items(model, &menu.target);
+    for (y, at) in menu_rows(model) {
+        let Some((_, words)) = items.get(at) else {
+            continue;
+        };
+        let style = if at == menu.picked {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::new()
+        };
+        let text = cut(&format!(" {words} "), inner.width);
+        let line = format!("{text:<0$}", usize::from(inner.width));
+        buf.set_stringn(inner.x, y, line, usize::from(inner.width), style);
     }
 }
 
@@ -858,7 +887,9 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
             (String::new(), None)
         }
-        Mode::Form(_) | Mode::Palette(_) | Mode::Help { .. } => (String::new(), None),
+        Mode::Form(_) | Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_) => {
+            (String::new(), None)
+        }
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),

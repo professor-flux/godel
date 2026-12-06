@@ -14,6 +14,7 @@ use wire::Path;
 use workspaces::Kind;
 
 use super::form::{FormField, FormKind, fields, folder_choices, picked_row};
+use super::menu;
 use super::model::{Agent, Mode, Model, Pane, PaneState, TermSize};
 use super::palette;
 
@@ -318,7 +319,7 @@ fn items(model: &Model) -> &'static [Item] {
         },
         Mode::Confirm(_) => CONFIRM_ITEMS,
         // A box names its own keys on its border.
-        Mode::Palette(_) | Mode::Help { .. } => &[],
+        Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_) => &[],
     }
 }
 
@@ -1082,6 +1083,37 @@ pub fn guide_text(command: &Command) -> (String, String) {
     (format!(" {key:<cols$}"), format!(" {} ", command.word))
 }
 
+/// Where the menu a right click opened lies: at the mouse, its corner
+/// there, moved left and up as far as it must to stay on the screen; as
+/// wide as its longest words with a blank and the border each side, and a
+/// row each item.
+fn menu_box(model: &Model) -> Option<(Rect, usize)> {
+    let menu = model.menu_open()?;
+    let items = menu::menu_items(model, &menu.target);
+    let words = items.iter().map(|(_, w)| width(w)).max().unwrap_or(0);
+    let TermSize { rows, cols } = model.size;
+    let width = (words + 4).min(cols);
+    let n = u16::try_from(items.len()).unwrap_or(u16::MAX);
+    let height = n.saturating_add(2).min(rows);
+    let x = menu.at.0.min(cols - width);
+    let y = menu.at.1.min(rows - height);
+    Some((Rect::new(x, y, width, height), items.len()))
+}
+
+/// Where the menu open lies; nothing while none is.
+pub fn menu_rect(model: &Model) -> Rect {
+    menu_box(model).map_or(Rect::ZERO, |(rect, _)| rect)
+}
+
+/// The rows of the menu open, each the terminal row its item is on.
+pub fn menu_rows(model: &Model) -> Vec<(u16, usize)> {
+    let Some((rect, n)) = menu_box(model) else {
+        return Vec::new();
+    };
+    let inside = usize::from(rect.height.saturating_sub(2));
+    (rect.y + 1..).zip(0..n.min(inside)).collect()
+}
+
 /// The groups of the menu, in the order the guide and the sheet show them.
 pub const GROUPS: [Group; 4] = [Group::Make, Group::GoTo, Group::Pane, Group::View];
 
@@ -1180,6 +1212,12 @@ pub enum Spot {
     HelpBox,
     /// A key on the key guide.
     Guide(char),
+    /// This item of the menu open.
+    Menu(usize),
+    /// The rest of the menu's box.
+    MenuBox,
+    /// The panel below its rows.
+    PanelSpace,
     /// Nothing that answers.
     Nothing,
 }
@@ -1203,6 +1241,14 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     }
     if help_rect(model).contains(at) {
         return Spot::HelpBox;
+    }
+    if menu_rect(model).contains(at) {
+        let item = menu_rows(model).into_iter().find(|(y, _)| *y == row);
+        let inside = menu_rect(model).inner(ratatui::layout::Margin::new(1, 1));
+        return match item {
+            Some((_, at)) if inside.contains(Position::new(col, row)) => Spot::Menu(at),
+            _ => Spot::MenuBox,
+        };
     }
     if guide_rect(model).contains(at) {
         let key = guide_items(model)
@@ -1228,6 +1274,7 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
             Some(PanelLine::Detail(path, ..)) => return Spot::Row(path.clone()),
             // Only while someone needs the user: `Jump` has somewhere to go.
             Some(PanelLine::Summary) if model.needing().0 > 0 => return Spot::Summary,
+            None if row >= area.row => return Spot::PanelSpace,
             _ => return Spot::Nothing,
         };
         let folds = !model.children(path).is_empty();

@@ -15,6 +15,7 @@ use workspaces::{
 };
 
 use super::form::Form;
+use super::menu::Menu;
 use super::palette::Palette;
 
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
@@ -286,6 +287,8 @@ pub enum Mode {
     Confirm(Vec<Path>),
     /// It filters or picks in a palette.
     Palette(Palette),
+    /// It walks a menu a right click opened.
+    Menu(Menu),
     /// It scrolls the keys sheet, this many rows down.
     Help {
         /// The sheet's first row shown.
@@ -704,6 +707,14 @@ impl Model {
     pub fn form(&self) -> Option<&Form> {
         match &self.mode {
             Mode::Form(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// The menu a right click opened, if one is open.
+    pub fn menu_open(&self) -> Option<&Menu> {
+        match &self.mode {
+            Mode::Menu(menu) => Some(menu),
             _ => None,
         }
     }

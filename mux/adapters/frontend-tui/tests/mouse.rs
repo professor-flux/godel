@@ -931,11 +931,13 @@ fn a_press_of_any_button_in_arrange_or_resize_reaches_no_process() {
     }
 }
 
-/// Only the left button presses the frontend's own things: another on the
-/// foot, a tab or the panel does nothing, so a stray press never ends a
-/// process; on a pane it does what the left does.
+/// Only the left button presses the frontend's own things: the middle on
+/// the foot, a tab or the panel does nothing, and the right opens a menu
+/// there and makes no call, so a stray press never ends a process; on a
+/// pane the middle does what the left does.
 #[test]
 fn another_button_acts_only_on_a_pane() {
+    let middle = |column, row| mouse(MouseEventKind::Down(MouseButton::Middle), column, row);
     let right = |column, row| mouse(MouseEventKind::Down(MouseButton::Right), column, row);
     // In the menu, or else in the panel.
     let model = |menu: bool| {
@@ -943,7 +945,7 @@ fn another_button_acts_only_on_a_pane() {
         feed(two_panes(), [Input::Key(PREFIX)].into_iter().chain(open))
     };
     let (left, left_effects) = step(model(true), press(90, 5));
-    let (other, other_effects) = step(model(true), right(90, 5));
+    let (other, other_effects) = step(model(true), middle(90, 5));
     assert_eq!(other.mode(), left.mode());
     assert_eq!(other.focus(), left.focus());
     assert_eq!(other_effects, left_effects);
@@ -959,9 +961,20 @@ fn another_button_acts_only_on_a_pane() {
         (false, (8, 20)),
     ] {
         let before = model(menu);
-        let (after, effects) = step(model(menu), right(column, row));
+        let (after, effects) = step(model(menu), middle(column, row));
         assert_eq!(after.mode(), before.mode(), "{column}, {row}");
         assert_eq!(after.focus(), before.focus(), "{column}, {row}");
+        assert!(
+            effects.iter().all(|e| *e == Effect::Draw),
+            "{column}, {row}: {effects:?}"
+        );
+        let (after, effects) = step(model(menu), right(column, row));
+        let on_foot = row == ROWS - 1;
+        assert_eq!(
+            matches!(after.mode(), Mode::Menu(_)),
+            !on_foot,
+            "{column}, {row}"
+        );
         assert!(
             effects.iter().all(|e| *e == Effect::Draw),
             "{column}, {row}: {effects:?}"
