@@ -7,8 +7,9 @@
 //! refusal is that refusal, what a dropped stream sent is dropped, a call
 //! after workspaces restarts reaches the new daemon, an arrange reaches the
 //! mux, a session done unseen has its report asked of the hub, every input
-//! reaches `step` just after a `Tick`, and a daemon of another build ends the
-//! frontend saying why.
+//! reaches `step` just after a `Tick`, a `latest` met by a hub of another
+//! build says nothing, and a daemon of another build ends the frontend saying
+//! why.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use mux_frontend_tui::run::{Daemons, Serials, edges, edges_seen};
-use mux_frontend_tui::{Held, Input, TermSize, start};
+use mux_frontend_tui::{Held, Input, Op, Reply, TermSize, start};
 use serde_json::{Map, Value, json};
 use tokio::net::UnixListener;
 use tokio::sync::{mpsc, oneshot};
@@ -377,6 +378,18 @@ fn frontend_seen(
     mpsc::Sender<Event>,
     Seen,
 ) {
+    frontend_seen_to(stand, std::io::sink())
+}
+
+/// As [`frontend_seen`], drawing to `out`.
+fn frontend_seen_to<W: Write + Send + 'static>(
+    stand: &Stand,
+    out: W,
+) -> (
+    tokio::task::JoinHandle<Result<(), String>>,
+    mpsc::Sender<Event>,
+    Seen,
+) {
     let (model, effects) = start(
         "main",
         false,
@@ -398,7 +411,7 @@ fn frontend_seen(
         daemons,
         Build(BUILD.into()),
         events,
-        std::io::sink(),
+        out,
         move |input: &Input| kept.lock().expect("not poisoned").push(input.clone()),
     ));
     (running, keys, seen)
@@ -540,6 +553,65 @@ async fn a_done_unseen_asks_the_hub_for_its_report() {
         .expect("a latest");
     assert_eq!(params.get("name"), Some(&json!("report")), "{params:?}");
     assert_eq!(params.get("owner"), Some(&json!("/g/s")), "{params:?}");
+}
+
+/// A `latest` that meets a hub of another build, as one restarted since the
+/// subscription began, ends nothing and says nothing at the foot.
+#[tokio::test]
+async fn a_latest_answered_by_a_hub_of_another_build_says_nothing() {
+    let stand = stand_in(BUILD);
+    let written = Written::default();
+    let (running, _keys, seen) = frontend_seen_to(&stand, written.clone());
+    let (ws, hub) = (&stand.workspaces, &stand.hub);
+    assert!(until(Duration::from_secs(5), || count(hub, "subscribe") == 1).await);
+    assert!(until(Duration::from_secs(5), || count(ws, "attach") == 1).await);
+    let s = json!({"Changed": {
+        "path": "/g/s",
+        "label": "s",
+        "command": {"argv": ["godel", "bridge", "claude"], "env": []},
+        "status": "Running",
+        "kind": "Session",
+        "folder": "/repo",
+    }});
+    let tree = ws.lock().expect("not poisoned").watches[0].clone();
+    tree.send(Ok(s)).await.expect("the tree watch is held");
+    // The hub's socket now answers as another build; the subscription made
+    // before keeps its own connection.
+    std::fs::remove_file(&stand.daemons.hub).expect("the socket is removed");
+    let other = Shared::default();
+    tokio::spawn(serve(
+        UnixListener::bind(&stand.daemons.hub).expect("binds"),
+        Build("another build".into()),
+        Arc::new(Hub {
+            describe: hub::describe(),
+            record: Arc::clone(&other),
+        }),
+    ));
+    let from = written.len();
+    let done = json!({"Published": {
+        "topic": {"owner": "/g/s", "name": "status"},
+        "entry": {"seq": 5, "time": 1, "version": 1, "value": {"state": "done"}},
+    }});
+    let statuses = hub.lock().expect("not poisoned").watches[0].clone();
+    statuses
+        .send(Ok(done))
+        .await
+        .expect("the status watch is held");
+    let answered = || {
+        let seen = seen.lock().expect("not poisoned");
+        seen.iter()
+            .any(|i| matches!(i, Input::Answer(Op::LatestReport(_), Reply::Mismatched)))
+    };
+    assert!(until(Duration::from_secs(5), answered).await);
+    // A frame after it, and the view still up.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!running.is_finished(), "the view ended");
+    assert_eq!(count(hub, "latest"), 0);
+    assert_eq!(count(&other, "latest"), 0);
+    let drawn = written.since(from);
+    for word in ["build", "report", "hub", "failed"] {
+        assert!(!drawn.contains(word), "{word} at the foot: {drawn:?}");
+    }
 }
 
 /// A hub of another build does not end the view; the status watch is made again.

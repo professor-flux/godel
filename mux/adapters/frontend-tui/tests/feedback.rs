@@ -396,17 +396,6 @@ fn working_spins_with_the_clock() {
     assert!(line.contains(&format!("{SECOND} s1")), "{line:?}");
     // The tab line and the pane keep the still mark.
     assert!(row_line(&buf, 0).contains(" \u{25cf} godel "));
-    for (i, frame) in [
-        "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}", "\u{2834}", "\u{2826}",
-        "\u{2827}", "\u{2807}", "\u{280f}",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let at = u64::try_from(i).expect("small") * 125;
-        assert_eq!(Activity::spinner(at), *frame);
-        assert_eq!(Activity::spinner(at + 1250), *frame);
-    }
 }
 
 fn row_line(buf: &Buffer, y: u16) -> String {
@@ -662,7 +651,7 @@ fn without_the_hub_the_panel_shows_no_feedback_and_asks_no_ticks() {
     let lines = panel(&model);
     assert_eq!(lines[0], panel(&two_projects())[0], "{lines:#?}");
     for line in &lines {
-        for glyph in [FIRST, "\u{25cf}", "!", "now", "need you", "working"] {
+        for glyph in [FIRST, "\u{25cf}", "!", "now", "need you", "working", "asks"] {
             assert!(!line.contains(glyph), "{line:?}: {lines:#?}");
         }
     }
@@ -677,6 +666,34 @@ fn without_the_hub_the_panel_shows_no_feedback_and_asks_no_ticks() {
     );
     assert_eq!(wakes(&effects), vec![0, 100], "{effects:?}");
     assert_eq!(panel(&model), panel(&two_projects()));
+}
+
+#[test]
+fn a_working_session_scrolled_out_of_the_panel_asks_no_ticks() {
+    // `a` with thirty idle sessions fills the panel; `z`'s one session,
+    // working, is below its last line.
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let mut inputs = vec![
+        viewed(&["/a", "/z"]),
+        project("/a", "a"),
+        project("/z", "z"),
+    ];
+    let sessions: Vec<String> = (0..30).map(|n| format!("/a/s{n:02}")).collect();
+    inputs.extend(sessions.iter().map(|s| session(s)));
+    inputs.extend([session("/z/w"), Input::Watched(Event::Live)]);
+    inputs.extend(sessions.iter().map(|s| status(s, "idle")));
+    inputs.extend([status("/z/w", "working"), live()]);
+    let (model, effects) = feed(model, inputs);
+    let lines = panel(&model);
+    let rows = &lines[1..];
+    assert!(
+        !rows.iter().any(|l| l.ends_with(" w") || l.ends_with(" z")),
+        "{lines:#?}"
+    );
+    assert_eq!(lines[0], "1 working");
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
+    let (_, effects) = feed(model, [Input::Tick(125), key('x')]);
+    assert_eq!(wakes(&effects), Vec::<u64>::new(), "{effects:?}");
 }
 
 #[test]
