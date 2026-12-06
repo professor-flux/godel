@@ -4,7 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use hub::{Entry, Event as Heard, Seq, Time, Version};
 use mux::{Activity, View};
-use mux_frontend_tui::logic::chrome::age_text;
+use mux_frontend_tui::logic::chrome::{age_text, fold_mark};
 use mux_frontend_tui::{Effect, Held, Input, Model, Op, PREFIX, Reply, draw, start, step};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -451,9 +451,9 @@ fn clicking_the_summary_line_goes_to_the_next_that_needs_you() {
     );
 }
 
-#[test]
-fn a_deep_row_is_cut_so_its_age_stays_clear() {
-    // Sessions each under the last, ten deep under `godel`.
+/// Ten sessions each under the last under `godel`, `d1` to `d10`, done
+/// just now, and their paths, shallowest first.
+fn ten_deep() -> (Model, Vec<String>) {
     let (model, _) = start("main", false, TERM, folder()).expect("starts");
     let mut path = String::from("/g");
     let mut inputs = vec![viewed(&["/g"]), project("/g", "godel")];
@@ -467,7 +467,12 @@ fn a_deep_row_is_cut_so_its_age_stays_clear() {
     inputs.extend(deep.iter().map(|d| status(d, "working")));
     inputs.extend([live(), Input::Tick(0)]);
     inputs.extend(deep.iter().map(|d| status(d, "done")));
-    let (model, _) = feed(model, inputs);
+    (feed(model, inputs).0, deep)
+}
+
+#[test]
+fn a_deep_row_is_cut_so_its_age_stays_clear() {
+    let (model, deep) = ten_deep();
     let buf = buffer(&model);
     for (depth, d) in deep.iter().enumerate() {
         let (left, right) =
@@ -488,6 +493,22 @@ fn a_deep_row_is_cut_so_its_age_stays_clear() {
     for line in &aged {
         assert!(line.ends_with(" now"), "{line:?}: {aged:#?}");
     }
+}
+
+#[test]
+fn a_deep_rows_ellipsis_takes_no_glyph_colour() {
+    let (model, _) = ten_deep();
+    let buf = buffer(&model);
+    let rows: Vec<u16> = (model.area().row..TERM.rows - 1)
+        .filter(|y| panel_line(&buf, *y).ends_with(" now"))
+        .collect();
+    assert_eq!(rows.len(), 10);
+    // `d8`'s cut ends at its glyph's column, `d9`'s is past its glyph.
+    let at = fold_mark(8).end;
+    let (d8, d9) = (&buf[(at, rows[7])], &buf[(at, rows[8])]);
+    assert_eq!(d8.symbol(), "\u{2026}", "{:?}", panel_line(&buf, rows[7]));
+    assert_eq!(d9.symbol(), "\u{2026}", "{:?}", panel_line(&buf, rows[8]));
+    assert_eq!(d8.style(), d9.style());
 }
 
 #[test]
