@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use wire::Path;
 use workspaces::Kind;
 
-use super::chrome::{COMMANDS, can_run, command_of};
+use super::chrome::{COMMANDS, command_of, why_not};
 use super::form::letters_in;
 use super::model::Model;
 
@@ -56,7 +56,7 @@ pub(crate) enum Outcome {
     Run(Entry),
 }
 
-/// Why Enter on a command with nothing to act on did nothing.
+/// Why Enter on a command with no tab or focus to act on did nothing.
 pub const NOTHING_IN_FOCUS: &str = "nothing in focus";
 
 /// A palette of `kind`, its filter empty, its first row picked.
@@ -187,9 +187,9 @@ pub(crate) fn enter(model: &Model, mut palette: Palette) -> Outcome {
         return Outcome::Open(palette);
     }
     if let Entry::Command(key) = picked
-        && command_of(key).is_some_and(|command| !can_run(model, command))
+        && let Some(why) = command_of(key).and_then(|command| why_not(model, command))
     {
-        palette.error = Some(NOTHING_IN_FOCUS.to_string());
+        palette.error = Some(why.to_string());
         return Outcome::Open(palette);
     }
     Outcome::Run(picked)

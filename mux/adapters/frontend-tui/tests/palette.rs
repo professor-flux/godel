@@ -476,3 +476,80 @@ fn drawn_backend(model: &Model) -> TestBackend {
     terminal.draw(|frame| draw(model, frame)).expect("a draw");
     terminal.backend().clone()
 }
+
+/// How a test's world is made.
+type Made = fn() -> Model;
+
+/// A frontend showing `/`, with no process in it.
+fn at_the_root() -> Model {
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    feed(
+        model,
+        [
+            viewed(&["/"]),
+            project("/g", "dev"),
+            Input::Watched(Event::Live),
+        ],
+    )
+    .0
+}
+
+/// Every command the commands palette offers either does something seen,
+/// or is dim and Enter on it says why, in each of several worlds.
+#[test]
+fn every_command_does_something_or_says_why() {
+    use mux_frontend_tui::logic::chrome::can_run;
+    let worlds: [(&str, Made); 4] = [
+        ("a live focus", world),
+        ("an exited focus", with_everything),
+        ("the root", at_the_root),
+        ("no tab", || {
+            start("main", false, TERM, folder()).expect("starts").0
+        }),
+    ];
+    for (name, made) in worlds {
+        for command in COMMANDS.iter().filter(|c| c.key != ':') {
+            let model = made();
+            let before = seen(&model, &[]);
+            let (mut model, _) = feed(model, [prefix(), key(':')]);
+            while model.palette().expect("open").picked != Some(Entry::Command(command.key)) {
+                model = feed(model, [code(KeyCode::Down)]).0;
+            }
+            let runs = can_run(&model, command);
+            let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+            if runs {
+                let after = seen(&model, &effects);
+                assert_ne!(before, after, "{name}: {} did nothing", command.name);
+            } else {
+                assert_eq!(calls(&effects), vec![], "{name}: {}", command.name);
+                let open = model.palette().expect("open still");
+                assert!(
+                    open.error.is_some(),
+                    "{name}: {} says nothing",
+                    command.name
+                );
+            }
+        }
+    }
+}
+
+/// `rename` with nothing to rename, and `run again` on a running process,
+/// are dim and say why.
+#[test]
+fn rename_and_run_again_say_why_they_cannot() {
+    use mux_frontend_tui::logic::chrome::{can_run, command_of};
+    let cases: [(Made, char, &str); 2] = [
+        (at_the_root, 'l', "nothing in focus"),
+        (world, 'r', "it is running"),
+    ];
+    for (made, c, said) in cases {
+        let (model, _) = feed(made(), [prefix(), key(':')]);
+        assert!(!can_run(&model, command_of(c).expect("a command")), "{c}");
+        let mut model = model;
+        while model.palette().expect("open").picked != Some(Entry::Command(c)) {
+            model = feed(model, [code(KeyCode::Down)]).0;
+        }
+        let (model, _) = feed(model, [code(KeyCode::Enter)]);
+        assert_eq!(model.palette().expect("open").error.as_deref(), Some(said));
+    }
+}

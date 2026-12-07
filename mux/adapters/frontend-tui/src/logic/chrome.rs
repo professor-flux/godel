@@ -140,15 +140,45 @@ pub fn key_name(key: char) -> String {
     }
 }
 
-/// Whether `command` has what it acts on: a tab shown, or a process in
-/// focus, as it needs.
+/// Whether `command` has what it acts on, so it does something.
 pub fn can_run(model: &Model, command: &Command) -> bool {
-    match command.needs {
+    why_not(model, command).is_none()
+}
+
+/// Why `command` would do nothing now: no tab shown or no process in focus
+/// as it needs, nothing to rename, a process running that would run again,
+/// or no other pane or tab to move to.
+pub fn why_not(model: &Model, command: &Command) -> Option<&'static str> {
+    let needed = match command.needs {
         Needs::Nothing => true,
         Needs::Tab => model.shown().is_some(),
         Needs::Focus => model.focus().is_some(),
+    };
+    if !needed {
+        return Some(palette::NOTHING_IN_FOCUS);
+    }
+    let running = model
+        .focus()
+        .and_then(|f| model.pane(f))
+        .is_some_and(|pane| !matches!(pane.state, PaneState::Exited(_) | PaneState::Saved));
+    let drawn = model.layout_with(None).map_or(0, |l| l.drawn.len());
+    match command.key {
+        'l' if model.focus().is_none() && model.shown().is_none_or(Path::is_root) => {
+            Some(palette::NOTHING_IN_FOCUS)
+        }
+        'r' if running => Some(IT_IS_RUNNING),
+        'n' if drawn < 2 => Some(NO_OTHER_PANE),
+        't' if model.tabs().len() < 2 => Some(NO_OTHER_TAB),
+        _ => None,
     }
 }
+
+/// Why `run again` does nothing on a process that runs.
+pub const IT_IS_RUNNING: &str = "it is running";
+/// Why `next pane` does nothing on a tab of one pane.
+pub const NO_OTHER_PANE: &str = "no other pane";
+/// Why `next tab` does nothing in a view of one tab.
+pub const NO_OTHER_TAB: &str = "no other tab";
 
 /// What a foot item does when pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
