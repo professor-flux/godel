@@ -894,13 +894,36 @@ pub fn form_text_x(model: &Model) -> u16 {
 }
 
 /// What the agents row says of `agent`: its name, and `not found` after it
-/// when it is not on `PATH`.
+/// when it is not on `PATH` and the row has room for every such word; else
+/// its name alone, which is dim.
 pub fn agent_text(model: &Model, agent: Agent) -> String {
-    if model.agent_found(agent) {
+    if model.agent_found(agent) || !says_not_found(model) {
         agent.name().to_string()
     } else {
         format!("{} not found", agent.name())
     }
+}
+
+/// Whether the agents row fits with `not found` after each agent not on
+/// `PATH`, two blanks between agents, inside the form's box.
+fn says_not_found(model: &Model) -> bool {
+    let words = (Agent::all().into_iter()).map(|agent| {
+        let name = width(agent.name());
+        if model.agent_found(agent) {
+            name
+        } else {
+            name.saturating_add(width(" not found"))
+        }
+    });
+    let gaps = u16::try_from(Agent::all().len().saturating_sub(1)).unwrap_or(u16::MAX);
+    let row = words
+        .fold(0u16, u16::saturating_add)
+        .saturating_add(gaps.saturating_mul(2));
+    let room = form_rect(model)
+        .right()
+        .saturating_sub(1)
+        .saturating_sub(form_text_x(model));
+    row <= room
 }
 
 /// Each agent on the agents row, with its first column and its columns,

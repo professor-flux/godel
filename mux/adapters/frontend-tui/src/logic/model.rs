@@ -232,7 +232,7 @@ pub(crate) struct Claim {
 /// The agents a new session may run, each the word `godel bridge` takes,
 /// in the order the form shows them; the first is offered until one is
 /// started.
-const AGENTS: [&str; 4] = ["claude", "pi", "opencode", "codex"];
+const AGENTS: [&str; 5] = ["claude", "pi", "opencode", "codex", "agy"];
 
 /// An agent a new session runs: one of `AGENTS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,7 +254,7 @@ impl Agent {
     }
 
     /// Every agent, in the order the form shows them.
-    pub fn all() -> [Agent; 4] {
+    pub fn all() -> [Agent; 5] {
         AGENTS.map(Agent)
     }
 }

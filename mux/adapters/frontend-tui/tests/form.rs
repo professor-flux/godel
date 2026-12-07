@@ -243,7 +243,7 @@ fn with_no_agent_found_the_form_says_so_and_starts_nothing() {
     let form = model.form().expect("the form stays");
     assert_eq!(
         form.error.as_deref(),
-        Some("no agent found on PATH: claude, pi, opencode, codex")
+        Some("no agent found on PATH: claude, pi, opencode, codex, agy")
     );
     // The next key takes the reason away.
     let (model, _) = feed(model, [code(KeyCode::Tab)]);
@@ -445,8 +445,16 @@ fn the_agent_is_picked_not_typed() {
     );
     // Round the list both ways.
     let (model, _) = feed(model, [code(KeyCode::Left)]);
+    assert_eq!(offered(&model), "agy");
+    let (model, _) = feed(model, [code(KeyCode::Left)]);
     assert_eq!(offered(&model), "codex");
     let (model, _) = feed(model, [code(KeyCode::Right), code(KeyCode::Right)]);
+    assert_eq!(offered(&model), "claude");
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
+    assert_eq!(offered(&model), "pi");
+    let (model, _) = feed(model, [key('A')]);
+    assert_eq!(offered(&model), "agy");
+    let (model, _) = feed(model, [key('p')]);
     assert_eq!(offered(&model), "pi");
     let (model, _) = feed(model, [key('o')]);
     assert_eq!(offered(&model), "opencode");
@@ -1356,7 +1364,7 @@ fn with_no_agent_found_every_agent_is_dim() {
 fn a_click_picks_an_agent_or_a_folder_and_outside_cancels() {
     let (model, _) = feed(with_known(), [prefix(), key('a')]);
     let spans = agent_spans(&model);
-    assert_eq!(spans.len(), 4);
+    assert_eq!(spans.len(), 5);
     let (codex, x, _) = spans[3];
     assert_eq!(codex.name(), "codex");
     let y = row_of(&model, &FormRow::Agents);

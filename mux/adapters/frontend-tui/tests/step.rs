@@ -1528,6 +1528,8 @@ fn a_session_runs_the_agent_chosen() {
     let (model, _) = feed(model, [code(KeyCode::Right)]);
     assert_eq!(offered(&model), "codex");
     let (model, _) = feed(model, [code(KeyCode::Right)]);
+    assert_eq!(offered(&model), "agy");
+    let (model, _) = feed(model, [code(KeyCode::Right)]);
     assert_eq!(offered(&model), "claude");
     let typed = [
         code(KeyCode::Right),

@@ -1491,12 +1491,40 @@ fn the_session_form() {
         cell("claude").modifier.contains(Modifier::REVERSED),
         "picked"
     );
-    assert!(cell("pi not found").modifier.contains(Modifier::DIM));
+    // Three not found leave no room to say so: they are dim alone.
+    assert!(cell("pi").modifier.contains(Modifier::DIM));
+    assert!(cell("agy").modifier.contains(Modifier::DIM));
     assert!(!cell("codex").modifier.contains(Modifier::REVERSED));
     let folder = cell("folder");
     assert_eq!(folder.fg, Color::Cyan, "the field at hand");
     assert!(folder.modifier.contains(Modifier::BOLD));
     assert_ne!(cell("agent").fg, Color::Cyan);
+}
+
+/// Every agent is drawn inside the form's box, and one not found says so
+/// where the row has room for every such word.
+#[test]
+fn every_agent_is_drawn_inside_the_form() {
+    let rows = |found: &[&'static str]| {
+        let model = for_a_form().with_agents_found(found.iter().copied().collect());
+        let model = feed(model, [Input::Key(PREFIX), key('a')]);
+        let inside = mux_frontend_tui::logic::chrome::form_rect(&model).right() - 1;
+        for (agent, x, cols) in mux_frontend_tui::logic::chrome::agent_spans(&model) {
+            assert!(x + cols <= inside, "{} past the box", agent.name());
+        }
+        shown(&model, 24, 80)
+    };
+    let one_missing = rows(&["claude", "pi", "opencode", "codex"]);
+    assert!(
+        one_missing.contains("claude  pi  opencode  codex  agy not found"),
+        "{one_missing}"
+    );
+    let three_missing = rows(&["claude", "codex"]);
+    assert!(
+        three_missing.contains("claude  pi  opencode  codex  agy "),
+        "{three_missing}"
+    );
+    assert!(!three_missing.contains("not found"), "{three_missing}");
 }
 
 /// The project form: the folder list first, the view's own folder on top
