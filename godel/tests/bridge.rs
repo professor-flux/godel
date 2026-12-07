@@ -3671,12 +3671,57 @@ fn agy_hook(event: &str, id: &str, cwd: &str, transcript: &Path) -> Value {
     })
 }
 
+impl Home {
+    /// A stand-in `agy` that records its arguments, and the id its launcher
+    /// handed it in `GODEL_AGY_HANDED`, or none, in the file `handed`.
+    fn agy_agent(&self) -> PathBuf {
+        let bin = self.agent_named("agy");
+        let out = self.dir.path().display();
+        let body = format!(
+            "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > {out}/args\n\
+             printf '%s' \"${{GODEL_AGY_HANDED-none}}\" > {out}/handed\n"
+        );
+        let partial = bin.join("agy.new");
+        std::fs::write(&partial, body).unwrap();
+        std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&partial, bin.join("agy")).unwrap();
+        bin
+    }
+
+    /// The id the last `bridge agy` handed the stand-in, or `none`.
+    fn agy_handed(&self) -> String {
+        self.read("handed")
+    }
+}
+
+/// Runs `bridge hook --by-id agy` outside any session's `GODEL_PATH`, as a
+/// hook of the agy its launcher handed `handed`, or of one with none, and
+/// gives what it printed; it always exits 0.
+fn agy_by_id(home: &Home, handed: Option<&str>, input: &Value) -> String {
+    let mut command = home.command();
+    command
+        .args(["bridge", "hook", "--by-id", "agy"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(handed) = handed {
+        command.env("GODEL_AGY_HANDED", handed);
+    }
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).unwrap();
+    drop(stdin);
+    let told = child.wait_with_output().unwrap();
+    assert_eq!(told.status.code(), Some(0), "{told:?}");
+    text(&told)
+}
+
 #[test]
-fn a_new_agy_session_hands_over_and_its_start_takes_it() {
+fn a_new_agy_session_is_renamed_by_the_id_its_launcher_handed() {
     let mut home = Home::new();
     home.start();
     home.agy_installed();
-    let bin = home.agent_named("agy");
+    let bin = home.agy_agent();
     let project = home.make("notes");
     let session = home.start_session(&project, "scribe");
     let folder = folder_of(&home, "notes");
@@ -3690,14 +3735,15 @@ fn a_new_agy_session_hands_over_and_its_start_takes_it() {
         settings.unwrap()["statusLine"]["command"],
         json!(format!("{exe} bridge line --by-id agy"))
     );
-    // agy draws the id itself: its start takes the session handed over in
-    // its folder.
+    // The session owns the id it handed agy, which no conversation has.
+    let handed = home.agy_handed();
+    assert!(is_uuid_v4(&handed), "{handed}");
+    assert_eq!(whose(&home, "agy", &handed), json!(session));
+    // agy draws the conversation's id itself: its start, carrying the id
+    // handed, renames the session to it.
     let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
-    let told = by_id(
-        &home,
-        "agy",
-        &agy_hook("SessionStart", A1, &folder, &transcript),
-    );
+    let start = agy_hook("SessionStart", A1, &folder, &transcript);
+    let told = agy_by_id(&home, Some(&handed), &start);
     let told: Value = serde_json::from_str(&told).unwrap();
     let message = told["injectSteps"][0]["systemMessage"]["systemMessage"]
         .as_str()
@@ -3707,19 +3753,69 @@ fn a_new_agy_session_hands_over_and_its_start_takes_it() {
         "{message}"
     );
     assert_eq!(whose(&home, "agy", A1), json!(session));
+    assert_eq!(whose(&home, "agy", &handed), Value::Null);
     assert_eq!(home.latest_in(&session, "status"), json!({"state": "idle"}));
     assert_eq!(
         home.latest_in(&session, "conversation"),
         json!({"id": A1, "transcript": transcript, "resuming": false})
     );
-    // A second start elsewhere, or once taken, takes nothing.
-    let other = by_id(
-        &home,
-        "agy",
-        &agy_hook("SessionStart", A2, &folder, &transcript),
-    );
-    assert_eq!(other, "{}");
+    // A later start in the same agy, as after its `/clear`, names an id no
+    // session owns any more, and moves nothing.
+    let cleared = agy_hook("SessionStart", A2, &folder, &transcript);
+    assert_eq!(agy_by_id(&home, Some(&handed), &cleared), "{}");
     assert_eq!(whose(&home, "agy", A2), Value::Null);
+    assert_eq!(whose(&home, "agy", A1), json!(session));
+}
+
+#[test]
+fn two_new_agy_sessions_in_one_folder_each_keep_their_own() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let first = home.start_session(&project, "one");
+    let second = home.start_session(&project, "two");
+    let folder = folder_of(&home, "notes");
+    assert!(home.agy(&bin, Some(&first), &[]).status.success());
+    let first_handed = home.agy_handed();
+    // The second is launched and has not started yet.
+    assert!(home.agy(&bin, Some(&second), &[]).status.success());
+    let second_handed = home.agy_handed();
+    assert_ne!(first_handed, second_handed);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    // A start with no id handed, as a plain agy's in the same folder, takes
+    // nothing while both wait.
+    let stranger = agy_hook("SessionStart", A2, &folder, &transcript);
+    assert_eq!(agy_by_id(&home, None, &stranger), "{}");
+    assert_eq!(whose(&home, "agy", A2), Value::Null);
+    // The first's start goes to the first, whatever else waits beside it.
+    let start = agy_hook("SessionStart", A1, &folder, &transcript);
+    agy_by_id(&home, Some(&first_handed), &start);
+    assert_eq!(whose(&home, "agy", A1), json!(first));
+    assert_eq!(whose(&home, "agy", &second_handed), json!(second));
+}
+
+#[test]
+fn a_relaunch_after_a_lost_start_still_tracks() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let lost = home.agy_handed();
+    // The first run never sent its start; the next launch hands another id.
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let handed = home.agy_handed();
+    assert_ne!(lost, handed);
+    assert_eq!(whose(&home, "agy", &lost), Value::Null);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    let start = agy_hook("SessionStart", A1, &folder, &transcript);
+    agy_by_id(&home, Some(&handed), &start);
+    assert_eq!(whose(&home, "agy", A1), json!(session));
 }
 
 #[test]
@@ -3727,15 +3823,15 @@ fn a_reopened_agy_session_resumes_its_conversation_by_id() {
     let mut home = Home::new();
     home.start();
     home.agy_installed();
-    let bin = home.agent_named("agy");
+    let bin = home.agy_agent();
     let project = home.make("notes");
     let session = home.start_session(&project, "scribe");
     let folder = folder_of(&home, "notes");
     own(&home, &session, "agy", A1);
     let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
-    by_id(
+    agy_by_id(
         &home,
-        "agy",
+        None,
         &agy_hook("PreInvocation", A1, &folder, &transcript),
     );
     let launched = home.agy(&bin, Some(&session), &[]);
@@ -3744,22 +3840,57 @@ fn a_reopened_agy_session_resumes_its_conversation_by_id() {
     let (args, _) = home.agy_given();
     assert_eq!(args, ["--conversation", A1, "--settings", "SETTINGS"]);
     assert_eq!(whose(&home, "agy", A1), json!(session));
+    // The kept id is the one handed, so a resume agy no longer knows, which
+    // it starts afresh under an id of its own, renames the session to it.
+    assert_eq!(home.agy_handed(), A1);
     // agy starts afresh for an id it does not know, so no resume is marked.
     assert_eq!(
         home.latest_in(&session, "conversation")["resuming"],
         json!(false)
     );
+    let forgotten = agy_hook("SessionStart", A2, &folder, &transcript);
+    agy_by_id(&home, Some(A1), &forgotten);
+    assert_eq!(whose(&home, "agy", A2), json!(session));
 
     // A transcript with no message of agy's starts fresh.
     let empty = home.transcript_of("a2.jsonl", MESSAGE);
-    by_id(
-        &home,
-        "agy",
-        &agy_hook("PreInvocation", A1, &folder, &empty),
-    );
+    agy_by_id(&home, None, &agy_hook("PreInvocation", A2, &folder, &empty));
     assert!(home.agy(&bin, Some(&session), &[]).status.success());
     let (args, _) = home.agy_given();
     assert_eq!(args, ["--settings", "SETTINGS"]);
+}
+
+#[test]
+fn an_agy_without_godels_plugin_registers_nothing_and_says_so() {
+    let mut home = Home::new();
+    home.start();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let launched = home.agy(&bin, Some(&session), &[]);
+    assert!(launched.status.success(), "{launched:?}");
+    let said = text_of(&launched.stderr);
+    assert_eq!(
+        said,
+        "godel's plugin is not installed for agy; run godel install agy\n"
+    );
+    assert_eq!(home.agy_handed(), "none");
+}
+
+#[test]
+fn an_agy_session_godel_cannot_name_says_so() {
+    // No daemon: the id handed cannot be owned.
+    let home = Home::new();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let launched = home.agy(&bin, Some(SESSION), &[]);
+    assert!(launched.status.success(), "{launched:?}");
+    let said = text_of(&launched.stderr);
+    assert!(
+        said.contains("godel cannot name /notes by agy's conversation"),
+        "{said}"
+    );
+    assert_eq!(home.agy_handed(), "none");
 }
 
 #[test]
@@ -3917,7 +4048,7 @@ fn a_conversation_agys_args_name_is_neither_handed_nor_registered() {
     let mut home = Home::new();
     home.start();
     home.agy_installed();
-    let bin = home.agent_named("agy");
+    let bin = home.agy_agent();
     let project = home.make("notes");
     let session = home.start_session(&project, "scribe");
     let folder = folder_of(&home, "notes");
@@ -3927,15 +4058,8 @@ fn a_conversation_agys_args_name_is_neither_handed_nor_registered() {
         let (given, _) = home.agy_given();
         assert_eq!(given, args, "{args:?}");
         says_unregistered(&launched, "agy");
+        assert_eq!(home.agy_handed(), "none", "{args:?}");
     }
-    // None of those runs handed the session over.
-    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
-    by_id(
-        &home,
-        "agy",
-        &agy_hook("SessionStart", A1, &folder, &transcript),
-    );
-    assert_eq!(whose(&home, "agy", A1), Value::Null);
     assert_eq!(whose(&home, "agy", A2), Value::Null);
 
     // Settings of the user's own are theirs: godel adds none, and the
@@ -3947,11 +4071,9 @@ fn a_conversation_agys_args_name_is_neither_handed_nor_registered() {
         home.agy_given(),
         (words(&["--settings", "SETTINGS"]), Some(json!({})))
     );
-    by_id(
-        &home,
-        "agy",
-        &agy_hook("SessionStart", A1, &folder, &transcript),
-    );
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    let start = agy_hook("SessionStart", A1, &folder, &transcript);
+    agy_by_id(&home, Some(&home.agy_handed()), &start);
     assert_eq!(whose(&home, "agy", A1), json!(session));
 }
 

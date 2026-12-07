@@ -78,15 +78,16 @@ pub enum Handover {
     /// a `clear` or a `resume`. The session hands its id over.
     Hands,
     /// A conversation starts in place of another: Claude Code's and Codex's
-    /// start from a `clear` or a `resume`, and agy's start, whose id its
-    /// launcher could not name first. The one session
+    /// start from a `clear` or a `resume`. The one session
     /// handing over an id of the agent's in `folder` takes its id.
     Takes {
         /// Where the conversation runs.
         folder: String,
     },
     /// pi's start from a `new`, which says the id its previous conversation
-    /// held: the session that id names takes the new one in its place.
+    /// held, and agy's start, which says the id its launcher had the session
+    /// own, as agy draws a conversation's id itself: the session that id
+    /// names takes the new one in its place.
     Renames {
         /// The id the session was under.
         from: String,
@@ -118,7 +119,8 @@ pub fn handover(agent: &str, input: &Value) -> Option<Handover> {
             && field("rootConversationId")
                 .is_none_or(|root| field("conversationId") == Some(root)) =>
         {
-            takes()
+            let from = id(field("handed")?)?;
+            (field("conversationId") != Some(from.as_str())).then_some(Handover::Renames { from })
         }
         PI if field("event") == Some("session_start") && field("reason") == Some("new") => {
             let from = id(field("handed")?)?;

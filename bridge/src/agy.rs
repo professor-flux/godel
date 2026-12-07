@@ -45,6 +45,19 @@ const SUBCOMMANDS: [&str; 16] = [
     "version",
 ];
 
+/// The variable the launcher passes agy the id it had the session own in,
+/// which agy's hooks inherit; no agent's id variable, so it stays with agy.
+pub const HANDED: &str = "GODEL_AGY_HANDED";
+
+/// `event`, a hook's input, with `handed`, the id the hook's agy was handed
+/// by its launcher, as its `handed` field, where there is one.
+pub fn with_handed(mut event: Value, handed: Option<String>) -> Value {
+    if let (Some(handed), Some(fields)) = (handed, event.as_object_mut()) {
+        fields.insert("handed".to_owned(), Value::String(handed));
+    }
+    event
+}
+
 /// The flag that gives agy settings for one run.
 const SETTINGS: &str = "--settings";
 

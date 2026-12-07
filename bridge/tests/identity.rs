@@ -208,16 +208,29 @@ fn agy_hooks_carry_the_conversation_id_and_its_line_the_session_id() {
 }
 
 #[test]
-fn an_agy_start_takes_in_its_folder() {
-    let start = json!({"hookEventName": "SessionStart", "conversationId": "a1", "cwd": "/w"});
-    assert_eq!(handover("agy", &start), takes("/w"));
+fn an_agy_start_renames_the_id_its_launcher_handed() {
+    let start = |handed: Value| {
+        json!({"hookEventName": "SessionStart", "conversationId": "a1", "cwd": "/w",
+               "handed": handed})
+    };
+    assert_eq!(
+        handover("agy", &start(json!("x1"))),
+        Some(Handover::Renames {
+            from: "x1".to_owned()
+        })
+    );
+    // No id handed, a blank one, or the conversation's own, renames nothing:
+    // a start is never taken by its folder.
+    for handed in [json!(null), json!(""), json!(" "), json!("a1"), json!(7)] {
+        assert_eq!(handover("agy", &start(handed.clone())), None, "{handed}");
+    }
+    let bare = json!({"hookEventName": "SessionStart", "conversationId": "a1", "cwd": "/w"});
+    assert_eq!(handover("agy", &bare), None);
     let sub = json!({"hookEventName": "SessionStart", "conversationId": "s",
-                     "rootConversationId": "a1", "cwd": "/w"});
+                     "rootConversationId": "a1", "handed": "x1"});
     assert_eq!(handover("agy", &sub), None);
     for event in ["PreInvocation", "PostToolUse", "Stop"] {
-        let other = json!({"hookEventName": event, "conversationId": "a1", "cwd": "/w"});
+        let other = json!({"hookEventName": event, "conversationId": "a1", "handed": "x1"});
         assert_eq!(handover("agy", &other), None, "{event}");
     }
-    let nowhere = json!({"hookEventName": "SessionStart", "conversationId": "a1"});
-    assert_eq!(handover("agy", &nowhere), None);
 }

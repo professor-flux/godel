@@ -84,14 +84,19 @@ fn unregistered(agent: Agent) {
 /// workspaces did not take it.
 async fn register_or_say(session: &Session, agent: Agent, id: &str, build: Build) {
     if !register(session, agent.name(), id, build).await {
-        eprintln!(
-            "godel cannot name {session} by {name}'s {noun} {id}: its {what} will not find it, and its godel calls do not act as the session",
-            session = session.path(),
-            name = agent.name(),
-            noun = agent.conversation(),
-            what = agent.what(),
-        );
+        say_unnamed(session, agent, id);
     }
+}
+
+/// Says that workspaces did not name `session` by `agent`'s id `id`.
+fn say_unnamed(session: &Session, agent: Agent, id: &str) {
+    eprintln!(
+        "godel cannot name {session} by {name}'s {noun} {id}: its {what} will not find it, and its godel calls do not act as the session",
+        session = session.path(),
+        name = agent.name(),
+        noun = agent.conversation(),
+        what = agent.what(),
+    );
 }
 
 /// The session a hook runs for. Without `by_id`, `GODEL_PATH`'s, as every
@@ -327,20 +332,21 @@ fn for_codex(args: &[String]) -> bool {
     args.first().is_some_and(|agent| agent == codex::AGENT)
 }
 
-/// Becomes agy, unchanged outside a session. Inside one it resumes the
-/// session's conversation by its id, registered first, or, where none is
-/// kept, has the session hand over an id of its own drawing, so the start of
-/// the conversation agy draws an id for takes the session in its folder; the
-/// hooks of the plugin installed in agy's config then find it, and it says
-/// so where the plugin is not installed. It gives agy godel's status line for
-/// this run only, unless the arguments give settings of their own. Arguments
-/// that name a conversation of their own, or a subcommand, are left alone and
-/// nothing is registered or handed over.
+/// Becomes agy, unchanged outside a session. Inside one, with godel's plugin
+/// installed, it has the session own an id and hands agy that id in
+/// [`agy::HANDED`]: the kept conversation's, which it resumes, or one it draws,
+/// which no conversation has. agy draws a new conversation's id itself, and
+/// the start of a conversation no session owns, carrying the id handed, renames
+/// the session to it. Without the plugin it says so and registers nothing. It
+/// gives agy godel's status line for this run only, unless the arguments give
+/// settings of their own. Arguments that name a conversation of their own, or
+/// a subcommand, are left alone and nothing is registered.
 pub async fn agy(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(AGY);
     if let Some(session) = session() {
         detach(&mut agent);
-        if !agy_plugin_installed() {
+        let installed = agy_plugin_installed();
+        if !installed {
             eprintln!("{AGY_NOT_INSTALLED}");
         }
         if !agy::names_agy(args) {
@@ -348,14 +354,23 @@ pub async fn agy(args: &[String], build: Build) -> ExitCode {
                 Some(mut topics) => resumable(&mut topics, &session, agy::is_message).await,
                 None => None,
             };
-            match kept {
-                // agy starts afresh for an id it does not know, so a resume is
-                // not marked.
-                Some(kept) => {
-                    register_or_say(&session, Agent::Agy, kept.id(), build).await;
-                    agent.args(agy::resumes(args, Some(&kept)));
+            // agy starts afresh for an id it does not know, so a resume is not
+            // marked: its start renames the session from the kept id.
+            agent.args(agy::resumes(args, kept.as_ref()));
+            let handed = match kept {
+                Some(kept) => Ok(kept.id().to_owned()),
+                None => uuid_v4(),
+            };
+            match handed {
+                Ok(id) if installed => {
+                    if register(&session, AGY, &id, build).await {
+                        agent.env(agy::HANDED, &id);
+                    } else {
+                        say_unnamed(&session, Agent::Agy, &id);
+                    }
                 }
-                None => hand_over(&session, build).await,
+                Ok(_) => {}
+                Err(error) => eprintln!("godel cannot draw agy's conversation an id: {error}"),
             }
             if !agy::sets_settings(args)
                 && let Ok(exe) = crate::install::own_exe()
@@ -371,24 +386,6 @@ pub async fn agy(args: &[String], build: Build) -> ExitCode {
     let error = agent.args(args).exec();
     eprintln!("{AGY} cannot be run: {error}");
     ExitCode::from(NOT_RUN)
-}
-
-/// Has `session` own an id of agy's it draws, which no conversation has, and
-/// hand it over, so the next start of agy in its folder takes the session;
-/// says so where workspaces does not take either.
-async fn hand_over(session: &Session, build: Build) {
-    let handed = match (uuid_v4(), names(build)) {
-        (Ok(id), Some(names)) => {
-            names.own(session, AGY, &id).await.is_ok() && names.hand(session).await.is_ok()
-        }
-        _ => false,
-    };
-    if !handed {
-        eprintln!(
-            "godel cannot hand {} over to agy's next conversation: its hooks will not find it, and its godel calls do not act as the session",
-            session.path()
-        );
-    }
 }
 
 /// Whether agy's plugins folder holds godel's plugin as this binary installs
@@ -509,7 +506,13 @@ pub async fn hook(args: &[String], build: Build) -> ExitCode {
         [flag, rest @ ..] if flag == BY_ID => (Some(rest.first().map_or("", String::as_str)), rest),
         _ => (None, args),
     };
-    let event = given();
+    let mut event = given();
+    if by_id == Some(AGY) {
+        // agy's hooks inherit its environment, where its launcher put the id
+        // it had the session own.
+        let handed = std::env::var(agy::HANDED).ok();
+        event = event.map(|event| agy::with_handed(event, handed));
+    }
     let told = told(by_id, args, event, build);
     // A by-id hook finds its session before the moment's own deadlines start,
     // so the whole of it is held to one budget; past it, it says nothing.

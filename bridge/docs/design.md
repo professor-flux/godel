@@ -72,8 +72,8 @@ godel bridge line --by-id <agent> [--then <command>]
 godel bridge pi [arg…]       exec pi, under an id its session owns; see pi
 godel install agy [--remove] write godel's plugin into agy's plugins folder, or
                              delete it
-godel bridge agy [arg…]      exec agy in the session's conversation, or with the
-                             session handed over to the one agy starts; see agy
+godel bridge agy [arg…]      exec agy in the session's conversation, handed the id
+                             its session owns, which the start renames; see agy
 godel guide                  print the guide's page for the session a godel call
                              is made as
 godel guide board            print the board page for that session
@@ -662,9 +662,9 @@ agy` starts agy in the session's conversation:
 ```
 godel install agy [--remove]   write ~/.gemini/config/plugins/godel/{plugin.json,
                                hooks.json}, or delete them
-godel bridge agy [arg…]        exec agy --conversation <id> --settings <line> arg…,
-                               or agy --settings <line> arg… with the session
-                               handed over; agy unchanged outside a session
+godel bridge agy [arg…]        exec agy [--conversation <id>] --settings <line> arg…
+                               with GODEL_AGY_HANDED=<the id the session owns>;
+                               agy unchanged outside a session
 ```
 
 agy loads every plugin in `~/.gemini/config/plugins` in every run. godel's
@@ -683,7 +683,7 @@ else is in it.
 
 | agy event | the bridge |
 |---|---|
-| `SessionStart` | `Started`; at a start no session owns, it takes the one handed over in its `cwd` |
+| `SessionStart` | `Started`; at a start no session owns, it renames the session the id its agy was handed names |
 | `PreInvocation` with `invocationNum` 0, or none, as protojson leaves a zero out | `Prompted`: the turn's first model call |
 | `PostToolUse` | `Ran` |
 | `Stop` | `Stumbled` where `terminationReason` is `ERROR`, else `Stopped`, the user's cancel too |
@@ -708,20 +708,28 @@ draws. So, inside a session, `godel bridge agy` picks:
 
 | kept conversation | agy runs | the session |
 |---|---|---|
-| one whose transcript holds a message | `--conversation <its id>` | owns the kept id, with `register` |
-| none | no id | owns an id it draws, a UUID v4, and hands it over |
-| arguments that name one (`--conversation`, `-r`, `--resume`, `--continue`, `-c`), or a subcommand first | the arguments alone | nothing registered or handed over |
+| one whose transcript holds a message | `--conversation <its id>` | owns the kept id, with `register`, and hands agy it |
+| none | no id | owns an id it draws, a UUID v4, and hands agy it |
+| arguments that name one (`--conversation`, `-r`, `--resume`, `--continue`, `-c`), or a subcommand first | the arguments alone | nothing registered or handed |
 
-The id drawn for a new conversation is no conversation's; handed over, it
-still names the session until the start of the conversation agy draws an id
-for, in the session's folder, takes the session, as a clear does for Claude
-Code (see *The ids an agent carries*). A resume is not marked `resuming`: agy
-does not refuse an id it cannot resume but starts afresh, so there is no
-refused start to guard against. An agy message is a transcript record whose
-`type` is `USER_INPUT` or `PLANNER_RESPONSE`. A registration or a hand-over
-workspaces does not take is said in one stderr line and agy starts anyway;
-where the plugin is not as this build writes it, the launcher says `godel's
-plugin is not installed for agy; run godel install agy`.
+The id the session owns is handed to agy in `GODEL_AGY_HANDED`, no agent's id
+variable, so the launcher's detach keeps it, and agy's hooks inherit it. The
+hook adds it to a `SessionStart`'s input as `handed`; a start whose
+conversation no session owns, carrying `handed`, renames the session that id
+names to the conversation's (`Renames`, as pi's `/new` does; see *The ids an
+agent carries*). The handed id ties the start to its own agy process, never to
+a folder: a start with no `handed`, as a plain agy's, takes nothing, whatever
+session waits, and two sessions launched in one folder each keep their own. A
+drawn id is no conversation's, and a later launch's replaces it, so a start
+lost to a crash leaves the next launch tracking. A resume is not marked
+`resuming`: agy does not refuse an id it cannot resume but starts afresh under
+an id of its own, whose start renames the session from the kept id. An agy
+message is a transcript record whose `type` is `USER_INPUT` or
+`PLANNER_RESPONSE`. A registration workspaces does not take is said in one
+stderr line, nothing is handed, and agy starts anyway. Where the plugin is not
+as this build writes it, the launcher says `godel's plugin is not installed for
+agy; run godel install agy`, registers nothing and hands nothing, since no hook
+of godel's would run.
 
 The status line is agy's own `statusLine` setting, a command given the session's
 state on stdin ([status line](https://antigravity.google/docs/cli/statusline.md)).
@@ -803,7 +811,7 @@ handover : agent × input → Hands | Takes { folder } | Renames { from } | none
 claude  SessionEnd    reason clear | resume   Hands
 claude  SessionStart  source clear | resume   Takes { cwd }
 codex   SessionStart  source clear | resume   Takes { cwd }
-agy     SessionStart  its root's own          Takes { cwd }
+agy     SessionStart  its root's own, handed  Renames { handed }
 pi      session_start reason new, handed old  Renames { old }
 ```
 
@@ -818,8 +826,7 @@ another session owns names that session, so a resume of it moves nothing.
 Codex ends every session for the reason `other`, so no end of Codex's hands
 over, and a Codex start takes only a session handed over some other way.
 agy names no source for a start and no end at all, so nothing of agy's hands
-over: an agy start takes only a session `godel bridge agy` handed over for a
-new conversation.
+over or takes; an agy start renames instead, as below.
 The hand and the take are inside the hook's 2.5 s; a take workspaces made
 after it keeps the conversation at the session's next prompt.
 
@@ -830,7 +837,10 @@ session that old id names `own` the new one, which replaces the old and clears
 any handing, and the moment runs as that session. An old id workspaces does
 not know, a `handed` that is blank or equal to the new id, and any start that
 is not a `new` rename nothing, and the hook prints nothing. No `hand` or
-`take` is paired, as the one hook holds both ids.
+`take` is paired, as the one hook holds both ids. agy's start renames the same
+way, its old id the one `godel bridge agy` handed its process in
+`GODEL_AGY_HANDED`, which the hook adds to the input as `handed`; a start
+whose `handed` is missing, blank or its own id renames nothing.
 
 ### The guide
 
@@ -1070,7 +1080,8 @@ stays one page.
 | **An opencode session is named after its label** | opencode's own title replacing the label's | `the_plugin_undoes_a_rename` |
 | **The exit publishes `Ended`** | a closed session reading `Working` forever | `the_plugin_forwards_every_moment` (`session_end` on cleanup) |
 | **Each agy event gives its moment** | an agy session whose status the hub never shows, a later model call read as a new prompt, or a subagent's moving it | `every_agy_event_gives_its_moment`, `a_subagents_moment_moves_nothing`, `every_event_the_hooks_name_is_read`, `agy_moments_reach_the_real_hub` |
-| **A new agy conversation goes on as its session** | an agy session whose hooks never find it, since agy draws its id after it starts, or one that takes another's id | `a_new_agy_session_hands_over_and_its_start_takes_it`, `an_agy_start_takes_in_its_folder`, `a_conversation_agys_args_name_is_neither_handed_nor_registered` |
+| **A new agy conversation goes on as its own session** | an agy session whose hooks never find it, since agy draws its id after it starts; a start taken by another session in the same folder, or by a plain agy; a lost start leaving the session untracked | `a_new_agy_session_is_renamed_by_the_id_its_launcher_handed`, `two_new_agy_sessions_in_one_folder_each_keep_their_own`, `a_relaunch_after_a_lost_start_still_tracks`, `an_agy_start_renames_the_id_its_launcher_handed`, `a_hook_carries_the_id_its_launcher_handed`, `a_conversation_agys_args_name_is_neither_handed_nor_registered` |
+| **An agy launcher that cannot register says so and hands nothing** | a session that runs untracked unsaid, or a plugin-less agy registered under an id no hook will use | `an_agy_session_godel_cannot_name_says_so`, `an_agy_without_godels_plugin_registers_nothing_and_says_so` |
 | **A reopened agy session resumes its conversation** | an agy session coming back fresh, or a transcript with no message of agy's resumed | `a_reopened_agy_session_resumes_its_conversation_by_id`, `an_agy_conversation_is_its_id_and_transcript`, `an_agy_message_is_a_user_input_or_a_planner_response`, `a_kept_agy_conversation_is_resumed_by_its_id` |
 | **The agy hook always prints one object** | agy reading no output, or half of one, as a failed hook | `what_the_hook_prints_for_agy_is_always_one_object`, `an_agy_hook_outside_godel_prints_an_empty_object` |
 | **agy's line publishes its usage, and a waiting tool reads `Waiting`** | an agy session with no cost or context shown, or one waiting on the user that reads `Working` | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
@@ -1381,19 +1392,15 @@ report as they stand.
 - **`invocationNum` is taken to count the model calls of one turn from 0,** as
   its documentation says; a `Stop` hook of the user's own that keeps the agent
   going may start a count again and read as a new prompt.
-- **Two new agy sessions handed over in one folder at once take neither,** as
-  `take` adopts no session where two hand over there; both then run untracked
-  until relaunched, which hands them over again. Sessions in one project share
-  its folder unless given folders of their own.
-- **A handed-over agy session can be taken by another agy** started in its
-  folder before its own first prompt, in godel or not, since the start fires
-  before the first model call and the take is by folder alone.
+- **agy's hook processes are taken to inherit agy's environment,** so they see
+  `GODEL_AGY_HANDED`; agy documents a plugin hook's added variables, not what
+  it keeps. Where they did not, a new conversation's start would rename
+  nothing and the session would run untracked; a resumed one is found by its
+  kept id all the same.
 - **An agy `/clear`, `/new` or `/resume` inside a session is not followed,**
-  since agy names no source for a start: the new conversation goes untracked
-  until the session is relaunched, which resumes the last conversation it kept.
-- **A kept agy conversation agy no longer knows** starts afresh under an id
-  agy draws, which no session owns, so that run goes untracked; the next
-  relaunch tries the kept one again while its transcript holds a message.
+  since agy names no source for a start, and the id handed then names no
+  session: the new conversation goes untracked until the session is
+  relaunched, which resumes the last conversation it kept.
 - **`ANTIGRAVITY_CONVERSATION_ID` is taken to name the main conversation in
   its shell;** where a subagent's shell carries the subagent's own id, which no
   session owns, the `godel` calls made there are refused as unowned.

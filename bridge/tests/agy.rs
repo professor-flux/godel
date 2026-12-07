@@ -51,6 +51,22 @@ fn every_agy_event_gives_its_moment() {
 }
 
 #[test]
+fn a_hook_carries_the_id_its_launcher_handed() {
+    let start = hook("SessionStart");
+    let carried = agy::with_handed(start.clone(), Some("x1".into()));
+    assert_eq!(carried["handed"], json!("x1"));
+    assert_eq!(carried["conversationId"], json!(A1));
+    assert_eq!(agy::with_handed(start.clone(), None), start);
+    assert_eq!(agy::HANDED, "GODEL_AGY_HANDED");
+    // It is no agent's id variable, so the launcher's detach keeps it.
+    assert!(
+        !bridge::identity::VARS
+            .iter()
+            .any(|(name, _)| *name == agy::HANDED)
+    );
+}
+
+#[test]
 fn a_subagents_moment_moves_nothing() {
     for event in agy::EVENTS {
         let mut input = hook(event);
