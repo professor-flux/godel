@@ -691,3 +691,65 @@ fn a_filter_ranks_the_closest_first() {
         "{listed:?}"
     );
 }
+
+/// The box is 64 columns wide or the screen less 4, centred, in the top
+/// third of the rows between the tab line and the foot.
+#[test]
+fn the_palette_is_64_wide_or_the_screen_less_4_in_the_top_third() {
+    for cols in [30u16, 60, 67, 68, 69, 100, 200] {
+        let size = TermSize { rows: 30, cols };
+        let (model, _) = feed(world(), [Input::Resized(size), prefix(), key(' ')]);
+        let rect = palette_rect(&model);
+        assert_eq!(rect.width, (cols - 4).min(64), "{cols}");
+        assert_eq!(rect.x, (cols - rect.width) / 2, "{cols}");
+        let free = (size.rows - 2) - rect.height;
+        assert_eq!(rect.y, 1 + free / 3, "{cols}");
+    }
+}
+
+/// A project ranks by its newest session, and each session by its own
+/// change.
+#[test]
+fn a_project_ranks_by_its_newest_session() {
+    let (model, _) = feed(world(), [prefix(), key(' ')]);
+    assert_eq!(
+        palette_entries(&model),
+        vec![
+            place("/g"),
+            place("/g/fa"),
+            place("/r"),
+            place("/r/lr"),
+            place("/g/old"),
+            place("/g/quiet"),
+        ]
+    );
+}
+
+/// Typing picks the first row again, wherever the pick was.
+#[test]
+fn typing_picks_the_first_row_again() {
+    let (model, _) = feed(
+        world(),
+        [prefix(), key(' '), code(KeyCode::Down), code(KeyCode::Down)],
+    );
+    assert_eq!(picked_row(&model, model.palette().expect("open")), Some(2));
+    let (model, _) = feed(model, [key('o')]);
+    let open = model.palette().expect("open");
+    assert_eq!(picked_row(&model, open), Some(0));
+    assert_eq!(open.picked.as_ref(), palette_entries(&model).first());
+}
+
+/// Why Enter did nothing shows until the next key.
+#[test]
+fn the_error_clears_on_the_next_key() {
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let inputs = [
+        vec![prefix(), key(':')],
+        typed("zoom"),
+        vec![code(KeyCode::Enter)],
+    ];
+    let (model, _) = feed(model, inputs.concat());
+    assert!(model.palette().expect("open").error.is_some());
+    let (model, _) = feed(model, [code(KeyCode::Down)]);
+    assert_eq!(model.palette().expect("open").error, None);
+}

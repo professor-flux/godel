@@ -1147,21 +1147,29 @@ fn the_form_fits_a_small_terminal() {
 }
 
 /// Review focus 4: on any terminal down to 1 by 1, the card, the key
-/// guide, both palettes, the keys sheet and a menu each lie on the screen
-/// and draw nothing past it; under 30 by 7 the card is one line.
+/// guide, both palettes, the keys sheet and each menu, a tab's, a pane's
+/// and a project row's, each lie on the screen and draw nothing past
+/// their box but the foot; under 30 by 7 the card is one line.
 #[test]
 fn every_overlay_fits_a_small_terminal() {
     use mux_frontend_tui::logic::chrome::{
-        card_rect, guide_rect, help_rect, menu_rect, palette_rect, tabs,
+        Spot, card_rect, guide_rect, help_rect, menu_rect, palette_rect, spot,
     };
-    let right = |column: u16, row: u16| {
+    let right = |at: (u16, u16)| {
         Input::Mouse(MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Right),
-            column,
-            row,
+            column: at.0,
+            row: at.1,
             modifiers: KeyModifiers::NONE,
         })
     };
+    // The first cell, row by row, where `model` has `wanted`.
+    let find = |model: &Model, size: TermSize, wanted: &Spot| {
+        (0..size.rows)
+            .flat_map(|y| (0..size.cols).map(move |x| (x, y)))
+            .find(|(x, y)| spot(model, *x, *y) == *wanted)
+    };
+    let mut menus = [0; 3];
     for (rows, cols) in (1..=14u16).flat_map(|r| (1..=70u16).map(move |c| (r, c))) {
         let size = TermSize { rows, cols };
         let screen = Rect::new(0, 0, cols, rows);
@@ -1173,28 +1181,60 @@ fn every_overlay_fits_a_small_terminal() {
             assert!(rect.is_empty(), "{size:?}: {rect:?}");
         }
         let _ = drawn(&empty, size);
-        let tab = tabs(&empty).first().map_or((0, 0), |(_, x, _)| (*x + 1, 0));
-        let opened: [(&str, Vec<Input>); 5] = [
+        let made = || {
+            feed(
+                in_project(&[("/g/fa", "feature-a")]),
+                [Input::Resized(size)],
+            )
+            .0
+        };
+        let busy = made();
+        let tab = find(&busy, size, &Spot::Tab(p("/g")));
+        let pane = find(&busy, size, &Spot::Pane(p("/g/fa")));
+        let row = find(&busy, size, &Spot::Row(p("/g")));
+        let mut opened: Vec<(&str, Vec<Input>)> = vec![
             ("guide", vec![prefix()]),
             ("go to", vec![prefix(), key(' ')]),
             ("commands", vec![prefix(), key(':')]),
             ("keys", vec![prefix(), key('?')]),
-            ("menu", vec![right(tab.0, tab.1)]),
         ];
+        for (at, what, count) in [
+            (tab, "tab menu", 0),
+            (pane, "pane menu", 1),
+            (row, "row menu", 2),
+        ] {
+            if let Some(at) = at {
+                opened.push((what, vec![right(at)]));
+                menus[count] += 1;
+            }
+        }
         for (what, inputs) in opened {
-            let model = feed(in_project(&[]), [Input::Resized(size)]).0;
-            let (model, _) = feed(model, inputs);
-            for rect in [
+            let (model, _) = feed(made(), inputs);
+            let boxes = [
                 guide_rect(&model),
                 palette_rect(&model),
                 help_rect(&model),
                 menu_rect(&model),
-            ] {
+            ];
+            for rect in boxes {
                 assert_eq!(rect.intersection(screen), rect, "{what} {size:?}: {rect:?}");
             }
-            let _ = drawn(&model, size);
+            // Nothing drawn past the box but the foot: the rest is as with
+            // the box closed.
+            let (with, _) = drawn(&model, size);
+            let (closed, _) = drawn(&feed(model, [code(KeyCode::Esc)]).0, size);
+            for (x, y) in (0..rows.saturating_sub(1)).flat_map(|y| (0..cols).map(move |x| (x, y))) {
+                let at = Position::new(x, y);
+                if !boxes.iter().any(|rect| rect.contains(at)) {
+                    assert_eq!(with[(x, y)], closed[(x, y)], "{what} {size:?} at {x},{y}");
+                }
+            }
         }
     }
+    assert!(
+        menus.iter().all(|n| *n > 0),
+        "every menu opened somewhere: {menus:?}"
+    );
 }
 
 /// With more folders than 8, the list shows 8 rows, and scrolls to keep the

@@ -600,3 +600,73 @@ fn a_pane_menu_focuses_its_pane_only_when_an_item_runs() {
     assert_eq!(model.focus(), Some(&p("/g/sh")));
     assert_eq!(model.zoom_of(&p("/g")), Some(&p("/g/sh")));
 }
+
+/// A right press outside a palette or the keys sheet closes it and opens
+/// the menu of what it lands on.
+#[test]
+fn a_right_press_outside_a_palette_or_the_sheet_opens_a_menu_there() {
+    let model = world();
+    let fa = row_at(&model, "/g/fa");
+    let (model, _) = feed(model, [prefix(), key(' ')]);
+    assert!(model.palette().is_some());
+    let (model, _) = feed(model, [right(fa)]);
+    assert_eq!(target(&model), Target::Row(p("/g/fa")));
+    let tab = tab_at(&world(), "/r");
+    let (model, _) = feed(world(), [prefix(), key('?'), right(tab)]);
+    assert_eq!(target(&model), Target::Tab(p("/r")));
+}
+
+/// A right click after the prefix, or in the panel, opens a menu too.
+#[test]
+fn a_right_click_after_the_prefix_or_in_the_panel_opens_a_menu() {
+    let fa = row_at(&world(), "/g/fa");
+    let (model, _) = feed(world(), [prefix(), right(fa)]);
+    assert_eq!(target(&model), Target::Row(p("/g/fa")));
+    let (model, _) = feed(world(), [prefix(), key('p'), right(fa)]);
+    assert_eq!(target(&model), Target::Row(p("/g/fa")));
+}
+
+/// `/`'s row only opens, and the tab of `/` only closes.
+#[test]
+fn the_roots_row_only_opens_and_its_tab_only_closes() {
+    let model = world();
+    let root = row_at(&model, "/");
+    let (model, _) = feed(model, [right(root)]);
+    assert_eq!(target(&model), Target::Row(Path::root()));
+    assert_eq!(words(&model), ["open"]);
+    let tab = tab_at(&world(), "/");
+    let (model, _) = feed(world(), [right(tab)]);
+    assert_eq!(target(&model), Target::Tab(Path::root()));
+    assert_eq!(words(&model), ["close tab"]);
+}
+
+/// A process's row offers what a session's does; a session's row with
+/// rows under it also folds.
+#[test]
+fn a_process_row_and_a_session_row_with_rows_under_it() {
+    let model = world();
+    let sh = row_at(&model, "/g/sh");
+    let (model, _) = feed(model, [right(sh)]);
+    assert_eq!(target(&model), Target::Row(p("/g/sh")));
+    assert_eq!(words(&model), ["open", "rename", "end"]);
+    let (model, _) = feed(world(), [process("/g/fa/x", "x", Kind::Plain)]);
+    let fa = row_at(&model, "/g/fa");
+    let (model, _) = feed(model, [right(fa)]);
+    assert_eq!(words(&model), ["open", "fold", "rename", "end"]);
+}
+
+/// A zoomed pane's menu unzooms it.
+#[test]
+fn a_zoomed_panes_menu_unzooms_it() {
+    let model = world();
+    let sh = pane_at(&model, "/g/sh");
+    let (model, _) = feed(model, [right(sh)]);
+    let (model, _) = pick(model, "zoom");
+    assert_eq!(model.zoom_of(&p("/g")), Some(&p("/g/sh")));
+    let at = pane_at(&model, "/g/sh");
+    let (model, _) = feed(model, [right(at)]);
+    assert_eq!(words(&model)[0], "unzoom");
+    let (model, _) = pick(model, "unzoom");
+    assert_eq!(model.zoom_of(&p("/g")), None);
+    assert_eq!(model.focus(), Some(&p("/g/sh")));
+}
