@@ -1337,17 +1337,22 @@ pub enum Spot {
     Nothing,
 }
 
+/// Whether a box is open over the view: the form, a palette, the keys
+/// sheet or a menu, under which the card takes no press.
+fn box_open(model: &Model) -> bool {
+    matches!(
+        model.mode(),
+        Mode::Form(_) | Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_)
+    )
+}
+
 /// What lies at (`col`, `row`). Each thing answers where it is drawn, so a
 /// float answers over what it covers.
 pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     let at = Position::new(col, row);
     let area = model.area();
-    if row + 1 == model.size.rows {
-        let item = foot(model, model.size.cols)
-            .into_iter()
-            .find(|p| (p.x..p.x.saturating_add(p.width)).contains(&col));
-        return item.map_or(Spot::Nothing, |p| Spot::Foot(p.item.press));
-    }
+    // A box over the view first: on a terminal too short to keep it off
+    // the foot row it is drawn there, and answers there.
     if let Some(at) = form_spot(model, col, row) {
         return Spot::Form(at);
     }
@@ -1365,17 +1370,25 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
             _ => Spot::MenuBox,
         };
     }
-    let card = card_rect(model).inner(ratatui::layout::Margin::new(1, 1));
-    if let Some((_, key)) = (card_lines(model).into_iter()).find(|(y, _)| *y == row)
-        && card.contains(at)
-    {
-        return Spot::Card(key);
+    if row + 1 == model.size.rows {
+        let item = foot(model, model.size.cols)
+            .into_iter()
+            .find(|p| (p.x..p.x.saturating_add(p.width)).contains(&col));
+        return item.map_or(Spot::Nothing, |p| Spot::Foot(p.item.press));
     }
+    // The guide is drawn over the card.
     if guide_rect(model).contains(at) {
         let key = guide_items(model)
             .into_iter()
             .find(|(cell, _)| cell.contains(at));
         return key.map_or(Spot::Nothing, |(_, key)| Spot::Guide(key));
+    }
+    let card = card_rect(model).inner(ratatui::layout::Margin::new(1, 1));
+    if !box_open(model)
+        && let Some((_, key)) = (card_lines(model).into_iter()).find(|(y, _)| *y == row)
+        && card.contains(at)
+    {
+        return Spot::Card(key);
     }
     if row == 0 && area.row == 1 {
         if not_shown(model).is_some_and(|(_, x)| col >= x) {

@@ -776,10 +776,6 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
         Spot::PaletteBox | Spot::HelpBox | Spot::MenuBox => {}
-        Spot::Card(c) => {
-            model.mode = Mode::Work;
-            action(model, c, fx);
-        }
         Spot::Menu(row) => {
             if let Mode::Menu(open) = std::mem::replace(&mut model.mode, Mode::Work) {
                 let outcome = menu::run(model, open, Some(row));
@@ -792,6 +788,10 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
         }
         _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
+        Spot::Card(c) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
         Spot::Tab(tab) => {
             model.mode = Mode::Work;
             if model.shown.as_ref() != Some(&tab) {

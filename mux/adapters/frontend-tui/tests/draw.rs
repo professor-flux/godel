@@ -480,6 +480,138 @@ fn a_click_on_a_card_line_runs_it() {
     assert!(model.palette().is_some(), "find: {:?}", model.mode());
 }
 
+/// The guide, drawn over the card on a short terminal, takes the clicks on
+/// it; and with any box over the view, the card takes none.
+#[test]
+fn the_guide_and_every_box_lie_over_the_card() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, guide_items, spot};
+    let mut overlapped = 0;
+    for (rows, cols) in (8..=24u16).flat_map(|r| (60..=140u16).step_by(4).map(move |c| (r, c))) {
+        for tab in ["/", "/g"] {
+            let empty = showing(rows, cols, &[tab], vec![project("/g", "godel")]);
+            let card = card_rect(&empty);
+            let model = feed(empty, [Input::Key(PREFIX)]);
+            for (cell, key) in guide_items(&model) {
+                for x in cell.x..cell.right() {
+                    let at = ratatui::layout::Position::new(x, cell.y);
+                    overlapped += usize::from(card.contains(at));
+                    let is = spot(&model, x, cell.y);
+                    assert_eq!(
+                        is,
+                        Spot::Guide(key),
+                        "{rows}x{cols} {tab} at {x},{}",
+                        cell.y
+                    );
+                }
+            }
+            for open in [key(' '), key(':'), key('?')] {
+                let empty = showing(rows, cols, &[tab], vec![project("/g", "godel")]);
+                let lines = card_lines(&empty);
+                let card = card_rect(&empty);
+                let model = feed(empty, [Input::Key(PREFIX), open]);
+                for (y, _) in &lines {
+                    for x in card.x..card.right() {
+                        let is = spot(&model, x, *y);
+                        assert!(
+                            !matches!(is, Spot::Card(_)),
+                            "{rows}x{cols} at {x},{y}: {is:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        overlapped > 0,
+        "some terminal draws the guide over the card"
+    );
+}
+
+/// While a line or a confirmation waits, a click on the card does nothing;
+/// while a form is open, it cancels the form and does nothing more.
+#[test]
+fn a_card_line_keeps_to_what_waits() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, form_rect, spot};
+    use mux_frontend_tui::{Field, Mode};
+    let empty = || showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let line = |model: &Model| {
+        let (y, key) = card_lines(model)[0];
+        let x = (0..100)
+            .find(|x| spot(model, *x, y) == Spot::Card(key))
+            .expect("a card line");
+        (x, y)
+    };
+    // A line for a new process.
+    let model = feed(empty(), [Input::Key(PREFIX), key('s')]);
+    let (x, y) = line(&empty());
+    let model = feed(model, [click(x, y)]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Process(p("/g")), String::new())
+    );
+    // A confirmation of an end, asked from the panel.
+    let model = feed(empty(), [Input::Key(PREFIX), key('p'), key('e')]);
+    assert!(
+        matches!(model.mode(), Mode::Confirm(_)),
+        "{:?}",
+        model.mode()
+    );
+    let model = feed(model, [click(x, y)]);
+    assert!(
+        matches!(model.mode(), Mode::Confirm(_)),
+        "{:?}",
+        model.mode()
+    );
+    // A form: no cell of the card answers as the card, so a press there is
+    // one outside the form, which cancels it.
+    for (rows, cols) in [(40, 200), (24, 100), (12, 60)] {
+        let model = showing(rows, cols, &["/g"], vec![project("/g", "godel")]);
+        let lines = card_lines(&model);
+        let card = mux_frontend_tui::logic::chrome::card_rect(&model);
+        let opened = feed(model, [Input::Key(PREFIX), key('w')]);
+        let form = form_rect(&opened);
+        for (y, _) in &lines {
+            for x in card.x..card.right() {
+                let is = spot(&opened, x, *y);
+                assert!(!matches!(is, Spot::Card(_)), "{rows}x{cols} at {x},{y}");
+                if !form.contains(ratatui::layout::Position::new(x, *y)) {
+                    let model = feed(
+                        showing(rows, cols, &["/g"], vec![project("/g", "godel")]),
+                        [Input::Key(PREFIX), key('w'), click(x, *y)],
+                    );
+                    assert_eq!(model.mode(), &Mode::Work, "{rows}x{cols} at {x},{y}");
+                }
+            }
+        }
+    }
+}
+
+/// On a terminal under 5 rows a box covers the foot row, and a press on
+/// it stays in the box.
+#[test]
+fn a_press_on_a_box_over_the_foot_row_stays_in_it() {
+    use mux_frontend_tui::logic::chrome::{Spot, help_rect, palette_rect, spot};
+    for rows in 1..=4u16 {
+        let model = showing(rows, 60, &["/g"], vec![project("/g", "godel")]);
+        let model = feed(model, [Input::Key(PREFIX), key('?')]);
+        let rect = help_rect(&model);
+        assert_eq!(rect.bottom(), rows, "{rows}: {rect:?}");
+        assert_eq!(spot(&model, rect.x + 1, rows - 1), Spot::HelpBox, "{rows}");
+        let model = feed(model, [click(rect.x + 1, rows - 1)]);
+        assert!(matches!(model.mode(), mux_frontend_tui::Mode::Help { .. }));
+        let model = showing(rows, 60, &["/g"], vec![project("/g", "godel")]);
+        let model = feed(model, [Input::Key(PREFIX), key(' ')]);
+        let rect = palette_rect(&model);
+        if rect.bottom() == rows {
+            let is = spot(&model, rect.x + 1, rows - 1);
+            assert!(
+                matches!(is, Spot::PaletteBox | Spot::Palette(_)),
+                "{rows}: {is:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_panel_shows_the_tree() {
     // Ids that sort against the labels, so the order seen is the labels'.
