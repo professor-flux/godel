@@ -120,21 +120,49 @@ fn places(model: &Model) -> Vec<Path> {
     listed
 }
 
+/// How closely `text`, whose own label is `label`, holds `query`, case
+/// ignored, the closest least: its label starts with it, a word starts
+/// with it, at the start or after `/`, `-`, `_` or a blank, it holds the
+/// letters together, or only in order; none when it does not hold them.
+fn closeness(query: &str, text: &str, label: &str) -> Option<u8> {
+    let query = query.to_lowercase();
+    let text = text.to_lowercase();
+    if query.is_empty() || label.to_lowercase().starts_with(&query) {
+        return Some(0);
+    }
+    let word_start = (text.char_indices())
+        .filter(|(at, _)| *at == 0 || text[..*at].ends_with(['/', '-', '_', ' ']))
+        .any(|(at, _)| text[at..].starts_with(&query));
+    if word_start {
+        Some(1)
+    } else if text.contains(&query) {
+        Some(2)
+    } else {
+        letters_in(&query, &text).then_some(3)
+    }
+}
+
 /// The rows of `palette`, as its filter leaves them: its letters in order,
-/// case ignored, in a place's text or a command's name. Commands lists
-/// every command but itself.
+/// case ignored, in a place's text or a command's name, the closest first
+/// and, within as close, as listed unfiltered; see [`closeness`]. Commands
+/// lists every command but itself.
 pub fn entries(model: &Model, palette: &Palette) -> Vec<Entry> {
     let query = &palette.query;
-    match palette.kind {
+    let mut kept: Vec<(u8, Entry)> = match palette.kind {
         PaletteKind::GoTo => (places(model).into_iter())
-            .filter(|path| letters_in(query, &place_text(model, path)))
-            .map(Entry::Place)
+            .filter_map(|path| {
+                let text = place_text(model, &path);
+                let near = closeness(query, &text, model.label_of(&path))?;
+                Some((near, Entry::Place(path)))
+            })
             .collect(),
         PaletteKind::Commands => (COMMANDS.iter())
-            .filter(|c| c.key != ':' && letters_in(query, c.name))
-            .map(|c| Entry::Command(c.key))
+            .filter(|c| c.key != ':')
+            .filter_map(|c| Some((closeness(query, c.name, c.name)?, Entry::Command(c.key))))
             .collect(),
-    }
+    };
+    kept.sort_by_key(|(near, _)| *near);
+    kept.into_iter().map(|(_, entry)| entry).collect()
 }
 
 /// The row of the pick among `palette`'s rows: none while none is picked,

@@ -623,3 +623,71 @@ fn the_wheel_moves_a_palettes_pick() {
     let (model, _) = feed(model, (0..20).map(|_| wheel(true)));
     assert_eq!(row(&model), Some(last), "stops at the bottom");
 }
+
+/// A frontend showing `ab`, with sessions whose labels hold `sc` in each
+/// way, the one that holds it least changed last.
+fn ranked() -> Model {
+    let (model, _) = start("main", false, TERM, folder()).expect("starts");
+    let mut inputs = vec![
+        viewed(&["/a", "/d", "/r"]),
+        project("/a", "ab"),
+        project("/d", "dev"),
+        project("/r", "research"),
+        session("/d/s", "scratch"),
+        session("/r/x", "x"),
+        Input::Watched(Event::Live),
+        Input::Heard(Heard::Live(Seq(1))),
+    ];
+    let mut at = 1;
+    for (path, label) in [
+        ("/a/scout", "scout"),
+        ("/a/scan", "x-scan"),
+        ("/a/disc", "disc"),
+        ("/a/sxc", "sxc"),
+        ("/d/s", "scratch"),
+        ("/r/x", "x"),
+    ] {
+        inputs.push(session(path, label));
+        inputs.push(Input::Tick(at));
+        inputs.push(status(path, "working"));
+        at += 1_000;
+    }
+    inputs.push(Input::Tick(at));
+    feed(model, inputs).0
+}
+
+/// A filter ranks a label that starts with it first, then a word that
+/// starts with it, then the letters together, then the letters apart;
+/// the newest first within each. An empty filter keeps the newest first.
+#[test]
+fn a_filter_ranks_the_closest_first() {
+    let (model, _) = feed(ranked(), [prefix(), key(' ')]);
+    let all = palette_entries(&model);
+    assert_eq!(all.first(), Some(&place("/r")), "{all:?}");
+    let (model, _) = feed(model, typed("sc"));
+    assert_eq!(
+        palette_entries(&model),
+        vec![
+            place("/d/s"),
+            place("/a/scout"),
+            place("/a/scan"),
+            place("/a/disc"),
+            place("/r"),
+            place("/r/x"),
+            place("/a/sxc"),
+        ]
+    );
+    // The pick is the first row again.
+    let open = model.palette().expect("open");
+    assert_eq!(open.picked, Some(place("/d/s")));
+    // Commands rank so too, in the table's order within each: `end`
+    // starts with `en`, `rename` holds it, the rest hold its letters apart.
+    let (model, _) = feed(ranked(), [prefix(), key(':')]);
+    let (model, _) = feed(model, typed("en"));
+    let listed = palette_entries(&model);
+    assert_eq!(
+        listed[..2],
+        [Entry::Command('e'), Entry::Command('l')],
+        "{listed:?}"
+    );
+}
