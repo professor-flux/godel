@@ -311,3 +311,39 @@ fn f_says_show_panel_while_the_panel_is_hidden() {
     let text: String = (rect.y..rect.bottom()).map(|y| line(&buffer, y)).collect();
     assert!(text.contains("hide panel"), "{text}");
 }
+
+/// A key pressed after the prefix, or clicked in the guide, that would do
+/// nothing says why at the foot, as the commands palette does: `r` on a
+/// process that runs says `it is running`.
+#[test]
+fn a_key_that_would_do_nothing_says_why() {
+    use mux_frontend_tui::logic::chrome::why_not;
+    let at_root = || feed(world(TERM), [prefix(), key('t')]).0;
+    assert_eq!(at_root().shown(), Some(&p("/")));
+    let made: [&dyn Fn() -> Model; 2] = [&|| world(TERM), &at_root];
+    let mut refused = Vec::new();
+    for made in made {
+        for command in COMMANDS {
+            let Some(why) = why_not(&made(), command) else {
+                continue;
+            };
+            refused.push((command.key, why));
+            let (pressed, effects) = feed(made(), [prefix(), key(command.key)]);
+            let (guided, _) = feed(made(), [prefix()]);
+            let (cell, _) = (guide_items(&guided).into_iter())
+                .find(|(_, key)| *key == command.key)
+                .expect("in the guide");
+            let (clicked, clicks) = feed(guided, [click(cell.x, cell.y)]);
+            for (model, effects) in [(pressed, effects), (clicked, clicks)] {
+                let c = command.key;
+                assert_eq!(model.error(), Some(why), "{c}");
+                assert_eq!(model.mode(), &Mode::Work, "{c}");
+                assert!(!effects.iter().any(|e| matches!(e, Effect::Call(_))), "{c}");
+                let buffer = drawn(&model, TERM);
+                assert!(line(&buffer, TERM.rows - 1).contains(why), "{c}");
+            }
+        }
+    }
+    assert!(refused.contains(&('r', "it is running")), "{refused:?}");
+    assert!(refused.contains(&('n', "no other pane")), "{refused:?}");
+}

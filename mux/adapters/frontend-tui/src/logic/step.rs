@@ -1291,8 +1291,14 @@ fn ask_rename(model: &mut Model, path: Path) {
 }
 
 /// An action: the letter of a menu item, pressed or clicked. Any letter it
-/// does not bind cancels.
+/// does not bind cancels; a command that would do nothing does nothing but
+/// say why, as [`chrome::why_not`] does.
 fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
+    // A command that would do nothing says why, however it was asked for.
+    if let Some(why) = chrome::command_of(c).and_then(|command| chrome::why_not(model, command)) {
+        model.error = Some(why.to_string());
+        return;
+    }
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
