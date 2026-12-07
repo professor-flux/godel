@@ -672,7 +672,8 @@ folder is `godel`; its `plugin.json` is `{name, version, description}`, the
 description `godel: written by \`godel install agy\`; \`godel install agy
 --remove\` deletes it`, which marks the folder godel's. Its `hooks.json` holds
 one named hook, `godel`, running `<godel> bridge hook --by-id agy`, with
-`timeout` 5, at each event below; a tool's event matches every tool (`*`).
+`timeout` 5, in seconds, as agy's shipped `hooks.md` gives a handler's
+`timeout`, at each event below; a tool's event matches every tool (`*`).
 Each file is written whole to a hidden name, synced and renamed over its place,
 `hooks.json` before `plugin.json`, which makes the folder a plugin, so agy never
 loads half of one; an install changes nothing where both are as it would write
@@ -733,17 +734,24 @@ of godel's would run.
 
 The status line is agy's own `statusLine` setting, a command given the session's
 state on stdin ([status line](https://antigravity.google/docs/cli/statusline.md)).
-The launcher gives it for that run only, with `--settings`, which agy never
-saves, so the user's `settings.json` is read and never written:
+The launcher gives it for that run only, with `--settings`, an inline JSON
+object of `settings.json` keys that agy never saves, so the user's
+`settings.json` is read and never written. agy does not say whether
+`--settings` merges with the user's settings or replaces them, so the object
+carries every key of the user's, with the line in place of theirs:
 
 ```
-{"statusLine": {<the user's statusLine keys>, "type": "command",
+{<the user's keys>,
+ "statusLine": {<the user's statusLine keys>, "type": "command",
                 "command": "<godel> bridge line --by-id agy [--then <theirs>]",
                 "enabled": true}}
 ```
 
-Where the arguments give `--settings` of their own, they are the user's, and
-the launcher gives none. The line finds its session by the input's
+`--then` carries the user's own command, run with `sh -c` as agy runs a status
+line, unless they turned their line off (`enabled: false`). A `settings.json`
+that is no JSON object gives agy none of the user's settings, said in one
+stderr line. Where the arguments give `--settings` of their own, they are the
+user's, and the launcher gives none. The line finds its session by the input's
 `session_id`, the conversation's id, publishes the usage, `cost.total_usd` and
 `context_window.used_percentage`, and prints the session's line; outside a
 session it prints the user's line, as Claude Code's does. agy's quota names no
@@ -1397,6 +1405,11 @@ report as they stand.
   it keeps. Where they did not, a new conversation's start would rename
   nothing and the session would run untracked; a resumed one is found by its
   kept id all the same.
+- **How agy applies `--settings` has not been seen:** its help says only "a
+  JSON object of settings.json keys, inline or as a file path", and its shipped
+  docs say nothing more, so the launcher passes every key of the user's
+  settings. Whether the line it gives replaces theirs, and whether the user's
+  keys are applied twice harmlessly, needs a signed-in agy to see.
 - **An agy `/clear`, `/new` or `/resume` inside a session is not followed,**
   since agy names no source for a start, and the id handed then names no
   session: the new conversation goes untracked until the session is

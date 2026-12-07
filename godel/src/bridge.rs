@@ -375,8 +375,16 @@ pub async fn agy(args: &[String], build: Build) -> ExitCode {
             if !agy::sets_settings(args)
                 && let Ok(exe) = crate::install::own_exe()
             {
-                let theirs = crate::agents::agy_settings_file()
-                    .and_then(|file| crate::agents::agy_status_line(&file));
+                let theirs = match crate::agents::agy_settings_file()
+                    .map(|file| crate::agents::agy_settings(&file))
+                {
+                    Some(Ok(theirs)) => theirs,
+                    Some(Err(why)) => {
+                        eprintln!("{why}; godel gives agy none of the user's settings");
+                        None
+                    }
+                    None => None,
+                };
                 agent.args(agy::settings_args(&exe, theirs.as_ref()));
             }
         } else {

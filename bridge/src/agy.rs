@@ -230,22 +230,38 @@ pub fn sets_settings(args: &[String]) -> bool {
     named(args, &[SETTINGS])
 }
 
-/// The settings the launcher gives agy for one run: godel's status line, run
-/// by `program`, in place of the user's `theirs`, whose command it shows
-/// outside godel and whose other keys it keeps.
+/// The key of agy's settings that holds the status line.
+const STATUS_LINE: &str = "statusLine";
+
+/// The settings the launcher gives agy for one run: the user's settings
+/// `theirs`, every key, since agy does not say whether `--settings` merges
+/// with them or replaces them, with godel's status line, run by `program`, in
+/// place of theirs. The user's line keeps its other keys, and its command, run
+/// with `sh -c`, is shown outside godel unless the user turned it off.
 pub fn settings(program: &str, theirs: Option<&Value>) -> Value {
-    let theirs = theirs.and_then(Value::as_object);
-    let then = theirs
-        .and_then(|line| line.get("command"))
-        .and_then(Value::as_str);
-    let mut line = theirs.cloned().unwrap_or_default();
+    let mut settings = theirs
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut line = settings
+        .get(STATUS_LINE)
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let on = line.get("enabled").and_then(Value::as_bool) != Some(false);
+    let then = line
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|_| on)
+        .map(str::to_owned);
     line.insert("type".to_owned(), json!("command"));
     line.insert(
         "command".to_owned(),
-        json!(line_by_id(program, AGENT, then)),
+        json!(line_by_id(program, AGENT, then.as_deref())),
     );
     line.insert("enabled".to_owned(), json!(true));
-    json!({ "statusLine": line })
+    settings.insert(STATUS_LINE.to_owned(), Value::Object(line));
+    Value::Object(settings)
 }
 
 /// The settings flag and its value for [`settings`].

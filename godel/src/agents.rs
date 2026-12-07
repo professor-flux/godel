@@ -767,11 +767,10 @@ pub fn agy_settings_file() -> Option<PathBuf> {
     Some(gemini()?.join("antigravity-cli/settings.json"))
 }
 
-/// The user's own status line in agy's settings `file`, if they set one;
-/// none where the file is missing or holds no JSON. Only read, never written.
-pub fn agy_status_line(file: &Path) -> Option<Value> {
-    let settings: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-    settings.get(STATUS_LINE).cloned()
+/// The user's agy settings in `file`: none where there is no file, an error
+/// where it cannot be read or holds no JSON object. Only read, never written.
+pub fn agy_settings(file: &Path) -> Result<Option<Value>, String> {
+    read_object(file, |_| None)
 }
 
 /// Whether the plugin in `dir` is godel's as `exe` installs it.

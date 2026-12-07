@@ -4029,7 +4029,7 @@ fn the_agy_launcher_shows_the_users_line_outside_godel() {
     let exe = env!("CARGO_BIN_EXE_godel");
     assert_eq!(
         given.unwrap(),
-        json!({"statusLine": {
+        json!({"theme": "dark", "statusLine": {
             "type": "command",
             "command": format!("{exe} bridge line --by-id agy --then 'my-line '\\''x'\\'''"),
             "padding": 1,
@@ -4041,6 +4041,26 @@ fn the_agy_launcher_shows_the_users_line_outside_godel() {
         serde_json::from_str(&std::fs::read_to_string(settings.join("settings.json")).unwrap())
             .unwrap();
     assert_eq!(kept, theirs);
+
+    // Settings that are no JSON give agy none of the user's, and it is said.
+    std::fs::write(settings.join("settings.json"), "{ not json").unwrap();
+    let launched = home.agy(&bin, Some(&session), &[]);
+    assert!(launched.status.success(), "{launched:?}");
+    let said = text_of(&launched.stderr);
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.contains("settings.json") && said.contains("none of the user's settings"),
+        "{said}"
+    );
+    let (_, given) = home.agy_given();
+    assert_eq!(
+        given.unwrap(),
+        json!({"statusLine": {
+            "type": "command",
+            "command": format!("{exe} bridge line --by-id agy"),
+            "enabled": true,
+        }})
+    );
 }
 
 #[test]

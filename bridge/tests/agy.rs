@@ -237,13 +237,28 @@ fn a_pending_tool_confirmation_asks() {
 #[test]
 fn the_launch_settings_put_godels_line_in_front_of_the_users() {
     let program = "/bin/my godel";
-    let theirs = json!({"command": "my-line 'x'", "padding": 2, "enabled": false});
+    // The user's other settings go too, in case `--settings` replaces
+    // rather than merges.
+    let theirs = json!({
+        "theme": "dark",
+        "statusLine": {"command": "my-line 'x'", "padding": 2},
+    });
     assert_eq!(
         agy::settings(program, Some(&theirs)),
-        json!({"statusLine": {
+        json!({"theme": "dark", "statusLine": {
             "type": "command",
             "command": line_by_id(program, "agy", Some("my-line 'x'")),
             "padding": 2,
+            "enabled": true,
+        }})
+    );
+    // A line the user turned off is not shown outside godel.
+    let off = json!({"statusLine": {"command": "my-line", "enabled": false}});
+    assert_eq!(
+        agy::settings(program, Some(&off)),
+        json!({"statusLine": {
+            "type": "command",
+            "command": line_by_id(program, "agy", None),
             "enabled": true,
         }})
     );
@@ -256,8 +271,17 @@ fn the_launch_settings_put_godels_line_in_front_of_the_users() {
         }})
     );
     // A line that is no object, or has no command, shows nothing of theirs.
+    for line in [json!(true), json!({"padding": 1})] {
+        let settings = json!({ "statusLine": line });
+        assert_eq!(
+            agy::settings(program, Some(&settings))["statusLine"]["command"],
+            json!(line_by_id(program, "agy", None)),
+            "{line}"
+        );
+    }
+    // Settings that are no object are none.
     assert_eq!(
-        agy::settings(program, Some(&json!(true))),
+        agy::settings(program, Some(&json!([1]))),
         agy::settings(program, None)
     );
 }
