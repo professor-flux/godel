@@ -1203,10 +1203,16 @@ const PROJECT_CARD: &[CardLine] = &[
     ("new project", "Ctrl+Space w", 'w'),
     ("find", "Ctrl+Space Space", ' '),
 ];
-/// The card away from a project, where a session cannot go: a project first.
+/// The card away from a project, where a session cannot go, while there is
+/// none: a project first.
 const ROOT_CARD: &[CardLine] = &[
     ("new project", "Ctrl+Space w", 'w'),
     ("find", "Ctrl+Space Space", ' '),
+];
+/// The card away from a project, while there are some: one found first.
+const FIND_CARD: &[CardLine] = &[
+    ("find", "Ctrl+Space Space", ' '),
+    ("new project", "Ctrl+Space w", 'w'),
 ];
 /// The least view the card is drawn in; a smaller one says its first
 /// action on one line.
@@ -1217,8 +1223,10 @@ fn empty_view(model: &Model) -> bool {
     model.layout().is_none_or(|l| l.drawn.is_empty()) && model.hidden().is_empty()
 }
 
-/// The empty view's card: its title and its lines, a project's or else the
-/// root's; none while the tab shown draws or hides something.
+/// The empty view's card: its title and its lines, a project's, or else
+/// away from one a new project first while there is none and finding one
+/// first while there are some; none while the tab shown draws or hides
+/// something.
 pub fn card_text(model: &Model) -> Option<(&'static str, &'static [CardLine])> {
     if !empty_view(model) {
         return None;
@@ -1226,8 +1234,10 @@ pub fn card_text(model: &Model) -> Option<(&'static str, &'static [CardLine])> {
     let in_project = model.shown().and_then(|t| model.project_of(t)).is_some();
     Some(if in_project {
         (" no sessions here yet ", PROJECT_CARD)
-    } else {
+    } else if model.projects().is_empty() {
         (" no projects yet ", ROOT_CARD)
+    } else {
+        (" nothing here yet ", FIND_CARD)
     })
 }
 

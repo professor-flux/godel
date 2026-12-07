@@ -456,6 +456,19 @@ fn the_root_card_offers_a_project() {
     assert_eq!(keys, ['w', ' ']);
 }
 
+/// With projects made, the root's card says nothing is here yet and
+/// offers to find one first.
+#[test]
+fn the_root_card_with_projects_offers_find_first() {
+    let model = showing(24, 100, &["/"], vec![project("/g", "godel")]);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains(" nothing here yet "), "{text}");
+    assert!(!text.contains("no projects yet"), "{text}");
+    let lines = mux_frontend_tui::logic::chrome::card_lines(&model);
+    let keys: Vec<char> = lines.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, [' ', 'w']);
+}
+
 #[test]
 fn a_click_on_a_card_line_runs_it() {
     use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};
