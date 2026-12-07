@@ -181,7 +181,7 @@ fn the_menu_foot_says_esc_cancel() {
 }
 
 /// Where the guide does not fit, it is not drawn, and the foot shows the
-/// menu's keys as before.
+/// menu's keys.
 #[test]
 fn a_guide_that_does_not_fit_leaves_the_keys_at_the_foot() {
     let small = TermSize { rows: 9, cols: 60 };
@@ -189,6 +189,28 @@ fn a_guide_that_does_not_fit_leaves_the_keys_at_the_foot() {
     assert!(guide_rect(&model).is_empty());
     let placed = foot(&model, small.cols);
     assert_eq!(placed.first().map(|p| p.item), MENU_ITEMS.first().copied());
+}
+
+/// The foot that names the menu's keys says `f` shows the panel while the
+/// panel is hidden, as the guide does.
+#[test]
+fn the_foots_menu_says_show_panel_while_the_panel_is_hidden() {
+    let small = TermSize { rows: 9, cols: 300 };
+    let words = |model: &mux_frontend_tui::Model| -> &'static str {
+        let placed = foot(model, small.cols);
+        let f = placed.iter().find(|p| p.item.press == Press::Action('f'));
+        let f = f.expect("f at the foot");
+        assert!(f.worded, "room for its words");
+        f.item.does
+    };
+    let (model, _) = feed(world(small), [prefix()]);
+    assert!(guide_rect(&model).is_empty());
+    assert_eq!(words(&model), "hide panel");
+    let (model, _) = feed(model, [key('f'), prefix()]);
+    assert!(!model.panel().shown);
+    assert_eq!(words(&model), "show panel");
+    let buffer = drawn(&model, small);
+    assert!(line(&buffer, small.rows - 1).contains(" show panel "));
 }
 
 #[test]

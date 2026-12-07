@@ -368,7 +368,24 @@ pub struct Placed {
     pub worded: bool,
 }
 
-fn items(model: &Model) -> &'static [Item] {
+/// The foot items of the mode: the menu's say each command's words now,
+/// as [`command_word`] does.
+fn items(model: &Model) -> Vec<Item> {
+    let words_now = |item: &Item| match item.press {
+        Press::Action(key) => command_of(key).map_or(*item, |command| Item {
+            does: command_word(model, command),
+            ..*item
+        }),
+        _ => *item,
+    };
+    match model.mode() {
+        Mode::Prefix if !guide_fits(model.size) => MENU_ITEMS.iter().map(words_now).collect(),
+        _ => mode_items(model).to_vec(),
+    }
+}
+
+/// The foot items of the mode, as listed.
+fn mode_items(model: &Model) -> &'static [Item] {
     match model.mode() {
         Mode::Work => WORK_ITEMS,
         Mode::Prefix if guide_fits(model.size) => MENU_FOOT_ITEMS,
