@@ -790,9 +790,9 @@ The rules that span parts, each guarded in the part that keeps it:
   only against a test's home; Claude Code reading the result is checked by hand.
   `godel install pi`, `godel install opencode`, `godel install codex` and
   `godel install agy` have been run only against a test's home as well; pi,
-  opencode and codex loading what they write is checked by hand, and agy 1.5.25
-  was seen to list and validate the plugin `godel install agy` wrote in a
-  sandbox home. A `cli.json` edit keeps the user's values,
+  opencode and codex loading what they write is checked by hand, and agy
+  loading its plugin is checked by hand against agy 1.5.25, which lists and
+  validates it in a home with no sign-in. A `cli.json` edit keeps the user's values,
   not their layout, and a `plugins` list a remove empties is dropped, whether
   the user had it empty before or godel made it.
 - **The plist makes the daemon an interactive job,** since launchd throttles

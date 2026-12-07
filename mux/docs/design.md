@@ -646,6 +646,10 @@ longer drawn is detached.
 - **A node the tree has not reported yet is named by its path's last segment,**
   an id, as a tab of it is before the tree watch is live; once reported, by its
   label.
+- **agy is taken not to bind the prefix,** `Ctrl-Space` or `Ctrl-@`: agy 1.5.25's
+  shipped docs and release notes name no such key, and its binary names
+  `ctrl+space` only among the keys its desktop tool presses for the model, but
+  agy publishes no list of its own key bindings to check.
 - **The agents are the frontend's own list:** it offers only `claude`, `pi`,
   `opencode`, `codex` and `agy`, each when found in an absolute folder of the view's
   `PATH`, read once at its start, so an agent installed later shows `not found`
