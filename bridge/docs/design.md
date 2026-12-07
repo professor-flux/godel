@@ -1394,6 +1394,9 @@ report as they stand.
 - **A kept agy conversation agy no longer knows** starts afresh under an id
   agy draws, which no session owns, so that run goes untracked; the next
   relaunch tries the kept one again while its transcript holds a message.
+- **`ANTIGRAVITY_CONVERSATION_ID` is taken to name the main conversation in
+  its shell;** where a subagent's shell carries the subagent's own id, which no
+  session owns, the `godel` calls made there are refused as unowned.
 - **agy's quota is not a plan limit:** its buckets name no window, so
   `limit_5h` and `limit_week` stay absent.
 - **The user's agy status line is read only from `~/.gemini/antigravity-cli/settings.json`;**
