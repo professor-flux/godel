@@ -199,6 +199,13 @@ fn agy_hooks_carry_the_conversation_id_and_its_line_the_session_id() {
     assert_eq!(hooked("agy", &hook), Some(pair("agy", "a1")));
     let line = json!({"session_id": "a1", "conversation_id": "a1"});
     assert_eq!(hooked("agy", &line), Some(pair("agy", "a1")));
+    // The conversation's own id first, then the line's, then its old name.
+    let apart = json!({"session_id": "old", "conversation_id": "a2"});
+    assert_eq!(hooked("agy", &apart), Some(pair("agy", "a2")));
+    let named = json!({"conversationId": "a3", "conversation_id": "a2", "session_id": "old"});
+    assert_eq!(hooked("agy", &named), Some(pair("agy", "a3")));
+    let old = json!({"session_id": "old"});
+    assert_eq!(hooked("agy", &old), Some(pair("agy", "old")));
     // A subagent's hook names its own conversation under the root's.
     let sub = json!({"conversationId": "sub", "rootConversationId": "a1"});
     assert_eq!(hooked("agy", &sub), None);

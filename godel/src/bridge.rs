@@ -727,9 +727,11 @@ async fn line_by_id(args: &[String], build: Build) -> ExitCode {
         if agent == agy::AGENT {
             let shown = line(&mut topics, &session, &agy::usage(input)).await;
             // agy has no hook for a tool that waits for the user; its line
-            // says so.
+            // says so, and that it waits no more.
             if agy::asks(input) {
                 let _ = run(&mut topics, &session, &agy::asked(), None).await;
+            } else {
+                bridge::confirmed(&mut topics, &session).await;
             }
             return Some(Some(shown));
         }

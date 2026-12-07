@@ -4002,6 +4002,18 @@ fn agys_line_publishes_its_usage_and_a_pending_confirmation_waits() {
         home.latest_in(&session, "status"),
         json!({"state": "waiting", "waiting_on": "a tool", "worked": false})
     );
+    // The confirmation answered, the turn works again.
+    input["tool_confirmation_pending"] = json!(false);
+    agy_line(&home, &[], &input);
+    assert_eq!(
+        home.latest_in(&session, "status"),
+        json!({"state": "working", "worked": false})
+    );
+    // A line found by its conversation's id, whatever its session_id says.
+    input["session_id"] = json!("stale");
+    input["cost"] = json!({"total_usd": 0.5});
+    agy_line(&home, &[], &input);
+    assert_eq!(home.latest_in(&session, "usage")["cost_usd"], json!(0.5));
 
     // Outside godel, the user's own line.
     input["session_id"] = json!(A2);

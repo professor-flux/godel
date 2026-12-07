@@ -43,8 +43,8 @@ pub fn carried(vars: &[(String, String)]) -> Vec<(String, String)> {
 /// The `(agent, id)` a hook's input carries for `agent`: Claude Code's and
 /// Codex's `session_id`, none from a subagent's event; pi's and opencode's
 /// `session`, which godel's own extension and plugin send; agy's
-/// `conversationId` in a hook, none from a subagent's, and its `session_id`
-/// in a status line.
+/// `conversationId` in a hook, none from a subagent's, and in a status line
+/// its `conversation_id`, else `session_id`.
 pub fn hooked(agent: &str, input: &Value) -> Option<(String, String)> {
     let key = match agent {
         AGY => {
@@ -53,7 +53,7 @@ pub fn hooked(agent: &str, input: &Value) -> Option<(String, String)> {
             if field("rootConversationId").is_some_and(|root| own != Some(root)) {
                 return None;
             }
-            let found = id(own.or(field("session_id"))?)?;
+            let found = id(own.or(field("conversation_id")).or(field("session_id"))?)?;
             return Some((agent.to_owned(), found));
         }
         CLAUDE | CODEX => {

@@ -751,14 +751,17 @@ carries every key of the user's, with the line in place of theirs:
 line, unless they turned their line off (`enabled: false`). A `settings.json`
 that is no JSON object gives agy none of the user's settings, said in one
 stderr line. Where the arguments give `--settings` of their own, they are the
-user's, and the launcher gives none. The line finds its session by the input's
-`session_id`, the conversation's id, publishes the usage, `cost.total_usd` and
+user's, and the launcher gives none. The line finds its session by the conversation's id,
+the input's `conversationId`, else `conversation_id`, else `session_id`, its
+older name, and publishes the usage, `cost.total_usd` and
 `context_window.used_percentage`, and prints the session's line; outside a
 session it prints the user's line, as Claude Code's does. agy's quota names no
 window, so `limit_5h` and `limit_week` stay absent. agy has no hook for a
 tool that waits for the user's confirmation; its status line input carries
 `tool_confirmation_pending`, and where that is true the line also runs
-`Asked { tool: "a tool" }`, so the session reads `Waiting`.
+`Asked { tool: "a tool" }`, so the session reads `Waiting`; where it is not
+and the session reads `Waiting`, the confirmation was answered, and the line
+publishes `Working`, keeping `worked` (`answered`).
 
 agy sets `ANTIGRAVITY_CONVERSATION_ID` in the agent's shell, so the agent's
 `godel` calls find the session by it.
@@ -775,7 +778,7 @@ is no id. `hooked` gives the pair a hook's input carries: `session_id` for
 claude and codex, none for a subagent's event (it has `agent_id`), the
 `session` field godel's own pi extension and opencode plugin send, and for agy
 `conversationId`, none where `rootConversationId` names another, or its status
-line's `session_id`.
+line's `conversation_id`, else `session_id`.
 
 `resolve` takes each carried pair beside the session workspaces keeps it under,
 if any, which the caller looked up with workspaces' `whose`, and gives:
@@ -1092,7 +1095,7 @@ stays one page.
 | **An agy launcher that cannot register says so and hands nothing** | a session that runs untracked unsaid, or a plugin-less agy registered under an id no hook will use | `an_agy_session_godel_cannot_name_says_so`, `an_agy_without_godels_plugin_registers_nothing_and_says_so` |
 | **A reopened agy session resumes its conversation** | an agy session coming back fresh, or a transcript with no message of agy's resumed | `a_reopened_agy_session_resumes_its_conversation_by_id`, `an_agy_conversation_is_its_id_and_transcript`, `an_agy_message_is_a_user_input_or_a_planner_response`, `a_kept_agy_conversation_is_resumed_by_its_id` |
 | **The agy hook always prints one object** | agy reading no output, or half of one, as a failed hook | `what_the_hook_prints_for_agy_is_always_one_object`, `an_agy_hook_outside_godel_prints_an_empty_object` |
-| **agy's line publishes its usage, and a waiting tool reads `Waiting`** | an agy session with no cost or context shown, or one waiting on the user that reads `Working` | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
+| **agy's line publishes its usage, and a waiting tool reads `Waiting` until answered** | an agy session with no cost or context shown, one waiting on the user that reads `Working`, one answered that reads `Waiting`, or a line read as another conversation's | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `a_confirmation_no_longer_pending_works_again`, `agy_hooks_carry_the_conversation_id_and_its_line_the_session_id`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
 | **agy's status line is godel's only in a session, and the user's file is never written** | the user's agy settings rewritten, or their line lost | `the_launch_settings_put_godels_line_in_front_of_the_users`, `the_agy_launcher_shows_the_users_line_outside_godel`, `args_that_set_settings_are_left_alone` |
 | **`godel install agy` is atomic, godel's own, and reversible** | half a plugin loaded by agy, someone else's `godel` plugin replaced or deleted, or a user's file in the folder removed | `install_agy_writes_and_removes_the_plugin`, `an_agy_plugin_folder_that_is_not_godels_is_never_replaced_or_removed`, `a_file_the_user_put_in_the_agy_plugin_folder_stays`, `the_plugin_is_known_by_its_manifest` |
 | **The agy plugin runs this godel by id** | a plugin that runs another godel or reads `GODEL_PATH` | `the_hooks_run_this_godel_by_id_for_every_event` |

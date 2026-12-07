@@ -570,6 +570,30 @@ pub async fn guide<N: Names, T: Topics>(
     page(session, place.as_ref(), &statuses)
 }
 
+/// What a tool's confirmation no longer pending leaves, given the session's
+/// `status`: the turn working again, with what it had worked, where the
+/// session was waiting; nothing otherwise.
+pub fn answered(session: &Session, status: Option<&Entry>) -> Option<(Topic, Value)> {
+    let held: Status = serde_json::from_value(status?.value.clone()).ok()?;
+    let Status::Waiting { worked, .. } = held else {
+        return None;
+    };
+    let value = serde_json::to_value(Status::Working { worked }).ok()?;
+    Some((session.topic("status"), value))
+}
+
+/// Publishes [`answered`] of the session's status, where it waits.
+pub async fn confirmed<T: Topics>(topics: &mut T, session: &Session) {
+    let status = topics
+        .latest(&session.topic("status"))
+        .await
+        .unwrap_or(None);
+    if let Some((topic, value)) = answered(session, status.as_ref()) {
+        // The next moment corrects a status the hub did not take.
+        let _ = topics.publish(&topic, value).await;
+    }
+}
+
 /// Publishes the status line's `usage` and gives the line it shows.
 pub async fn line<T: Topics>(topics: &mut T, session: &Session, usage: &Usage) -> String {
     let value = serde_json::to_value(usage).unwrap_or(Value::Null);

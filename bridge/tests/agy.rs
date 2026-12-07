@@ -228,6 +228,28 @@ fn agys_status_line_gives_its_cost_and_context() {
 }
 
 #[test]
+fn a_confirmation_no_longer_pending_works_again() {
+    let session = bridge::Session::new(wire::Path::parse("/p/s").unwrap()).unwrap();
+    let entry = |value: Value| bridge::Entry { seq: 3, value };
+    let waiting = entry(json!({"state": "waiting", "waiting_on": "a tool", "worked": true}));
+    let (topic, value) = bridge::answered(&session, Some(&waiting)).unwrap();
+    assert_eq!(topic.to_string(), "/p/s:status");
+    assert_eq!(value, json!({"state": "working", "worked": true}));
+    for other in [
+        json!({"state": "working", "worked": false}),
+        json!({"state": "done", "report": "ok"}),
+        json!({"state": "unknown"}),
+    ] {
+        assert_eq!(
+            bridge::answered(&session, Some(&entry(other.clone()))),
+            None,
+            "{other}"
+        );
+    }
+    assert_eq!(bridge::answered(&session, None), None);
+}
+
+#[test]
 fn a_pending_tool_confirmation_asks() {
     assert!(agy::asks(&json!({"tool_confirmation_pending": true})));
     assert!(!agy::asks(&json!({"tool_confirmation_pending": false})));
