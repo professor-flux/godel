@@ -684,7 +684,7 @@ else is in it.
 | agy event | the bridge |
 |---|---|
 | `SessionStart` | `Started`; at a start no session owns, it renames the session the id its agy was handed names |
-| `PreInvocation` with `invocationNum` 0, or none, as protojson leaves a zero out | `Prompted`: the turn's first model call |
+| `PreInvocation` with `invocationNum` 0, as a number or a numeric string (protojson writes an int64 either way), or none, as protojson leaves a zero out; any other value is a later call | `Prompted`: the turn's first model call |
 | `PostToolUse` | `Ran` |
 | `Stop` | `Stumbled` where `terminationReason` is `ERROR`, else `Stopped`, the user's cancel too |
 

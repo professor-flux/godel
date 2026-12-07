@@ -123,8 +123,15 @@ pub fn moment(event: &Value) -> Option<Moment> {
     Some(match field("hookEventName")? {
         "SessionStart" => Moment::Started,
         "PreInvocation" => {
-            let call = event.get("invocationNum").and_then(Value::as_u64);
-            if call.unwrap_or(0) != 0 {
+            // protojson leaves a zero out, and may write an int64 as a
+            // string; anything else is no first call.
+            let call = match event.get("invocationNum") {
+                None => Some(0),
+                Some(Value::Number(n)) => n.as_u64(),
+                Some(Value::String(s)) => s.parse::<u64>().ok(),
+                Some(_) => None,
+            };
+            if call != Some(0) {
                 return None;
             }
             Moment::Prompted

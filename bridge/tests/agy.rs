@@ -35,6 +35,12 @@ fn every_agy_event_gives_its_moment() {
         (hook("PreInvocation"), Some(Moment::Prompted)),
         (invocation(json!(0)), Some(Moment::Prompted)),
         (invocation(json!(1)), None),
+        // protojson may write an int64 as a string.
+        (invocation(json!("0")), Some(Moment::Prompted)),
+        (invocation(json!("1")), None),
+        (invocation(json!("first")), None),
+        (invocation(json!(true)), None),
+        (invocation(json!(null)), None),
         (invocation(json!(7)), None),
         (hook("PostToolUse"), Some(Moment::Ran)),
         (stop("NO_TOOL_CALL"), Some(Moment::Stopped)),
