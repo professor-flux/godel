@@ -992,16 +992,35 @@ pub fn palette_rows(model: &Model) -> Vec<(u16, PaletteRow)> {
     palette_box(model).map(|(_, rows)| rows).unwrap_or_default()
 }
 
-/// What lies at (`col`, `row`) inside the palette's box, if it is inside.
-fn palette_spot(model: &Model, col: u16, row: u16) -> Option<Spot> {
+/// Where the palette's box lies now, and the entry each of its rows
+/// shows, for a frame to note.
+pub(crate) fn palette_drawn(model: &Model) -> Option<(Rect, Vec<(u16, palette::Entry)>)> {
     let (rect, rows) = palette_box(model)?;
+    let entries = palette::entries(model, model.palette()?);
+    let shown = (rows.into_iter())
+        .filter_map(|(y, row)| match row {
+            PaletteRow::Entry(at) => Some((y, entries.get(at)?.clone())),
+            _ => None,
+        })
+        .collect();
+    Some((rect, shown))
+}
+
+/// What lies at (`col`, `row`) inside the palette's box, if it is inside:
+/// as the last frame drew it, or, before one, as it lies now.
+fn palette_spot(model: &Model, col: u16, row: u16) -> Option<Spot> {
+    let open = model.palette()?;
+    let (rect, rows) = match &open.drawn {
+        Some(drawn) => drawn.clone(),
+        None => palette_drawn(model)?,
+    };
     if !rect.contains(Position::new(col, row)) {
         return None;
     }
     let inner = rect.inner(ratatui::layout::Margin::new(1, 1));
-    let at = rows.into_iter().find(|(y, _)| *y == row).map(|(_, r)| r);
+    let at = rows.into_iter().find(|(y, _)| *y == row).map(|(_, e)| e);
     Some(match at {
-        Some(PaletteRow::Entry(at)) if inner.contains(Position::new(col, row)) => Spot::Palette(at),
+        Some(entry) if inner.contains(Position::new(col, row)) => Spot::Palette(entry),
         _ => Spot::PaletteBox,
     })
 }
@@ -1347,8 +1366,8 @@ pub enum Spot {
     Line(Edge),
     /// The form's box, over what it covers.
     Form(FormSpot),
-    /// This row of the palette open.
-    Palette(usize),
+    /// The entry the palette open drew on this row.
+    Palette(palette::Entry),
     /// The rest of the palette's box.
     PaletteBox,
     /// The keys sheet.

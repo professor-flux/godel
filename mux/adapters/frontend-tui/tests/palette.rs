@@ -553,3 +553,73 @@ fn rename_and_run_again_say_why_they_cannot() {
         assert_eq!(model.palette().expect("open").error.as_deref(), Some(said));
     }
 }
+
+/// A click lands on the place the frame drew on its row, though the list
+/// changed after that frame and before the click.
+#[test]
+fn a_click_runs_the_row_the_frame_drew() {
+    let (mut model, _) = feed(world(), [prefix(), key(' ')]);
+    let _ = drawn(&model);
+    model.drew();
+    let at = palette_entries(&model)
+        .iter()
+        .position(|e| *e == place("/g/old"))
+        .expect("listed");
+    let y = row_of(&model, &PaletteRow::Entry(at));
+    let x = palette_rect(&model).x + 3;
+    // Two sessions that come first move the rows down, before a frame.
+    let (model, _) = feed(
+        model,
+        [
+            session("/g/new", "new"),
+            status("/g/new", "working"),
+            session("/g/two", "two"),
+            status("/g/two", "working"),
+        ],
+    );
+    let (model, _) = {
+        let at_y = palette_rows(&model)
+            .into_iter()
+            .find(|(row_y, _)| *row_y == y)
+            .map(|(_, row)| row);
+        let PaletteRow::Entry(now) = at_y.expect("a row there") else {
+            panic!("no entry on that row now");
+        };
+        assert_ne!(
+            palette_entries(&model)[now],
+            place("/g/old"),
+            "another row there"
+        );
+        (model, ())
+    };
+    let (model, _) = feed(model, [click(x, y)]);
+    assert_eq!(model.mode(), &Mode::Work);
+    assert_eq!(model.shown(), Some(&p("/g")));
+    assert_eq!(model.focus(), Some(&p("/g/old")));
+}
+
+fn wheel(down: bool) -> Input {
+    use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+    Input::Mouse(MouseEvent {
+        kind: if down { ScrollDown } else { ScrollUp },
+        column: 50,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
+/// The wheel moves a palette's pick down and up its rows, stopping at the
+/// ends.
+#[test]
+fn the_wheel_moves_a_palettes_pick() {
+    let (model, _) = feed(world(), [prefix(), key(':')]);
+    let row = |model: &Model| picked_row(model, model.palette().expect("open"));
+    assert_eq!(row(&model), Some(0));
+    let (model, _) = feed(model, [wheel(true)]);
+    assert_eq!(row(&model), Some(3));
+    let (model, _) = feed(model, [wheel(false), wheel(false)]);
+    assert_eq!(row(&model), Some(0), "stops at the top");
+    let last = palette_entries(&model).len() - 1;
+    let (model, _) = feed(model, (0..20).map(|_| wheel(true)));
+    assert_eq!(row(&model), Some(last), "stops at the bottom");
+}

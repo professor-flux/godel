@@ -5,6 +5,7 @@
 //! pick that leaves the list is said to be gone.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::Rect;
 use wire::Path;
 use workspaces::Kind;
 
@@ -44,6 +45,9 @@ pub struct Palette {
     pub from_go_to: bool,
     /// Why Enter did nothing, until the next key.
     pub error: Option<String>,
+    /// Where the last frame drew the box, and the row it drew each entry
+    /// on, which a click reads; none before a frame of it.
+    pub drawn: Option<(Rect, Vec<(u16, Entry)>)>,
 }
 
 /// What `step` does after a key in a palette.
@@ -67,6 +71,7 @@ pub(crate) fn open(model: &Model, kind: PaletteKind) -> Palette {
         picked: None,
         from_go_to: false,
         error: None,
+        drawn: None,
     };
     palette.picked = entries(model, &palette).into_iter().next();
     palette
@@ -195,12 +200,27 @@ pub(crate) fn enter(model: &Model, mut palette: Palette) -> Outcome {
     Outcome::Run(picked)
 }
 
-/// `palette` with the row at `row` picked, as a click picks it.
-pub(crate) fn pick_row(model: &Model, mut palette: Palette, row: usize) -> Palette {
+/// `palette` with `entry` picked, as a click on its row picks it.
+pub(crate) fn pick(mut palette: Palette, entry: Entry) -> Palette {
     palette.error = None;
-    if let Some(entry) = entries(model, &palette).into_iter().nth(row) {
-        palette.picked = Some(entry);
-    }
+    palette.picked = Some(entry);
+    palette
+}
+
+/// The pick moved `by` rows down, or up, stopping at the ends, as the
+/// wheel moves it; from no pick, from the first row.
+pub(crate) fn scrolled(model: &Model, mut palette: Palette, down: bool, by: usize) -> Palette {
+    let rows = entries(model, &palette);
+    let Some(last) = rows.len().checked_sub(1) else {
+        return palette;
+    };
+    let at = picked_row(model, &palette).unwrap_or(0);
+    let to = if down {
+        at.saturating_add(by).min(last)
+    } else {
+        at.saturating_sub(by)
+    };
+    palette.picked = rows.into_iter().nth(to);
     palette
 }
 

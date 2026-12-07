@@ -719,6 +719,15 @@ impl Model {
         }
     }
 
+    /// Notes that a frame of this model was drawn: what a palette open
+    /// showed where, for a click on it to read.
+    pub fn drew(&mut self) {
+        let drawn = super::chrome::palette_drawn(self);
+        if let Mode::Palette(open) = &mut self.mode {
+            open.drawn = drawn;
+        }
+    }
+
     /// The palette open, if one is.
     pub fn palette(&self) -> Option<&Palette> {
         match &self.mode {

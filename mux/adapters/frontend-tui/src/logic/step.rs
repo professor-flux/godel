@@ -752,6 +752,12 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
             };
             model.mode = Mode::Help { scroll };
         }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if model.palette().is_some() => {
+            if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                let down = mouse.kind == MouseEventKind::ScrollDown;
+                model.mode = Mode::Palette(palette::scrolled(model, open, down, NOTCH));
+            }
+        }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !waiting => {
             wheel(model, &mouse, fx);
         }
@@ -768,9 +774,9 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
     match at {
         Spot::Foot(press) => pressed(model, press, fx),
         Spot::Form(at) => form_click(model, at),
-        Spot::Palette(row) => {
+        Spot::Palette(entry) => {
             if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
-                let picked = palette::pick_row(model, open, row);
+                let picked = palette::pick(open, entry);
                 let outcome = palette::enter(model, picked);
                 palette_done(model, outcome, fx);
             }

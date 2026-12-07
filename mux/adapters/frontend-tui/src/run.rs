@@ -238,6 +238,7 @@ pub async fn edges_seen<W: Write>(
             let due = drawn.map(|at| at + FRAME);
             if dirty && due.is_none_or(|due| due <= Instant::now()) {
                 frame(&mut terminal, &model).map_err(drew)?;
+                model.drew();
                 (dirty, drawn) = (false, Some(Instant::now()));
                 continue;
             }
