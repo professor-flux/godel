@@ -11,17 +11,20 @@ use wire::Path;
 use workspaces::Code;
 
 use super::chrome::{
-    FORM_LABEL, FormRow, OLDER, PanelLine, Placed, agent_spans, agent_text, cut, detail_at,
-    float_frame, fold_mark, foot, foot_error, foot_toast, form_rect, form_rows, form_text_x,
-    marked_row, not_shown, panel_rows, ribbons, row_text, screen_top, summary_text, tab_label,
-    tabs, view_label, width,
+    FORM_LABEL, FormRow, MENU_ITEMS, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, Press,
+    agent_spans, agent_text, can_run, command_name, command_of, cut, detail_at, float_frame,
+    fold_mark, foot, foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items,
+    guide_rect, guide_text, guide_titles, help_lines, help_rect, key_name, marked_row,
+    menu_error_row, menu_rect, menu_rows, not_shown, palette_rect, palette_rows, panel_rows,
+    place_row, ribbons, row_text, screen_top, summary_text, tab_label, tabs, view_label, width,
 };
+use super::chrome::{card_lines, card_rect, card_text};
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
+use super::menu::menu_items;
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
+use super::palette::{Entry, Palette, PaletteKind, entries, picked_row as palette_pick};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
-const EMPTY_ROOT: &str = "Ctrl+Space, then w: new project";
-const EMPTY: &str = "Ctrl+Space, then a: new session";
 /// The line between tiled panes and at the panel's edge.
 const UPRIGHT: &str = "\u{2502}";
 /// The colour of godel's own lines and keys: one of the terminal's own.
@@ -82,15 +85,18 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let area = model.area();
         let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
         let text = match model.hidden().len() {
-            // A session goes in a project, so away from one: make one.
-            0 if model.shown().and_then(|t| model.project_of(t)).is_none() => {
-                EMPTY_ROOT.to_string()
-            }
-            0 => EMPTY.to_string(),
+            0 if !card_rect(model).is_empty() => String::new(),
+            // With no room for the card, its first line on one.
+            0 => card_text(model)
+                .and_then(|(_, lines)| lines.first())
+                .map_or_else(String::new, |(words, _, key)| {
+                    format!("Ctrl+Space, then {}: {words}", key_name(*key))
+                }),
             n if model.panel_width() > 0 => format!("{n} hidden: click one in the panel"),
             n => format!("{n} hidden: press Ctrl+Space, then p, to find them"),
         };
         put(buf, bounds, 1, 0, &text, Style::new().fg(ACCENT));
+        card(model, buf);
     }
     let (tiled, floating) = layout.as_ref().map_or((&[][..], &[][..]), |l| {
         l.drawn.split_at(l.drawn.len().saturating_sub(l.floating))
@@ -117,7 +123,10 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let style = Style::new().add_modifier(Modifier::REVERSED);
         put(buf, screen, x, 0, &text, style);
     }
-    let takes_keys = matches!(model.mode(), Mode::Work | Mode::Line(..) | Mode::Form(_));
+    let takes_keys = matches!(
+        model.mode(),
+        Mode::Work | Mode::Line(..) | Mode::Form(_) | Mode::Palette(_)
+    );
     let line_cursor = foot_line(model, buf, screen);
     if matches!(model.mode(), Mode::Line(..)) {
         cursor = line_cursor;
@@ -125,6 +134,14 @@ pub fn draw(model: &Model, frame: &mut Frame) {
     if let Some(form) = model.form() {
         cursor = form_box(model, form, buf);
     }
+    if let Some(open) = model.palette() {
+        cursor = palette_box(model, open, buf);
+    }
+    if let Mode::Help { scroll } = model.mode() {
+        help_box(model, *scroll, buf);
+    }
+    guide(model, buf);
+    menu_box(model, buf);
     if let Some((x, y)) = cursor.filter(|_| takes_keys)
         && x < screen.width
         && y < screen.height
@@ -159,13 +176,7 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
         FormKind::Session(_) => SESSION_FORM_FOOT,
         FormKind::Project => PROJECT_FORM_FOOT,
     };
-    Clear.render(rect, buf);
-    Block::bordered()
-        .border_style(Style::new().fg(ACCENT))
-        .title(Line::from(title).style(Style::new().add_modifier(Modifier::BOLD)))
-        .title_bottom(Line::from(keys).style(Style::new().fg(QUIET)))
-        .render(rect, buf);
-    let inner = rect.inner(Margin::new(1, 1));
+    let inner = boxed(buf, rect, Some(&title), keys);
     let x = form_text_x(model);
     let room = |from: u16| inner.right().saturating_sub(from);
     let quiet = Style::new().fg(QUIET);
@@ -280,6 +291,258 @@ fn form_box(model: &Model, form: &Form, buf: &mut Buffer) -> Option<(u16, u16)> 
         }
     }
     cursor.filter(|(cx, _)| *cx < inner.right())
+}
+
+/// A box over the view, as every one is drawn: what it covers cleared, its
+/// border in the accent colour, its title bold on the top border, its keys
+/// quiet on the bottom one, all cut to the screen. Returns its inside.
+fn boxed(buf: &mut Buffer, rect: Rect, title: Option<&str>, keys: &str) -> Rect {
+    let rect = rect.intersection(*buf.area());
+    Clear.render(rect, buf);
+    let mut block = Block::bordered()
+        .border_style(Style::new().fg(ACCENT))
+        .title_bottom(Line::from(keys.to_string()).style(Style::new().fg(QUIET)));
+    if let Some(title) = title {
+        let bold = Style::new().add_modifier(Modifier::BOLD);
+        block = block.title(Line::from(title.to_string()).style(bold));
+    }
+    block.render(rect, buf);
+    rect.inner(Margin::new(1, 1))
+}
+
+/// The keys each palette's box names on its bottom border.
+const GO_TO_FOOT: &str = " \u{23ce} go \u{b7} \u{2191}\u{2193} pick \u{b7} > commands \u{b7} Esc ";
+const COMMANDS_FOOT: &str = " \u{23ce} run \u{b7} \u{2191}\u{2193} pick \u{b7} Esc ";
+
+/// The palette's box: its filter, the cursor at its end, each row with the
+/// pick reversed, a place's glyph in its state's colour and its age quiet
+/// at the right, a command's key quiet at the right and the command dim
+/// while it has nothing to act on, `nothing matches` quiet, and why Enter
+/// did nothing red. Returns where the cursor goes.
+fn palette_box(model: &Model, open: &Palette, buf: &mut Buffer) -> Option<(u16, u16)> {
+    let rect = palette_rect(model);
+    if rect.is_empty() {
+        return None;
+    }
+    let (title, keys) = match open.kind {
+        PaletteKind::GoTo => (" go to ", GO_TO_FOOT),
+        PaletteKind::Commands => (" commands ", COMMANDS_FOOT),
+    };
+    let inner = boxed(buf, rect, Some(title), keys);
+    let from = inner.x.saturating_add(1);
+    let room = inner.right().saturating_sub(from);
+    let rows = entries(model, open);
+    let lit = palette_pick(model, open);
+    let mut cursor = None;
+    for (y, row) in palette_rows(model) {
+        match row {
+            PaletteRow::Query => {
+                let shown = cut(&open.query, room.saturating_sub(1));
+                buf.set_stringn(from, y, &shown, usize::from(room), Style::new());
+                let end = from.saturating_add(width(&shown));
+                cursor = (end < inner.right()).then_some((end, y));
+            }
+            PaletteRow::Empty => {
+                let text = cut(NOTHING_MATCHES, room);
+                buf.set_stringn(from, y, text, usize::from(room), Style::new().fg(QUIET));
+            }
+            PaletteRow::Error => {
+                let text = cut(open.error.as_deref().unwrap_or_default(), room);
+                let red = Style::new().fg(Color::Red);
+                buf.set_stringn(from, y, text, usize::from(room), red);
+            }
+            PaletteRow::Entry(at) => {
+                let Some(entry) = rows.get(at) else {
+                    continue;
+                };
+                let picked = lit == Some(at);
+                let (left, right, style, glyph) = match entry {
+                    Entry::Place(path) => {
+                        let (left, right) = place_row(model, path);
+                        let glyph = model.activity(path).or_else(|| {
+                            model
+                                .is_project(path)
+                                .then(|| model.rollup(path))
+                                .flatten()
+                                .map(|(a, _)| a)
+                        });
+                        (left, right, Style::new(), glyph)
+                    }
+                    Entry::Command(key) => {
+                        let command = command_of(*key);
+                        let name = command.map_or("", |c| command_name(model, c)).to_string();
+                        let dim = command.is_some_and(|c| !can_run(model, c));
+                        let style = if dim {
+                            Style::new().add_modifier(Modifier::DIM)
+                        } else {
+                            Style::new()
+                        };
+                        (name, key_name(*key), style, None)
+                    }
+                };
+                let style = if picked {
+                    style.add_modifier(Modifier::REVERSED)
+                } else {
+                    style
+                };
+                if picked {
+                    let blank = " ".repeat(usize::from(inner.width));
+                    buf.set_stringn(inner.x, y, blank, usize::from(inner.width), style);
+                }
+                let beside = if right.is_empty() {
+                    0
+                } else {
+                    width(&right) + 1
+                };
+                let left = cut(&left, room.saturating_sub(beside));
+                buf.set_stringn(from, y, &left, usize::from(room), style);
+                if let Some(activity) = glyph
+                    && !picked
+                    && room > 0
+                {
+                    tint(buf, from, y, activity);
+                }
+                if !right.is_empty() && width(&right) < room {
+                    let at = inner.right().saturating_sub(width(&right) + 1);
+                    let quiet = if picked {
+                        style
+                    } else {
+                        Style::new().fg(QUIET)
+                    };
+                    buf.set_stringn(at, y, &right, usize::from(width(&right)), quiet);
+                }
+            }
+        }
+    }
+    cursor
+}
+
+/// The key guide, while it shows: each group's title bold over its keys,
+/// each key in the accent colour and its words plain, the key the arrows
+/// are on reversed whole.
+fn guide(model: &Model, buf: &mut Buffer) {
+    let rect = guide_rect(model);
+    if rect.is_empty() {
+        return;
+    }
+    let inner = boxed(buf, rect, None, "");
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    for (group, x, y) in guide_titles(model) {
+        put(buf, inner, x - inner.x, y - inner.y, group.title(), bold);
+    }
+    let lit = MENU_ITEMS.get(model.menu()).map(|item| item.press);
+    for (cell, key) in guide_items(model) {
+        let Some(command) = command_of(key) else {
+            continue;
+        };
+        let on = lit == Some(Press::Action(key));
+        let (key_text, words) = guide_text(model, command);
+        let (key_style, words_style) = if on {
+            let reversed = Style::new().add_modifier(Modifier::REVERSED);
+            (reversed.fg(ACCENT), reversed)
+        } else {
+            (Style::new().fg(ACCENT), Style::new())
+        };
+        let (x, y) = (cell.x - inner.x, cell.y - inner.y);
+        put(buf, inner, x, y, &key_text, key_style);
+        put(buf, inner, x + width(&key_text), y, &words, words_style);
+    }
+}
+
+/// The empty view's card: its title on its border, and each line's words
+/// at its left and keys in the accent colour at its right.
+fn card(model: &Model, buf: &mut Buffer) {
+    let rect = card_rect(model);
+    let Some((title, lines)) = card_text(model).filter(|_| !rect.is_empty()) else {
+        return;
+    };
+    let inner = boxed(buf, rect, Some(title), "");
+    for ((words, keys, _), (y, _)) in lines.iter().zip(card_lines(model)) {
+        put(buf, inner, 1, y - inner.y, words, Style::new());
+        let x = inner.width.saturating_sub(width(keys) + 1);
+        put(buf, inner, x, y - inner.y, keys, Style::new().fg(ACCENT));
+    }
+}
+
+/// The menu a right click opened: each item's words, the one the keys are
+/// on reversed.
+fn menu_box(model: &Model, buf: &mut Buffer) {
+    let Some(menu) = model.menu_open() else {
+        return;
+    };
+    let rect = menu_rect(model);
+    if rect.is_empty() {
+        return;
+    }
+    let inner = boxed(buf, rect, None, "");
+    let items = menu_items(model, &menu.target);
+    for (y, at) in menu_rows(model) {
+        let Some((does, words)) = items.get(at) else {
+            continue;
+        };
+        let style = if *does == menu.picked {
+            Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+            Style::new()
+        };
+        let text = cut(&format!(" {words} "), inner.width);
+        let line = format!("{text:<0$}", usize::from(inner.width));
+        buf.set_stringn(inner.x, y, line, usize::from(inner.width), style);
+    }
+    if let (Some(y), Some(error)) = (menu_error_row(model), menu.error.as_deref()) {
+        let text = cut(&format!(" {error}"), inner.width);
+        let red = Style::new().fg(Color::Red);
+        buf.set_stringn(inner.x, y, text, usize::from(inner.width), red);
+    }
+}
+
+/// The keys the keys sheet names on its bottom border.
+const HELP_FOOT: &str = " \u{2191}\u{2193} scroll \u{b7} Esc ";
+
+/// The keys sheet, from row `scroll`: each heading bold, each key in the
+/// accent colour in a column as wide as the widest, its words plain.
+fn help_box(model: &Model, scroll: u16, buf: &mut Buffer) {
+    let rect = help_rect(model);
+    if rect.is_empty() {
+        return;
+    }
+    let inner = boxed(buf, rect, Some(" keys "), HELP_FOOT);
+    let lines = help_lines(model);
+    let keys = (lines.iter())
+        .filter(|(_, words)| !words.is_empty())
+        .map(|(key, _)| width(key))
+        .max()
+        .unwrap_or(0);
+    // The menu's groups are headings within its section, a level in.
+    let deep: Vec<bool> = (lines.iter())
+        .scan(false, |menu, (key, words)| {
+            if key.is_empty() {
+                *menu = false;
+            }
+            let deep = *menu && key != "menu";
+            *menu = *menu || (key == "menu" && words.is_empty());
+            Some(deep)
+        })
+        .collect();
+    let left = inner.x.saturating_add(1);
+    let words_at = left.saturating_add(keys + 6);
+    let shown = lines.iter().zip(deep).skip(usize::from(scroll));
+    for (((key, words), deep), y) in shown.zip(inner.y..inner.bottom()) {
+        let from = left.saturating_add(if deep { 2 } else { 0 });
+        let room = inner.right().saturating_sub(from);
+        if words.is_empty() {
+            let bold = Style::new().add_modifier(Modifier::BOLD);
+            buf.set_stringn(from, y, cut(key, room), usize::from(room), bold);
+            continue;
+        }
+        let at = from.saturating_add(2);
+        let key_room = inner.right().saturating_sub(at);
+        let accent = Style::new().fg(ACCENT);
+        buf.set_stringn(at, y, cut(key, key_room), usize::from(key_room), accent);
+        let words_room = inner.right().saturating_sub(words_at);
+        let text = cut(words, words_room);
+        buf.set_stringn(words_at, y, text, usize::from(words_room), Style::new());
+    }
 }
 
 /// A drawn process's screen and mark, and its cursor if it is in focus.
@@ -646,7 +909,9 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
         Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
             (String::new(), None)
         }
-        Mode::Form(_) => (String::new(), None),
+        Mode::Form(_) | Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_) => {
+            (String::new(), None)
+        }
         Mode::Line(field, text) => {
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),
@@ -731,7 +996,8 @@ fn key_line(model: &Model, placed: &[Placed]) -> Line<'static> {
     placed
         .iter()
         .flat_map(|p| {
-            let on = *model.mode() == Mode::Prefix && p.index == model.menu();
+            let on = *model.mode() == Mode::Prefix
+                && MENU_ITEMS.get(model.menu()).map(|i| i.press) == Some(p.item.press);
             let [first, second] = ribbons(&p.item, p.worded);
             let styles = if p.worded {
                 let waits = p.item.optional;

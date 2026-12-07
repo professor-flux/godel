@@ -15,6 +15,8 @@ use workspaces::{
 };
 
 use super::form::Form;
+use super::menu::Menu;
+use super::palette::Palette;
 
 /// The prefix: `Ctrl-Space`, which arrives as NUL.
 pub const PREFIX: KeyEvent = KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL);
@@ -162,6 +164,9 @@ pub enum Input {
     Mismatched,
     /// The time, in milliseconds, sent after a [`Effect::Wake`].
     Tick(u64),
+    /// The edges drew a frame of the model as it is: what a box open shows
+    /// where, which a click reads, is noted.
+    Drew,
     /// What an [`Effect::List`] found.
     Listed {
         /// The folder listed.
@@ -283,6 +288,15 @@ pub enum Mode {
     /// `y` ends these projects and processes, the first and what is below
     /// it; any other key cancels.
     Confirm(Vec<Path>),
+    /// It filters or picks in a palette.
+    Palette(Palette),
+    /// It walks a menu a right click opened.
+    Menu(Menu),
+    /// It scrolls the keys sheet, this many rows down.
+    Help {
+        /// The sheet's first row shown.
+        scroll: u16,
+    },
 }
 
 /// The left panel, this frontend's alone.
@@ -696,6 +710,22 @@ impl Model {
     pub fn form(&self) -> Option<&Form> {
         match &self.mode {
             Mode::Form(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// The menu a right click opened, if one is open.
+    pub fn menu_open(&self) -> Option<&Menu> {
+        match &self.mode {
+            Mode::Menu(menu) => Some(menu),
+            _ => None,
+        }
+    }
+
+    /// The palette open, if one is.
+    pub fn palette(&self) -> Option<&Palette> {
+        match &self.mode {
+            Mode::Palette(palette) => Some(palette),
             _ => None,
         }
     }

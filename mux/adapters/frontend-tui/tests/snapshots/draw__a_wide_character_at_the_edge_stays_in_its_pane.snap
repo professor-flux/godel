@@ -7,6 +7,6 @@ expression: "shown(&model, 6, 40)"
 "    a                  │                "
 "    b                  │                "
 "                       │                "
-" Ctrl+Space  menu  w a s l p f c t n z m"
+" Ctrl+Space  menu  a  session           "
 
 cursor: 0,0

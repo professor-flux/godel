@@ -111,6 +111,15 @@ fn shown(model: &Model, rows: u16, cols: u16) -> String {
 
 const RUNNING: Status = Status::Running;
 
+fn click(column: u16, row: u16) -> Input {
+    Input::Mouse(crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    })
+}
+
 #[test]
 fn the_example_tab() {
     let model = showing(
@@ -382,23 +391,8 @@ fn the_foot_bar_is_always_drawn() {
     let model = || showing(24, 160, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let foot = |inputs: Vec<Input>| row(&buffer(&feed(model(), inputs), 24, 160), 23);
     assert!(foot(vec![]).contains("Ctrl+Space"));
-    let keys = foot(vec![Input::Key(PREFIX)]);
-    for word in [
-        "w  project",
-        "a  session",
-        "s  process",
-        "l  rename",
-        "p  panel",
-        "f  fold",
-        "c  close",
-    ] {
-        assert!(keys.contains(word), "{keys}");
-    }
-    for word in [
-        "t  tab", "n  pane", "r  run", "e  end", "j  next", "q  quit",
-    ] {
-        assert!(keys.contains(word), "{keys}");
-    }
+    // The menu's keys are on the guide above; the foot says how to leave.
+    assert!(foot(vec![Input::Key(PREFIX)]).contains("Esc  cancel"));
     let panel = foot(vec![Input::Key(PREFIX), key('p')]);
     assert!(
         panel.contains("Enter  open")
@@ -408,7 +402,6 @@ fn the_foot_bar_is_always_drawn() {
     );
     assert!(foot(vec![Input::Key(PREFIX), key('s')]).contains("Esc  cancel"));
     assert!(foot(vec![Input::Key(PREFIX), key('e')]).contains("y  end"));
-    assert!(foot(vec![Input::Key(PREFIX)]).contains("m  arrange"));
     assert!(foot(vec![Input::Key(PREFIX), key('m')]).contains("Esc  done"));
     let hiding = vec![Input::Key(PREFIX), key('m'), key('h'), key('d')];
     assert!(foot(hiding).contains("Esc  done"));
@@ -421,21 +414,205 @@ fn the_foot_bar_is_always_drawn() {
 }
 
 #[test]
-fn an_empty_tab_says_what_to_press() {
-    // `/` asks for a project, and a project's tab for a session in it.
-    let model = showing(24, 100, &["/"], vec![]);
-    // At 60 columns the foot has no room for the word `project`.
-    for cols in [60, 100] {
-        let text = shown(&model, 24, cols);
-        assert!(text.contains("Ctrl+Space, then w: new project"), "{text}");
-    }
-    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
-    for cols in [60, 100] {
-        let text = shown(&model, 24, cols);
-        assert!(text.contains("Ctrl+Space, then a: new session"), "{text}");
+fn an_empty_tab_too_small_for_the_card_says_what_to_press() {
+    // `/` asks for a project, and a project's tab for a session in it; a
+    // view under 30 by 7 has no room for the card.
+    for (rows, cols) in [(24, 53), (8, 100)] {
+        let model = showing(rows, cols, &["/"], vec![]);
+        let text = shown(&model, rows, cols);
+        assert!(text.contains("Ctrl+Space, then w: new proj"), "{text}");
+        let model = showing(rows, cols, &["/g"], vec![project("/g", "godel")]);
+        let text = shown(&model, rows, cols);
+        assert!(text.contains("Ctrl+Space, then a: new sess"), "{text}");
+        assert!(!text.contains("no sessions here yet"), "{text}");
+        // With projects made, `/` offers to find one, as its card does.
+        let model = showing(rows, cols, &["/"], vec![project("/g", "godel")]);
+        let text = shown(&model, rows, cols);
+        assert!(text.contains("Ctrl+Space, then Space: f"), "{text}");
+        assert!(!text.contains("then w"), "{text}");
     }
     let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-    assert!(!shown(&model, 24, 100).contains("then w"));
+    let text = shown(&model, 24, 100);
+    assert!(!text.contains("then w") && !text.contains("no projects yet"));
+}
+
+#[test]
+fn an_empty_project_shows_the_card() {
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains(" no sessions here yet "), "{text}");
+    for line in ["new session", "Ctrl+Space a", "new project", "Ctrl+Space w"] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    assert!(text.contains("Ctrl+Space Space"), "{text}");
+    insta::assert_snapshot!(text);
+}
+
+#[test]
+fn the_root_card_offers_a_project() {
+    let model = showing(24, 100, &["/"], vec![]);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains(" no projects yet "), "{text}");
+    assert!(text.contains("new project") && text.contains("Ctrl+Space w"));
+    assert!(text.contains("find") && text.contains("Ctrl+Space Space"));
+    assert!(!text.contains("new session"), "{text}");
+    let lines = mux_frontend_tui::logic::chrome::card_lines(&model);
+    let keys: Vec<char> = lines.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, ['w', ' ']);
+}
+
+/// With projects made, the root's card says nothing is here yet and
+/// offers to find one first.
+#[test]
+fn the_root_card_with_projects_offers_find_first() {
+    let model = showing(24, 100, &["/"], vec![project("/g", "godel")]);
+    let text = shown(&model, 24, 100);
+    assert!(text.contains(" nothing here yet "), "{text}");
+    assert!(!text.contains("no projects yet"), "{text}");
+    let lines = mux_frontend_tui::logic::chrome::card_lines(&model);
+    let keys: Vec<char> = lines.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, [' ', 'w']);
+}
+
+#[test]
+fn a_click_on_a_card_line_runs_it() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let rect = card_rect(&model);
+    // Centred in the view.
+    let area = model.area();
+    let (before, after) = (rect.x - area.col, area.col + area.cols.get() - rect.right());
+    assert!(before.abs_diff(after) <= 1, "{before} and {after}");
+    let lines = card_lines(&model);
+    let keys: Vec<char> = lines.iter().map(|(_, key)| *key).collect();
+    assert_eq!(keys, ['a', 'w', ' ']);
+    for (y, key) in lines {
+        assert_eq!(spot(&model, rect.x + 3, y), Spot::Card(key));
+    }
+    let (y, _) = card_lines(&model)[0];
+    let model = feed(model, [click(rect.x + 3, y)]);
+    assert!(model.form().is_some(), "new session: {:?}", model.mode());
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let (y, _) = card_lines(&model)[2];
+    let model = feed(model, [click(rect.x + 3, y)]);
+    assert!(model.palette().is_some(), "find: {:?}", model.mode());
+}
+
+/// The guide, drawn over the card on a short terminal, takes the clicks on
+/// it; and with any box over the view, the card takes none. Sampled at the
+/// smallest terminals, either side of the card's least view, 30 by 7, which
+/// a terminal of 9 by 54 gives, and a few larger.
+#[test]
+fn the_guide_and_every_box_lie_over_the_card() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, guide_items, spot};
+    let card_at = |rows, cols| card_rect(&showing(rows, cols, &["/"], vec![]));
+    assert!(!card_at(9, 54).is_empty(), "the least terminal with a card");
+    assert!(card_at(8, 54).is_empty() && card_at(9, 53).is_empty());
+    let mut overlapped = 0;
+    let sizes = [1, 2, 8, 9, 10, 12, 16, 24]
+        .into_iter()
+        .flat_map(|r| [1, 2, 53, 54, 72, 100, 140].map(move |c| (r, c)));
+    for (rows, cols) in sizes {
+        for tab in ["/", "/g"] {
+            let empty = showing(rows, cols, &[tab], vec![project("/g", "godel")]);
+            let card = card_rect(&empty);
+            let model = feed(empty, [Input::Key(PREFIX)]);
+            for (cell, key) in guide_items(&model) {
+                for x in cell.x..cell.right() {
+                    let at = ratatui::layout::Position::new(x, cell.y);
+                    overlapped += usize::from(card.contains(at));
+                    let is = spot(&model, x, cell.y);
+                    assert_eq!(
+                        is,
+                        Spot::Guide(key),
+                        "{rows}x{cols} {tab} at {x},{}",
+                        cell.y
+                    );
+                }
+            }
+            for open in [key(' '), key(':'), key('?'), key('w')] {
+                let empty = showing(rows, cols, &[tab], vec![project("/g", "godel")]);
+                let lines = card_lines(&empty);
+                let card = card_rect(&empty);
+                let model = feed(empty, [Input::Key(PREFIX), open]);
+                for (y, _) in &lines {
+                    for x in card.x..card.right() {
+                        let is = spot(&model, x, *y);
+                        assert!(
+                            !matches!(is, Spot::Card(_)),
+                            "{rows}x{cols} at {x},{y}: {is:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        overlapped > 0,
+        "some terminal draws the guide over the card"
+    );
+}
+
+/// While a line or a confirmation waits, a click on the card does nothing.
+#[test]
+fn a_card_line_keeps_to_what_waits() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, spot};
+    use mux_frontend_tui::{Field, Mode};
+    let empty = || showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let line = |model: &Model| {
+        let (y, key) = card_lines(model)[0];
+        let x = (0..100)
+            .find(|x| spot(model, *x, y) == Spot::Card(key))
+            .expect("a card line");
+        (x, y)
+    };
+    // A line for a new process.
+    let model = feed(empty(), [Input::Key(PREFIX), key('s')]);
+    let (x, y) = line(&empty());
+    let model = feed(model, [click(x, y)]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Process(p("/g")), String::new())
+    );
+    // A confirmation of an end, asked from the panel.
+    let model = feed(empty(), [Input::Key(PREFIX), key('p'), key('e')]);
+    assert!(
+        matches!(model.mode(), Mode::Confirm(_)),
+        "{:?}",
+        model.mode()
+    );
+    let model = feed(model, [click(x, y)]);
+    assert!(
+        matches!(model.mode(), Mode::Confirm(_)),
+        "{:?}",
+        model.mode()
+    );
+}
+
+/// On a terminal under 5 rows a box covers the foot row, and a press on
+/// it stays in the box.
+#[test]
+fn a_press_on_a_box_over_the_foot_row_stays_in_it() {
+    use mux_frontend_tui::logic::chrome::{Spot, help_rect, palette_rect, spot};
+    for rows in 1..=4u16 {
+        let model = showing(rows, 60, &["/g"], vec![project("/g", "godel")]);
+        let model = feed(model, [Input::Key(PREFIX), key('?')]);
+        let rect = help_rect(&model);
+        assert_eq!(rect.bottom(), rows, "{rows}: {rect:?}");
+        assert_eq!(spot(&model, rect.x + 1, rows - 1), Spot::HelpBox, "{rows}");
+        let model = feed(model, [click(rect.x + 1, rows - 1)]);
+        assert!(matches!(model.mode(), mux_frontend_tui::Mode::Help { .. }));
+        let model = showing(rows, 60, &["/g"], vec![project("/g", "godel")]);
+        let model = feed(model, [Input::Key(PREFIX), key(' ')]);
+        let rect = palette_rect(&model);
+        if rect.bottom() == rows {
+            let is = spot(&model, rect.x + 1, rows - 1);
+            assert!(
+                matches!(is, Spot::PaletteBox | Spot::Palette(_)),
+                "{rows}: {is:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -599,39 +776,38 @@ fn whole_foot(cols: usize, left: &str, keys: &str) -> String {
     format!("{left:<room$.room$}{keys}")
 }
 
-/// A key past the edge is cut, not moved, so a foot of 22 columns and one too
-/// wide for them draw alike at 22: the column more tells them apart.
+/// The work foot leaves whole items from the right: at 65 columns every
+/// one shows, at 64 the last leaves with its words.
 #[test]
-fn the_whole_work_foot_fits_166_columns() {
+fn the_whole_work_foot_fits_65_columns() {
     let foot = |cols: u16| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&model, 24, cols), 23)
     };
-    let whole = foot(166);
-    for word in [
-        "Ctrl+Space  menu",
-        "z  zoom",
-        "e  end",
-        "j  next",
-        "q  quit",
-    ] {
-        assert!(whole.contains(word), "{whole}");
-    }
-    let cut = foot(165);
-    assert!(!cut.contains("q  quit"), "{cut}");
+    let whole = foot(65);
+    assert_eq!(
+        whole,
+        " Ctrl+Space  menu  a  session  Space  find  :  commands  ?  keys "
+    );
+    let cut = foot(64);
+    assert_eq!(
+        cut.trim_end(),
+        " Ctrl+Space  menu  a  session  Space  find  :  commands"
+    );
 }
 
 #[test]
-fn the_widest_foot_fits_30_columns() {
+fn the_widest_foot_fits_40_columns() {
     let foot = |cols: u16, inputs: Vec<Input>| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&feed(model, inputs), 24, cols), 23)
     };
     let prefix = || vec![Input::Key(PREFIX)];
     let then = |c: char| vec![Input::Key(PREFIX), key(c)];
-    // Each mode's keys alone, at their own width, the prefix's the widest.
+    // Each mode's keys alone, at their own width; the prefix's, where the
+    // guide does not fit, are the widest.
     for (inputs, keys, cols) in [
-        (prefix(), " w a s l p f c t n z m r e j q", 30),
+        (prefix(), " a w s Space j t n p z m r l e f c : ? q", 40),
         (then('p'), " \u{2191}\u{2193} Enter Space l e Esc", 23),
         (then('m'), " arrows h f r d Esc", 19),
         (
@@ -640,7 +816,7 @@ fn the_widest_foot_fits_30_columns() {
             17,
         ),
     ] {
-        assert!(cols <= 30);
+        assert!(cols <= 40);
         // Every key placed within the columns, not cut by the edge.
         let model = feed(
             showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]),
@@ -660,8 +836,8 @@ fn the_widest_foot_fits_30_columns() {
         assert_eq!(foot(22, inputs.clone()), whole_foot(22, left, keys));
         assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
     }
-    assert_eq!(foot(26, vec![]), " Ctrl+Space  menu  w a s l");
-    assert_eq!(foot(29, prefix()), " w a s l p f c t n z m r e j ");
+    assert_eq!(foot(26, vec![]), format!("{:<26}", " Ctrl+Space  menu"));
+    assert_eq!(foot(29, prefix()), " a w s Space j t n p z m r l ");
 }
 
 #[test]
@@ -737,12 +913,13 @@ fn m_enters_arrange_and_the_foot_shows_its_keys() {
 #[test]
 fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     let foot = |inputs: Vec<Input>| {
-        let model = showing(24, 80, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
-        row(&buffer(&feed(model, inputs), 24, 80), 23)
+        let model = showing(9, 80, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+        row(&buffer(&feed(model, inputs), 9, 80), 8)
     };
+    // Too short a terminal for the guide: the menu's keys are at the foot.
     assert_eq!(
         foot(vec![Input::Key(PREFIX)]).trim(),
-        "w  project  a  session  s  process  l  rename  p  panel  f c t n z m r e j q"
+        "a  session  w  project  s  process  Space  find  j t n p z m r l e f c : ? q"
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),

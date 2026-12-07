@@ -484,12 +484,13 @@ fn other_input() -> impl Strategy<Value = Input> {
     ]);
     // Anywhere, for what is not a press; a press only where it is no user's
     // move of focus: the foot's first item, the panel's edge and its rows
-    // below the tree.
+    // below the tree, above where the key guide lies after the prefix.
     let anywhere = (0..TERM.cols, 0..TERM.rows);
+    let guide = TERM.rows - 10;
     let no_move = prop_oneof![
         Just((1, TERM.rows - 1)),
-        (1..TERM.rows - 1).prop_map(|row| (23, row)),
-        (0u16..23, 12..TERM.rows - 1),
+        (1..guide).prop_map(|row| (23, row)),
+        (0u16..23, 12..guide),
     ];
     let mouse = prop_oneof![
         (prop::bool::ANY, anywhere.clone()).prop_map(|(up, at)| {

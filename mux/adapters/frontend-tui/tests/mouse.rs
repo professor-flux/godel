@@ -3,10 +3,12 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use mux::View;
-use mux_frontend_tui::logic::chrome::{MENU_ITEMS, Spot, foot, spot, tabs};
+use mux_frontend_tui::logic::chrome::{
+    COMMANDS, Press, Spot, command_of, foot, guide_items, palette_rect, spot, tabs,
+};
 use mux_frontend_tui::{
-    Effect, Field, FormField, FormKind, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw,
-    encode_mouse, start, step,
+    Effect, Field, FormField, Input, Mode, Model, Op, PREFIX, Reply, TermSize, draw, encode_mouse,
+    start, step,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -232,8 +234,11 @@ fn every_foot_item_is_pressed_where_it_is_drawn() {
     }
 }
 
+/// On a terminal too short for the key guide, the menu's keys are at the
+/// foot, and the one the arrows are on is lit there.
 #[test]
 fn the_menu_item_the_arrows_are_on_shows_when_its_words_gave_way() {
+    const ROWS: u16 = 9;
     let size = TermSize {
         rows: ROWS,
         cols: 80,
@@ -277,19 +282,15 @@ fn a_long_tab_line_does_not_overflow() {
 
 #[test]
 fn a_foot_button_does_what_its_key_does() {
-    let at = column_of(&two_panes(), "w");
+    let at = column_of(&two_panes(), "Space");
     let model = feed(two_panes(), [press(at, ROWS - 1)]);
-    let form = model.form().expect("the button opens the form");
-    assert_eq!(form.kind, FormKind::Project);
+    assert!(model.palette().is_some(), "the button opens go to");
     let at = column_of(&two_panes(), "Ctrl+Space");
     let model = feed(two_panes(), [press(at, ROWS - 1)]);
     assert_eq!(*model.mode(), Mode::Prefix);
-    let at = column_of(&model, "s");
+    let at = column_of(&model, "Esc");
     let model = feed(model, [press(at, ROWS - 1)]);
-    assert_eq!(
-        *model.mode(),
-        Mode::Line(Field::Process(p("/")), String::new())
-    );
+    assert_eq!(*model.mode(), Mode::Work);
 }
 
 #[test]
@@ -534,14 +535,16 @@ fn the_arrows_walk_the_menu_and_enter_does_its_item() {
     );
     assert_eq!(*model.mode(), Mode::Prefix);
     assert_eq!(model.menu(), 2);
+    assert_eq!(COMMANDS[2].key, 's');
     let drawn = buffer(&model);
-    let at = column_of(&model, "s");
-    assert_eq!(
-        drawn[(at + 2, ROWS - 1)].bg,
-        Color::Cyan,
-        "its words are bright"
-    );
-    assert_eq!(drawn[(at - 2, ROWS - 1)].bg, Color::DarkGray);
+    let cell = |key: char| {
+        let (cell, _) = (guide_items(&model).into_iter())
+            .find(|(_, k)| *k == key)
+            .expect("on the guide");
+        &drawn[(cell.x + 2, cell.y)]
+    };
+    assert!(cell('s').modifier.contains(Modifier::REVERSED), "lit");
+    assert!(!cell('w').modifier.contains(Modifier::REVERSED));
     let model = feed(model, [code(KeyCode::Enter)]);
     assert_eq!(
         *model.mode(),
@@ -658,6 +661,45 @@ fn the_cursor_shows_only_where_keys_go() {
     let resize = feed(arrange, [code(KeyCode::Char('r'))]);
     assert_eq!(*resize.mode(), Mode::Resize);
     assert!(!cursor(&resize).0);
+    let go_to = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Key(PREFIX),
+            code(KeyCode::Char(' ')),
+            code(KeyCode::Char('x')),
+            code(KeyCode::Char('y')),
+        ],
+    );
+    let filter = palette_rect(&go_to);
+    let end = Position::new(filter.x + 2 + 2, filter.y + 1);
+    assert_eq!(cursor(&go_to), (true, end), "at the end of the filter");
+    let sheet = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Key(PREFIX),
+            code(KeyCode::Char('?')),
+        ],
+    );
+    assert!(!cursor(&sheet).0, "none in the sheet");
+    let menu = feed(
+        two_panes(),
+        [
+            screen("/a", "x"),
+            Input::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Right),
+                column: LEFT + 1,
+                row: TOP,
+                modifiers: KeyModifiers::NONE,
+            }),
+        ],
+    );
+    assert!(
+        menu.menu_open().is_some(),
+        "a right click opens the pane's menu"
+    );
+    assert!(!cursor(&menu).0, "none in a menu");
 }
 
 /// The form's foot names its keys, each pressed as the key: Tab moves to
@@ -856,53 +898,58 @@ fn a_press_on_a_floats_border_focuses_it_and_selects_nothing() {
 }
 
 #[test]
-fn every_menu_key_shows_at_work_and_is_clicked_there() {
+fn every_work_key_shows_with_its_words_and_is_clicked_there() {
     let drawn = buffer(&two_panes());
     let foot_row: String = (0..COLS).map(|x| symbol(&drawn, x, ROWS - 1)).collect();
-    for word in [
-        "w  project",
-        "a  session",
-        "s  process",
-        "l  rename",
-        "p  panel",
-    ] {
-        assert!(foot_row.contains(word), "{foot_row}");
-    }
     assert_eq!(
-        foot(&two_panes(), COLS).len(),
-        16,
-        "the menu and its fifteen"
+        foot_row.trim_end(),
+        " Ctrl+Space  menu  a  session  Space  find  :  commands  ?  keys"
     );
-    assert!(foot_row.starts_with(" Ctrl+Space  menu "), "{foot_row}");
-    let at = column_of(&two_panes(), "q");
-    let (_, effects) = step(two_panes(), press(at, ROWS - 1));
-    assert!(effects.contains(&Effect::Exit(None)), "{effects:?}");
+    assert_eq!(foot(&two_panes(), COLS).len(), 5, "the menu and its four");
+    let at = column_of(&two_panes(), "?");
+    let (model, _) = step(two_panes(), press(at, ROWS - 1));
+    assert_eq!(*model.mode(), Mode::Help { scroll: 0 });
 }
 
 #[test]
-fn the_spare_keys_at_work_are_the_menu() {
+fn the_spare_keys_at_work_are_menu_keys() {
     let placed = foot(&two_panes(), u16::MAX);
     let (menu, spare) = placed.split_first().expect("a foot");
     assert_eq!(menu.item.key, "Ctrl+Space");
-    let spare: Vec<_> = spare
-        .iter()
-        .map(|p| (p.item.key, p.item.does, p.item.press))
-        .collect();
-    let items: Vec<_> = MENU_ITEMS
-        .iter()
-        .map(|i| (i.key, i.does, i.press))
-        .collect();
-    assert_eq!(spare, items);
+    for place in spare {
+        let Press::Action(key) = place.item.press else {
+            panic!("{place:?} is no menu key");
+        };
+        let command = command_of(key).expect("a command");
+        assert_eq!(place.item.does, command.word);
+    }
 }
 
 #[test]
 fn a_press_of_any_button_on_a_pane_gives_it_focus() {
-    for button in [MouseButton::Right, MouseButton::Middle] {
-        let (model, effects) = step(two_panes(), mouse(MouseEventKind::Down(button), 90, 5));
-        assert_eq!(model.focus(), Some(&p("/b")), "{button:?}");
-        assert!(sent(&effects).is_empty(), "{button:?}: /b did not ask");
-        assert!(model.selection().is_none(), "{button:?} selects nothing");
-    }
+    let (model, effects) = step(
+        two_panes(),
+        mouse(MouseEventKind::Down(MouseButton::Middle), 90, 5),
+    );
+    assert_eq!(model.focus(), Some(&p("/b")));
+    assert!(sent(&effects).is_empty(), "/b did not ask");
+    assert!(
+        model.selection().is_none(),
+        "the middle button selects nothing"
+    );
+    // The right one opens /b's menu, which focuses it only when an item runs.
+    let before = two_panes().focus().cloned();
+    let (model, effects) = step(
+        two_panes(),
+        mouse(MouseEventKind::Down(MouseButton::Right), 90, 5),
+    );
+    assert!(matches!(model.mode(), Mode::Menu(_)), "{:?}", model.mode());
+    assert_eq!(model.focus().cloned(), before);
+    assert!(sent(&effects).is_empty(), "/b did not ask");
+    assert!(
+        model.selection().is_none(),
+        "the right button selects nothing"
+    );
     let model = feed(two_panes(), [screen("/b", "\x1b[?1002h\x1b[?1006h")]);
     let b = model.layout().expect("a layout").drawn[1].1;
     let right = MouseEventKind::Down(MouseButton::Right);
@@ -940,11 +987,13 @@ fn a_press_of_any_button_in_arrange_or_resize_reaches_no_process() {
     }
 }
 
-/// Only the left button presses the frontend's own things: another on the
-/// foot, a tab or the panel does nothing, so a stray press never ends a
-/// process; on a pane it does what the left does.
+/// Only the left button presses the frontend's own things: the middle on
+/// the foot, a tab or the panel does nothing, and the right opens a menu
+/// there and makes no call, so a stray press never ends a process; on a
+/// pane the middle does what the left does.
 #[test]
 fn another_button_acts_only_on_a_pane() {
+    let middle = |column, row| mouse(MouseEventKind::Down(MouseButton::Middle), column, row);
     let right = |column, row| mouse(MouseEventKind::Down(MouseButton::Right), column, row);
     // In the menu, or else in the panel.
     let model = |menu: bool| {
@@ -952,11 +1001,11 @@ fn another_button_acts_only_on_a_pane() {
         feed(two_panes(), [Input::Key(PREFIX)].into_iter().chain(open))
     };
     let (left, left_effects) = step(model(true), press(90, 5));
-    let (other, other_effects) = step(model(true), right(90, 5));
+    let (other, other_effects) = step(model(true), middle(90, 5));
     assert_eq!(other.mode(), left.mode());
     assert_eq!(other.focus(), left.focus());
     assert_eq!(other_effects, left_effects);
-    let session = column_of(&model(true), "a");
+    let session = column_of(&model(true), "Esc");
     let (_, tab, _) = tabs(&model(true))
         .into_iter()
         .find(|(tab, _, _)| *tab == p("/s"))
@@ -968,9 +1017,20 @@ fn another_button_acts_only_on_a_pane() {
         (false, (8, 20)),
     ] {
         let before = model(menu);
-        let (after, effects) = step(model(menu), right(column, row));
+        let (after, effects) = step(model(menu), middle(column, row));
         assert_eq!(after.mode(), before.mode(), "{column}, {row}");
         assert_eq!(after.focus(), before.focus(), "{column}, {row}");
+        assert!(
+            effects.iter().all(|e| *e == Effect::Draw),
+            "{column}, {row}: {effects:?}"
+        );
+        let (after, effects) = step(model(menu), right(column, row));
+        let on_foot = row == ROWS - 1;
+        assert_eq!(
+            matches!(after.mode(), Mode::Menu(_)),
+            !on_foot,
+            "{column}, {row}"
+        );
         assert!(
             effects.iter().all(|e| *e == Effect::Draw),
             "{column}, {row}: {effects:?}"

@@ -97,10 +97,14 @@ From source, with Rust 1.95 or newer:
 cargo install --locked --git https://github.com/professor-flux/godel godel
 ```
 
-In the view, `Ctrl+Space` opens the menu; the bar at the foot shows every key,
-and every key can be clicked. Make a project (`Ctrl+Space`, then `w`, then
-Enter), start a session in it (`Ctrl+Space`, then `a`, then Enter), and work
-as you normally would. Then ask the agent for something like:
+In the view, `Ctrl+Space` opens the menu, and a guide of every key shows
+above the bar at the foot; every key there can be clicked, and a right click
+on a row, a tab or a pane shows what it can do. Make a project (`Ctrl+Space`,
+then `w`, then Enter), start a session in it (`Ctrl+Space`, then `a`, then
+Enter), and work as you normally would. `Ctrl+Space`, then `Space` finds any
+project or session by a few letters of its name; `Ctrl+Space`, then `:` runs a
+command by name; `Ctrl+Space`, then `?` lists every key. Then ask the agent
+for something like:
 
 > For every PR you open, track its status, why it is blocked, and the
 > reviewer's feedback. Then build me a live board of it in a new pane.

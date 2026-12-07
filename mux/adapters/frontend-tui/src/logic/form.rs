@@ -248,7 +248,7 @@ pub(crate) fn wanted(model: &Model, form: &Form) -> Option<Want> {
 }
 
 /// Whether `letters` are in `text` in order, case ignored.
-fn letters_in(letters: &str, text: &str) -> bool {
+pub(crate) fn letters_in(letters: &str, text: &str) -> bool {
     let mut text = text.chars().flat_map(char::to_lowercase);
     letters
         .chars()

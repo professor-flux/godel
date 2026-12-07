@@ -23,6 +23,6 @@ expression: "shown(&model, 22, 40)"
 "                       │row17           "
 "                       │row18           "
 "                       │row19           "
-" Ctrl+Space  menu  w a s l p f c t n z m"
+" Ctrl+Space  menu  a  session           "
 
 cursor: 0,0

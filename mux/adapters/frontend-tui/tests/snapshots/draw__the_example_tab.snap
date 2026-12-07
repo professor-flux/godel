@@ -43,6 +43,6 @@ expression: "shown(&model, 42, 120)"
 "                       │                                                               │                                "
 "                       │                                                               │                                "
 "                       │                                                               │                                "
-" Ctrl+Space  menu  w  project  a  session  s  process  l  rename  p  panel  f  fold  c  close  t  tab  n z m r e j q    "
+" Ctrl+Space  menu  a  session  Space  find  :  commands  ?  keys                                                        "
 
 cursor: 27,2

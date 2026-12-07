@@ -25,6 +25,6 @@ expression: "shown(&model, 24, 40)"
 "                       │                "
 "                       │                "
 "                       │                "
-" Ctrl+Space  menu  w a s l p f c t n z m"
+" Ctrl+Space  menu  a  session           "
 
 cursor: 28,2

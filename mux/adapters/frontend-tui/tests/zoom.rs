@@ -2,7 +2,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use mux::{Area, View};
-use mux_frontend_tui::logic::chrome::{Spot, foot, spot, tab_label, tabs};
+use mux_frontend_tui::logic::chrome::{COMMANDS, Spot, guide_items, spot, tab_label, tabs};
 use mux_frontend_tui::{Effect, Input, Mode, Model, Op, PREFIX, TermSize, step};
 use std::num::NonZeroU16;
 use wire::Path;
@@ -217,24 +217,17 @@ fn a_zoomed_tab_is_marked_and_keeps_its_zoom() {
 }
 
 #[test]
-fn zoom_is_a_menu_key_and_its_foot_item_is_clicked() {
-    let wide = TermSize {
-        rows: ROWS,
-        cols: 200,
-    };
-    let model = feed(two_panes(), [Input::Resized(wide)]);
-    let item = foot(&model, 200)
-        .into_iter()
-        .find(|p| p.item.key == "z")
-        .expect("z is at the foot");
-    assert_eq!(item.item.does, "zoom");
-    let (model, _) = step(model, press(item.x + 1, ROWS - 1));
+fn zoom_is_a_menu_key_and_its_guide_item_is_clicked() {
+    let model = feed(two_panes(), [Input::Key(PREFIX)]);
+    let (cell, _) = (guide_items(&model).into_iter())
+        .find(|(_, key)| *key == 'z')
+        .expect("z is on the guide");
+    let (model, _) = step(model, press(cell.x + 1, cell.y));
     assert_eq!(drawn(&model).len(), 1);
     // The menu's arrows reach it too.
     let model = feed(two_panes(), [Input::Key(PREFIX)]);
-    let at = foot(&model, COLS)
-        .iter()
-        .position(|p| p.item.key == "z")
+    let at = (COMMANDS.iter())
+        .position(|c| c.key == 'z')
         .expect("z is in the menu");
     let mut model = model;
     for _ in 0..at {

@@ -18,13 +18,17 @@ use workspaces::{
     Refused, Size, Status,
 };
 
-use super::chrome::{FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot};
+use super::chrome::{
+    self, FormSpot, MENU_ITEMS, PanelLine, Press, Spot, panel_rows, screen_top, spot,
+};
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::form::{self, FormField, Outcome};
+use super::menu::{self, Do, Target};
 use super::model::{
     Agent, Claim, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState,
     Reply, Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
 };
+use super::palette::{self, Entry, PaletteKind};
 
 /// godel's own words: the parts' names and its commands', which no view takes.
 const PARTS: [&str; 10] = [
@@ -102,7 +106,15 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         }
         Input::Mouse(mouse) => on_mouse(&mut model, mouse, &mut fx),
         Input::Paste(text) => on_paste(&mut model, &text, &mut fx),
-        Input::Resized(size) => model.size = size,
+        Input::Resized(size) => {
+            model.size = size;
+            // The sheet scrolls no further than its end on the new size.
+            if let Mode::Help { scroll } = model.mode {
+                model.mode = Mode::Help {
+                    scroll: scroll.min(chrome::help_last(&model)),
+                };
+            }
+        }
         Input::Output(path, output) => {
             lays_out = false;
             on_output(&mut model, &path, output);
@@ -174,6 +186,11 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
                 other => other,
             };
         }
+        Input::Drew => {
+            // Nothing changes on screen, so nothing is drawn again.
+            drew(&mut model);
+            return (model, fx);
+        }
         Input::Tick(now) => {
             model.now = now;
             on_tick(&mut model, now, &mut fx);
@@ -205,6 +222,18 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     fx.push(Effect::Draw);
     wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// Notes what the frame just drawn shows in a box open: the palette's
+/// entries and the menu's items, each on its row, for a click to read.
+fn drew(model: &mut Model) {
+    let palette = chrome::palette_drawn(model);
+    let menu = chrome::menu_drawn(model);
+    match &mut model.mode {
+        Mode::Palette(open) => open.drawn = palette,
+        Mode::Menu(open) => open.drawn = menu,
+        _ => {}
+    }
 }
 
 /// Drops the claims of the makes and starts the tree now shows, which hold
@@ -428,6 +457,18 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
             }
             _ => model.mode = Mode::Line(field, text),
         },
+        // The prefix is no key of a box over the view.
+        Mode::Palette(open) if is_prefix(&key) => model.mode = Mode::Palette(open),
+        Mode::Palette(open) => {
+            let outcome = palette::key(model, open, &key);
+            palette_done(model, outcome, fx);
+        }
+        Mode::Help { scroll } => in_help(model, scroll, &key),
+        Mode::Menu(menu) if is_prefix(&key) => model.mode = Mode::Menu(menu),
+        Mode::Menu(menu) => {
+            let outcome = menu::key(model, menu, &key);
+            menu_done(model, outcome, fx);
+        }
         Mode::Confirm(list) => {
             if key.code == KeyCode::Char('y')
                 && key.modifiers == KeyModifiers::NONE
@@ -442,6 +483,130 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
 fn open_menu(model: &mut Model) {
     model.menu = 0;
     model.mode = Mode::Prefix;
+}
+
+/// What a key or a click in a palette left: it stays open, is cancelled,
+/// or what it picked is gone to or run.
+fn palette_done(model: &mut Model, outcome: palette::Outcome, fx: &mut Vec<Effect>) {
+    match outcome {
+        palette::Outcome::Open(open) => model.mode = Mode::Palette(open),
+        palette::Outcome::Closed => model.mode = Mode::Work,
+        palette::Outcome::Run(Entry::Place(path)) => choose_row(model, path, fx),
+        palette::Outcome::Run(Entry::Command(c)) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
+    }
+}
+
+/// A key on the keys sheet: the arrows scroll it, as far as its ends, and
+/// Esc, `q` or `?` close it; the prefix and every other key are dropped.
+fn in_help(model: &mut Model, scroll: u16, key: &KeyEvent) {
+    model.mode = match key.code {
+        KeyCode::Esc | KeyCode::Char('q' | '?') => Mode::Work,
+        KeyCode::Up => Mode::Help {
+            scroll: scroll.saturating_sub(1),
+        },
+        KeyCode::Down => Mode::Help {
+            scroll: scroll.saturating_add(1).min(chrome::help_last(model)),
+        },
+        _ => Mode::Help { scroll },
+    };
+}
+
+/// Whether a box over the view is open: Ctrl+Space is no key of it, and a
+/// press outside it closes it.
+fn overlay_open(model: &Model) -> bool {
+    matches!(
+        model.mode,
+        Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_)
+    )
+}
+
+/// Whether `at` is on the box over the view.
+fn on_overlay(at: &Spot) -> bool {
+    matches!(
+        at,
+        Spot::Palette(_) | Spot::PaletteBox | Spot::HelpBox | Spot::Menu(_) | Spot::MenuBox
+    )
+}
+
+/// What a key or a click in a menu left: it stays open, is closed, or its
+/// item runs.
+fn menu_done(model: &mut Model, outcome: menu::Outcome, fx: &mut Vec<Effect>) {
+    match outcome {
+        menu::Outcome::Open(open) => model.mode = Mode::Menu(open),
+        menu::Outcome::Closed => model.mode = Mode::Work,
+        menu::Outcome::Run(target, does) => {
+            model.mode = Mode::Work;
+            run_menu(model, target, does, fx);
+        }
+    }
+}
+
+/// What a right click at `at` opens a menu on: a panel row, a tab, a
+/// float's border, a pane whose process does not ask for this press, or
+/// the panel below its rows; nothing while a mode waits, sizes or the mouse
+/// grips something.
+fn menu_target(model: &Model, at: &Spot, mouse: &MouseEvent) -> Option<Target> {
+    let plain = matches!(model.mode, Mode::Work | Mode::Prefix | Mode::InPanel);
+    if !plain || model.grip.is_some() {
+        return None;
+    }
+    match at {
+        Spot::Row(path) | Spot::Fold(path) => Some(Target::Row(path.clone())),
+        Spot::Tab(tab) => Some(Target::Tab(tab.clone())),
+        Spot::Border(path) => Some(Target::Pane(path.clone())),
+        Spot::Pane(path) if !asks(model, path, mouse) => Some(Target::Pane(path.clone())),
+        Spot::PanelSpace => Some(Target::Panel),
+        _ => None,
+    }
+}
+
+/// An item of a menu run on what it was opened on, as its key does: a
+/// pane's on that pane, given focus first, and a row's on that row,
+/// selected first.
+fn run_menu(model: &mut Model, target: Target, does: Do, fx: &mut Vec<Effect>) {
+    if let (Target::Pane(pane), Some(tab)) = (&target, model.shown.clone()) {
+        model.focus.insert(tab, pane.clone());
+    }
+    // A row's item selects the row, as a click on it does.
+    if let Target::Row(row) = &target
+        && let Some(selected) = model.rows().iter().position(|p| p == row)
+    {
+        model.panel.selected = selected;
+    }
+    let tab = model.shown.clone();
+    match (does, target) {
+        (Do::Open, Target::Row(row)) => choose_row(model, row, fx),
+        (Do::Rename, Target::Row(path) | Target::Tab(path) | Target::Pane(path))
+            if !path.is_root() =>
+        {
+            ask_rename(model, path);
+        }
+        (Do::NewSession, Target::Row(project)) => {
+            model.mode = Mode::Form(form::session_form(model, project));
+        }
+        (Do::Fold, Target::Row(row)) => toggle_fold(model, row),
+        (Do::End, Target::Row(path) | Target::Pane(path)) => confirm_end(model, &path),
+        (Do::CloseTab, Target::Tab(tab)) => fx.push(Effect::Call(Op::Close(tab))),
+        (Do::Zoom, Target::Pane(_)) => action(model, 'z', fx),
+        (Do::RunAgain, Target::Pane(_)) => action(model, 'r', fx),
+        (Do::FloatOrTile, Target::Pane(pane)) => {
+            if let Some(tab) = tab {
+                model.zoomed.remove(&tab);
+                float_or_tile(model, &tab, &pane, fx);
+            }
+        }
+        (Do::Hide, Target::Pane(pane)) => {
+            if let Some(tab) = tab {
+                model.zoomed.remove(&tab);
+                hide_pane(model, &tab, &pane, fx);
+            }
+        }
+        (Do::NewProject, _) => action(model, 'w', fx),
+        _ => {}
+    }
 }
 
 /// A key in the menu: the arrows walk it and Enter does the item they are on,
@@ -462,7 +627,10 @@ fn in_menu(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
                 action(model, c, fx);
             }
         }
-        KeyCode::Char(c) if key.modifiers == KeyModifiers::NONE => action(model, c, fx),
+        // Shift, as a terminal may report it with `:` or `?`.
+        KeyCode::Char(c) if !key.modifiers.intersects(!KeyModifiers::SHIFT) => {
+            action(model, c, fx);
+        }
         _ => {}
     }
 }
@@ -525,12 +693,29 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
     let waiting = matches!(
         model.mode,
         Mode::Line(..) | Mode::Confirm(_) | Mode::Form(_)
-    );
+    ) || overlay_open(model);
     match mouse.kind {
         MouseEventKind::Down(button) => {
             // Read from the frame the user clicked, which an error may have
             // laid out.
             let at = spot(model, mouse.column, mouse.row);
+            // A press outside a box over the view closes it; the left
+            // button's does only that, another's is then what it is.
+            if overlay_open(model) && !on_overlay(&at) {
+                model.mode = Mode::Work;
+                if button == MouseButton::Left {
+                    return;
+                }
+            }
+            if button == MouseButton::Right
+                && let Some(target) = menu_target(model, &at, &mouse)
+            {
+                clear_error(model);
+                model.selection = None;
+                let at = (mouse.column, mouse.row);
+                model.mode = Mode::Menu(menu::open(model, target, at));
+                return;
+            }
             // Only the left button presses the frontend's own things, and
             // another leaves a drag to finish.
             if button != MouseButton::Left {
@@ -573,6 +758,23 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
                 model.grip = None;
             }
         }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            if let Mode::Help { scroll } = model.mode =>
+        {
+            let notch = u16::try_from(NOTCH).unwrap_or(u16::MAX);
+            let scroll = if mouse.kind == MouseEventKind::ScrollUp {
+                scroll.saturating_sub(notch)
+            } else {
+                scroll.saturating_add(notch).min(chrome::help_last(model))
+            };
+            model.mode = Mode::Help { scroll };
+        }
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if model.palette().is_some() => {
+            if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                let down = mouse.kind == MouseEventKind::ScrollDown;
+                model.mode = Mode::Palette(palette::scrolled(model, open, down, NOTCH));
+            }
+        }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if !waiting => {
             wheel(model, &mouse, fx);
         }
@@ -589,8 +791,30 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
     match at {
         Spot::Foot(press) => pressed(model, press, fx),
         Spot::Form(at) => form_click(model, at),
+        Spot::Palette(entry) => {
+            if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                let picked = palette::pick(open, entry);
+                let outcome = palette::enter(model, picked);
+                palette_done(model, outcome, fx);
+            }
+        }
+        Spot::PaletteBox | Spot::HelpBox | Spot::MenuBox => {}
+        Spot::Menu(does) => {
+            if let Mode::Menu(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                let outcome = menu::run(model, open, Some(does));
+                menu_done(model, outcome, fx);
+            }
+        }
+        Spot::Guide(c) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
         _ if matches!(model.mode, Mode::Form(_)) => model.mode = Mode::Work,
         _ if waiting => {}
+        Spot::Card(c) => {
+            model.mode = Mode::Work;
+            action(model, c, fx);
+        }
         Spot::Tab(tab) => {
             model.mode = Mode::Work;
             if model.shown.as_ref() != Some(&tab) {
@@ -652,7 +876,7 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
             model.grip = model.laid().map(|laid| Grip::Line(edge, laid));
         }
-        Spot::Nothing => {
+        Spot::Nothing | Spot::PanelSpace => {
             if matches!(model.mode, Mode::Prefix | Mode::InPanel) {
                 model.mode = Mode::Work;
             }
@@ -770,18 +994,26 @@ fn cell_at(model: &Model, path: &Path, mouse: &MouseEvent) -> Option<(u16, u16)>
     Some((row, (col - area.col).min(cols.get() - 1)))
 }
 
+/// Whether the process at `path` is running and asked for reports of the
+/// mouse of this kind.
+fn asks(model: &Model, path: &Path, mouse: &MouseEvent) -> bool {
+    model.screens.get(path).is_some_and(|pane| {
+        let live = matches!(pane.state, PaneState::Live | PaneState::Stale);
+        live && asks_for(pane.parser.screen().mouse_protocol_mode(), mouse.kind)
+    })
+}
+
 /// Reports the mouse to the process at `path`, if it is running and asked for
 /// such reports; whether it asked for reports of this kind.
 fn report(model: &Model, path: &Path, mouse: &MouseEvent, fx: &mut Vec<Effect>) -> bool {
+    if !asks(model, path, mouse) {
+        return false;
+    }
     let Some(pane) = model.screens.get(path) else {
         return false;
     };
     let screen = pane.parser.screen();
     let mode = screen.mouse_protocol_mode();
-    let live = matches!(pane.state, PaneState::Live | PaneState::Stale);
-    if !live || !asks_for(mode, mouse.kind) {
-        return false;
-    }
     let bytes = cell_at(model, path, mouse)
         .and_then(|cell| encode_mouse(mouse, cell, mode, screen.mouse_protocol_encoding()));
     if let Some(bytes) = bytes {
@@ -936,19 +1168,8 @@ fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
         (KeyCode::Esc, _, _) => model.mode = Mode::Work,
         (KeyCode::Char('r'), Some(_), _) => model.mode = Mode::Resize,
         (KeyCode::Char('d'), Some(tab), _) => arrange(model, &tab, None, fx),
-        (KeyCode::Char('h'), Some(tab), Some(focus)) => {
-            let hidden = hide(&current(model, &tab), &focus);
-            arrange(model, &tab, Some(hidden), fx);
-        }
-        (KeyCode::Char('f'), Some(tab), Some(focus)) => {
-            let from = current(model, &tab);
-            let changed = if floats(&from, &focus) {
-                tile(&from, &focus)
-            } else {
-                float(&from, &focus, model.area())
-            };
-            arrange(model, &tab, Some(changed), fx);
-        }
+        (KeyCode::Char('h'), Some(tab), Some(focus)) => hide_pane(model, &tab, &focus, fx),
+        (KeyCode::Char('f'), Some(tab), Some(focus)) => float_or_tile(model, &tab, &focus, fx),
         (code, Some(tab), Some(focus)) => {
             if let Some(direction) = direction(code) {
                 let from = current(model, &tab);
@@ -964,6 +1185,23 @@ fn in_arrange(model: &mut Model, key: &KeyEvent, fx: &mut Vec<Effect>) {
         }
         _ => {}
     }
+}
+
+/// Hides `pane` in `tab`.
+fn hide_pane(model: &mut Model, tab: &Path, pane: &Path, fx: &mut Vec<Effect>) {
+    let hidden = hide(&current(model, tab), pane);
+    arrange(model, tab, Some(hidden), fx);
+}
+
+/// Floats `pane` in `tab`, or tiles it again if it floats.
+fn float_or_tile(model: &mut Model, tab: &Path, pane: &Path, fx: &mut Vec<Effect>) {
+    let from = current(model, tab);
+    let changed = if floats(&from, pane) {
+        tile(&from, pane)
+    } else {
+        float(&from, pane, model.area())
+    };
+    arrange(model, tab, Some(changed), fx);
 }
 
 /// A key in resize mode: the arrows size the process in focus, Enter and Esc
@@ -1053,8 +1291,14 @@ fn ask_rename(model: &mut Model, path: Path) {
 }
 
 /// An action: the letter of a menu item, pressed or clicked. Any letter it
-/// does not bind cancels.
+/// does not bind cancels; a command that would do nothing does nothing but
+/// say why, as [`chrome::why_not`] does.
 fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
+    // A command that would do nothing says why, however it was asked for.
+    if let Some(why) = chrome::command_of(c).and_then(|command| chrome::why_not(model, command)) {
+        model.error = Some(why.to_string());
+        return;
+    }
     let shown = model.shown.clone();
     let focus = model.focus().cloned();
     match (c, shown, focus) {
@@ -1065,6 +1309,9 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
                 model.error = Some("a session goes in a project: show its tab, or make one".into());
             }
         },
+        (' ', _, _) => model.mode = Mode::Palette(palette::open(model, PaletteKind::GoTo)),
+        (':', _, _) => model.mode = Mode::Palette(palette::open(model, PaletteKind::Commands)),
+        ('?', _, _) => model.mode = Mode::Help { scroll: 0 },
         ('p', _, _) => enter_panel(model),
         ('f', _, _) => model.panel.shown = !model.panel.shown,
         ('c', Some(tab), _) => fx.push(Effect::Call(Op::Close(tab))),
@@ -1272,6 +1519,11 @@ fn on_paste(model: &mut Model, text: &str, fx: &mut Vec<Effect>) {
         Mode::Form(_) => {
             if let Mode::Form(open) = std::mem::replace(&mut model.mode, Mode::Work) {
                 model.mode = Mode::Form(form::paste(model, open, text));
+            }
+        }
+        Mode::Palette(_) => {
+            if let Mode::Palette(open) = std::mem::replace(&mut model.mode, Mode::Work) {
+                model.mode = Mode::Palette(palette::paste(model, open, text));
             }
         }
         Mode::Line(_, line) => line.extend(text.chars().filter(|c| !c.is_control())),
