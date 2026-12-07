@@ -121,6 +121,19 @@ fn the_plugin_is_known_by_its_manifest() {
     assert!(agy::is_installed(agy::MANIFEST));
     assert!(!agy::is_installed("{\"name\": \"godel\"}"));
     assert!(!agy::is_installed("not json"));
+    // Known by its name and the description's mark, whatever else an older
+    // godel wrote after it.
+    let older =
+        r#"{"name": "godel", "description": "godel: written by `godel install agy`; once"}"#;
+    assert!(agy::is_installed(older));
+    let renamed = r#"{"name": "mine", "description": "godel: written by `godel install agy`"}"#;
+    assert!(!agy::is_installed(renamed));
+    // A hooks.json holding only godel's named hook is godel's.
+    assert!(agy::is_godels_hooks(&agy::hooks_text("/old/godel")));
+    assert!(agy::is_godels_hooks("{\"godel\": {}}"));
+    assert!(!agy::is_godels_hooks("{\"godel\": {}, \"mine\": {}}"));
+    assert!(!agy::is_godels_hooks("{\"mine\": {}}"));
+    assert!(!agy::is_godels_hooks("not json"));
 }
 
 #[test]

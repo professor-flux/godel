@@ -797,7 +797,20 @@ pub fn edit_agy(dir: &Path, edit: Edit, exe: &str) -> Result<bool, String> {
             ));
         }
         Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // With no manifest, a hooks.json there must be godel's alone.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::read_to_string(&hooks) {
+                Ok(text) if !bridge::agy::is_godels_hooks(&text) => {
+                    return Err(format!(
+                        "{} is not godel's hooks, and is left as it is",
+                        hooks.display()
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{} cannot be read: {e}", hooks.display())),
+            }
+        }
         Err(e) => return Err(format!("{} cannot be read: {e}", manifest.display())),
     }
     let mut changed = false;

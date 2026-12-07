@@ -670,15 +670,19 @@ godel bridge agy [arg…]        exec agy [--conversation <id>] --settings <line
 agy loads every plugin in `~/.gemini/config/plugins` in every run. godel's
 folder is `godel`; its `plugin.json` is `{name, version, description}`, the
 description `godel: written by \`godel install agy\`; \`godel install agy
---remove\` deletes it`, which marks the folder godel's. Its `hooks.json` holds
+--remove\` deletes it`. A manifest named `godel` whose description begins
+`godel: written by \`godel install agy\`` marks the folder godel's, whatever
+build wrote the rest, so an install replaces an older one. Its `hooks.json` holds
 one named hook, `godel`, running `<godel> bridge hook --by-id agy`, with
 `timeout` 5, in seconds, as agy's shipped `hooks.md` gives a handler's
 `timeout`, at each event below; a tool's event matches every tool (`*`).
 Each file is written whole to a hidden name, synced and renamed over its place,
 `hooks.json` before `plugin.json`, which makes the folder a plugin, so agy never
 loads half of one; an install changes nothing where both are as it would write
-them. A `plugin.json` without that description is someone else's: install and
-`--remove` both refuse it, with one line and exit 2, and leave the folder.
+them. A `plugin.json` without that mark is someone else's, and so is a
+`hooks.json` with no `plugin.json` beside it that holds anything but the hook
+named `godel`: install and `--remove` both refuse either, with one line and
+exit 2, and leave the folder.
 `--remove` deletes `plugin.json`, then `hooks.json`, then the folder if nothing
 else is in it.
 
@@ -1097,7 +1101,7 @@ stays one page.
 | **The agy hook always prints one object** | agy reading no output, or half of one, as a failed hook | `what_the_hook_prints_for_agy_is_always_one_object`, `an_agy_hook_outside_godel_prints_an_empty_object` |
 | **agy's line publishes its usage, and a waiting tool reads `Waiting` until answered** | an agy session with no cost or context shown, one waiting on the user that reads `Working`, one answered that reads `Waiting`, or a line read as another conversation's | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `a_confirmation_no_longer_pending_works_again`, `agy_hooks_carry_the_conversation_id_and_its_line_the_session_id`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
 | **agy's status line is godel's only in a session, and the user's file is never written** | the user's agy settings rewritten, or their line lost | `the_launch_settings_put_godels_line_in_front_of_the_users`, `the_agy_launcher_shows_the_users_line_outside_godel`, `args_that_set_settings_are_left_alone` |
-| **`godel install agy` is atomic, godel's own, and reversible** | half a plugin loaded by agy, someone else's `godel` plugin replaced or deleted, or a user's file in the folder removed | `install_agy_writes_and_removes_the_plugin`, `an_agy_plugin_folder_that_is_not_godels_is_never_replaced_or_removed`, `a_file_the_user_put_in_the_agy_plugin_folder_stays`, `the_plugin_is_known_by_its_manifest` |
+| **`godel install agy` is atomic, godel's own, and reversible** | half a plugin loaded by agy, someone else's `godel` plugin or lone `hooks.json` replaced or deleted, an older godel's plugin left in place, or a user's file in the folder removed | `install_agy_writes_and_removes_the_plugin`, `the_agy_plugin_is_marked_last_and_unmarked_first`, `an_agy_plugin_folder_that_is_not_godels_is_never_replaced_or_removed`, `a_hooks_json_that_is_not_godels_is_never_replaced_or_removed`, `an_older_godel_plugin_for_agy_is_upgraded`, `a_file_the_user_put_in_the_agy_plugin_folder_stays`, `the_plugin_is_known_by_its_manifest` |
 | **The agy plugin runs this godel by id** | a plugin that runs another godel or reads `GODEL_PATH` | `the_hooks_run_this_godel_by_id_for_every_event` |
 | **`agy` runs the agent, unchanged outside godel** | a session that does not start, or plain `agy` changed | `agy_runs_unchanged_outside_godel`, `a_missing_agy_exits_127`, `agy_says_when_godels_plugin_is_not_installed` |
 

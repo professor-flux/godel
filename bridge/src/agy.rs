@@ -100,15 +100,30 @@ pub fn hooks_text(program: &str) -> String {
     serde_json::to_string_pretty(&hooks(program)).unwrap_or_default() + "\n"
 }
 
-/// Whether `text` is a `plugin.json` `godel install agy` wrote.
+/// What every `plugin.json` `godel install agy` writes begins its
+/// description with, whatever the build.
+const MARK: &str = "godel: written by `godel install agy`";
+
+/// Whether `text` is a `plugin.json` `godel install agy` wrote: named
+/// `godel`, its description beginning with the mark.
 pub fn is_installed(text: &str) -> bool {
-    let (Ok(found), Ok(ours)) = (
-        serde_json::from_str::<Value>(text),
-        serde_json::from_str::<Value>(MANIFEST),
-    ) else {
+    let Ok(found) = serde_json::from_str::<Value>(text) else {
         return false;
     };
-    found.get("description").is_some() && found.get("description") == ours.get("description")
+    found.get("name").and_then(Value::as_str) == Some(PLUGIN)
+        && found
+            .get("description")
+            .and_then(Value::as_str)
+            .is_some_and(|description| description.starts_with(MARK))
+}
+
+/// Whether `text` is a `hooks.json` of godel's: an object holding only the
+/// hook named `godel`.
+pub fn is_godels_hooks(text: &str) -> bool {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|hooks| hooks.as_object().cloned())
+        .is_some_and(|hooks| hooks.len() == 1 && hooks.contains_key(PLUGIN))
 }
 
 /// The moment in an agy hook's input; none for another event, or a
