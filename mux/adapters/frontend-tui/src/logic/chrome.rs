@@ -929,13 +929,17 @@ fn says_not_found(model: &Model) -> bool {
 /// Each agent on the agents row, with its first column and its columns,
 /// two blanks between them.
 pub fn agent_spans(model: &Model) -> Vec<(Agent, u16, u16)> {
+    // Cut to the box: an agent past its edge is not drawn, and one at the
+    // edge only as far as it.
+    let inside = form_rect(model).right().saturating_sub(1);
     let mut x = form_text_x(model);
     (Agent::all().into_iter())
-        .map(|agent| {
+        .filter_map(|agent| {
             let cols = width(&agent_text(model, agent));
             let at = x;
             x = x.saturating_add(cols).saturating_add(2);
-            (agent, at, cols)
+            let room = inside.saturating_sub(at);
+            (room > 0).then_some((agent, at, cols.min(room)))
         })
         .collect()
 }
