@@ -288,6 +288,20 @@ pub const CONFIRM_ITEMS: &[Item] = &[
     item("y", "end", Press::Key(KeyCode::Char('y'))),
     item("other", "cancels", Press::Key(KeyCode::Esc)),
 ];
+/// The keys of a palette, which its box names on its border.
+pub const PALETTE_ITEMS: &[Item] = &[
+    item("\u{2191}\u{2193}", "pick", Press::Nothing),
+    item("Enter", "go or run", Press::Nothing),
+    item(">", "commands, typed first", Press::Nothing),
+    item("Esc", "cancel", Press::Nothing),
+];
+/// The keys of the keys sheet, which its box names on its border.
+pub const HELP_ITEMS: &[Item] = &[
+    item("\u{2191}\u{2193}", "scroll", Press::Nothing),
+    item("Esc q ?", "close", Press::Nothing),
+];
+/// What the mouse does beyond a click.
+pub const MOUSE_ITEMS: &[Item] = &[item("right-click", "what it can do", Press::Nothing)];
 
 /// A foot item where it lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1200,17 +1214,21 @@ pub const GROUPS: [Group; 4] = [Group::Make, Group::GoTo, Group::Pane, Group::Vi
 pub fn help_lines() -> Vec<(String, String)> {
     let mut lines: Vec<(String, String)> = Vec::new();
     let row = |key: &str, words: &str| (key.to_string(), words.to_string());
+    // A key named twice in one section, as the two forms share some, is
+    // listed once there; another section lists it again.
     let section = |lines: &mut Vec<(String, String)>, heading: &str, items: &[Item]| {
         if !lines.is_empty() {
             lines.push(row("", ""));
         }
         lines.push(row(heading, ""));
+        let mut listed: Vec<(String, String)> = Vec::new();
         for item in items {
             let line = row(item.key, item.does);
-            if !lines.contains(&line) {
-                lines.push(line);
+            if !listed.contains(&line) {
+                listed.push(line);
             }
         }
+        lines.extend(listed);
     };
     let needed: Vec<Item> = WORK_ITEMS.iter().filter(|i| !i.optional).copied().collect();
     section(&mut lines, "while working", &needed);
@@ -1228,6 +1246,9 @@ pub fn help_lines() -> Vec<(String, String)> {
     let form: Vec<Item> = [SESSION_FORM_ITEMS, PROJECT_FORM_ITEMS].concat();
     section(&mut lines, "the form", &form);
     section(&mut lines, "a confirmation", CONFIRM_ITEMS);
+    section(&mut lines, "a palette", PALETTE_ITEMS);
+    section(&mut lines, "the keys sheet", HELP_ITEMS);
+    section(&mut lines, "the mouse", MOUSE_ITEMS);
     lines
 }
 

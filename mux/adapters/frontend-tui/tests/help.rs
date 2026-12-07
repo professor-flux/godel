@@ -3,9 +3,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use mux_frontend_tui::logic::chrome::{
-    ARRANGE_ITEMS, COMMANDS, CONFIRM_ITEMS, Item, LINE_ITEMS, MENU_FOOT_ITEMS, MENU_ITEMS,
-    PANEL_ITEMS, PROJECT_FORM_ITEMS, RESIZE_ITEMS, SESSION_FORM_ITEMS, WORK_ITEMS, help_lines,
-    help_rect, key_name,
+    ARRANGE_ITEMS, COMMANDS, CONFIRM_ITEMS, HELP_ITEMS, Item, LINE_ITEMS, MENU_FOOT_ITEMS,
+    MENU_ITEMS, MOUSE_ITEMS, PALETTE_ITEMS, PANEL_ITEMS, PROJECT_FORM_ITEMS, RESIZE_ITEMS,
+    SESSION_FORM_ITEMS, WORK_ITEMS, help_lines, help_rect, key_name,
 };
 use mux_frontend_tui::{Effect, Input, Mode, Model, PREFIX, TermSize, draw, start, step};
 use ratatui::Terminal;
@@ -100,7 +100,10 @@ fn scroll(model: &Model) -> u16 {
 fn the_help_holds_every_key_of_every_mode() {
     let lines = help_lines();
     let holds = |key: &str, words: &str| lines.iter().any(|(k, w)| k == key && w == words);
-    let lists: [(&str, &[Item]); 10] = [
+    let lists: [(&str, &[Item]); 13] = [
+        ("palette", PALETTE_ITEMS),
+        ("sheet", HELP_ITEMS),
+        ("mouse", MOUSE_ITEMS),
         ("work", WORK_ITEMS),
         ("menu", MENU_ITEMS),
         ("menu foot", MENU_FOOT_ITEMS),
@@ -139,9 +142,49 @@ fn the_help_holds_every_key_of_every_mode() {
             "resize",
             "a line",
             "the form",
-            "a confirmation"
+            "a confirmation",
+            "a palette",
+            "the keys sheet",
+            "the mouse"
         ]
     );
+}
+
+/// Each section holds every key of its list, however many sections before
+/// it name the same key with the same words.
+#[test]
+fn each_section_holds_every_key_of_its_list() {
+    let lines = help_lines();
+    let needed: Vec<Item> = WORK_ITEMS.iter().filter(|i| !i.optional).copied().collect();
+    let form: Vec<Item> = [SESSION_FORM_ITEMS, PROJECT_FORM_ITEMS].concat();
+    let sections: [(&str, &[Item]); 11] = [
+        ("while working", &needed),
+        ("menu", MENU_FOOT_ITEMS),
+        ("panel", PANEL_ITEMS),
+        ("arrange", ARRANGE_ITEMS),
+        ("resize", RESIZE_ITEMS),
+        ("a line", LINE_ITEMS),
+        ("the form", &form),
+        ("a confirmation", CONFIRM_ITEMS),
+        ("a palette", PALETTE_ITEMS),
+        ("the keys sheet", HELP_ITEMS),
+        ("the mouse", MOUSE_ITEMS),
+    ];
+    for (heading, items) in sections {
+        let start = (lines.iter())
+            .position(|(k, w)| k == heading && w.is_empty())
+            .unwrap_or_else(|| panic!("no heading {heading}"));
+        let end = (lines.iter().enumerate().skip(start + 1))
+            .find(|(_, (k, w))| w.is_empty() && !k.is_empty())
+            .map_or(lines.len(), |(at, _)| at);
+        let under = &lines[start + 1..end];
+        for item in items {
+            assert!(
+                under.iter().any(|(k, w)| k == item.key && w == item.does),
+                "{heading}: {item:?} not in {under:?}"
+            );
+        }
+    }
 }
 
 #[test]
