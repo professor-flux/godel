@@ -85,9 +85,9 @@ pub enum Handover {
         folder: String,
     },
     /// pi's start from a `new`, which says the id its previous conversation
-    /// held, and agy's start, which says the id its launcher had the session
-    /// own, as agy draws a conversation's id itself: the session that id
-    /// names takes the new one in its place.
+    /// held, and agy's first moment, which says the token its launcher had the
+    /// session own, as agy draws a conversation's id itself: the session that
+    /// id names takes the new one in its place, and the old names nothing.
     Renames {
         /// The id the session was under.
         from: String,
@@ -115,7 +115,7 @@ pub fn handover(agent: &str, input: &Value) -> Option<Handover> {
             "SessionStart" if anew(field("source")) => takes(),
             _ => None,
         },
-        AGY if field("hookEventName") == Some("SessionStart")
+        AGY if field("hookEventName").is_some()
             && field("rootConversationId")
                 .is_none_or(|root| field("conversationId") == Some(root)) =>
         {

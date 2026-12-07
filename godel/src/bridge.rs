@@ -332,17 +332,20 @@ fn for_codex(args: &[String]) -> bool {
     args.first().is_some_and(|agent| agent == codex::AGENT)
 }
 
-/// Becomes agy, unchanged outside a session. Inside one, with godel's plugin
-/// installed, it has the session own an id and hands agy that id in
-/// [`agy::HANDED`]: the kept conversation's, which it resumes, or one it draws,
-/// which no conversation has. agy draws a new conversation's id itself, and
-/// the start of a conversation no session owns, carrying the id handed, renames
-/// the session to it. Without the plugin it says so and registers nothing. It
-/// gives agy godel's status line for this run only, unless the arguments give
+/// Becomes agy, unchanged outside a session but for a token it inherited,
+/// which it never passes on. Inside one, with godel's plugin installed, it
+/// resumes the kept conversation, if any, and has the session own a token of
+/// this launch alone, one it draws, which no conversation has, handed to agy
+/// in [`agy::HANDED`]: the first moment of agy's conversation, carrying it,
+/// renames the session to that conversation, so the token names nothing
+/// after it. Without the plugin it says so and registers nothing. It gives
+/// agy godel's status line for this run only, unless the arguments give
 /// settings of their own. Arguments that name a conversation of their own, or
 /// a subcommand, are left alone and nothing is registered.
 pub async fn agy(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(AGY);
+    // A token inherited from an agy above is that launch's, not this one's.
+    agent.env_remove(agy::HANDED);
     if let Some(session) = session() {
         detach(&mut agent);
         // A subcommand runs no session of agy's: there is nothing to say.
@@ -361,13 +364,10 @@ pub async fn agy(args: &[String], build: Build) -> ExitCode {
                 None => None,
             };
             // agy starts afresh for an id it does not know, so a resume is not
-            // marked: its start renames the session from the kept id.
+            // marked: its first moment renames the session from the token,
+            // to the kept id or to agy's new one.
             agent.args(agy::resumes(args, kept.as_ref()));
-            let handed = match kept {
-                Some(kept) => Ok(kept.id().to_owned()),
-                None => uuid_v4(),
-            };
-            match handed {
+            match uuid_v4() {
                 Ok(id) if installed => {
                     if register(&session, AGY, &id, build).await {
                         agent.env(agy::HANDED, &id);

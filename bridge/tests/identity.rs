@@ -236,8 +236,18 @@ fn an_agy_start_renames_the_id_its_launcher_handed() {
     let sub = json!({"hookEventName": "SessionStart", "conversationId": "s",
                      "rootConversationId": "a1", "handed": "x1"});
     assert_eq!(handover("agy", &sub), None);
+    // A resumed conversation may send no start: its first moment of any kind
+    // renames.
     for event in ["PreInvocation", "PostToolUse", "Stop"] {
         let other = json!({"hookEventName": event, "conversationId": "a1", "handed": "x1"});
-        assert_eq!(handover("agy", &other), None, "{event}");
+        assert_eq!(
+            handover("agy", &other),
+            Some(Handover::Renames {
+                from: "x1".to_owned()
+            }),
+            "{event}"
+        );
     }
+    let no_event = json!({"conversationId": "a1", "handed": "x1"});
+    assert_eq!(handover("agy", &no_event), None);
 }

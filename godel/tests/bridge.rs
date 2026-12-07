@@ -3839,25 +3839,122 @@ fn a_reopened_agy_session_resumes_its_conversation_by_id() {
     assert_eq!(text_of(&launched.stderr), "");
     let (args, _) = home.agy_given();
     assert_eq!(args, ["--conversation", A1, "--settings", "SETTINGS"]);
-    assert_eq!(whose(&home, "agy", A1), json!(session));
-    // The kept id is the one handed, so a resume agy no longer knows, which
-    // it starts afresh under an id of its own, renames the session to it.
-    assert_eq!(home.agy_handed(), A1);
+    // agy is handed a token of this launch alone, never the kept id, which
+    // its first moment, a start or not, takes back.
+    let handed = home.agy_handed();
+    assert!(is_uuid_v4(&handed) && handed != A1, "{handed}");
+    assert_eq!(whose(&home, "agy", &handed), json!(session));
     // agy starts afresh for an id it does not know, so no resume is marked.
     assert_eq!(
         home.latest_in(&session, "conversation")["resuming"],
         json!(false)
     );
-    let forgotten = agy_hook("SessionStart", A2, &folder, &transcript);
-    agy_by_id(&home, Some(A1), &forgotten);
-    assert_eq!(whose(&home, "agy", A2), json!(session));
+    agy_by_id(
+        &home,
+        Some(&handed),
+        &agy_hook("PreInvocation", A1, &folder, &transcript),
+    );
+    assert_eq!(whose(&home, "agy", A1), json!(session));
+    assert_eq!(whose(&home, "agy", &handed), Value::Null);
+
+    // An agy the agent starts from its shell inherits the token, which is
+    // spent: its start leaves the session on its own conversation.
+    let child = agy_hook("SessionStart", A2, &folder, &transcript);
+    assert_eq!(agy_by_id(&home, Some(&handed), &child), "{}");
+    assert_eq!(whose(&home, "agy", A2), Value::Null);
+    assert_eq!(whose(&home, "agy", A1), json!(session));
 
     // A transcript with no message of agy's starts fresh.
     let empty = home.transcript_of("a2.jsonl", MESSAGE);
-    agy_by_id(&home, None, &agy_hook("PreInvocation", A2, &folder, &empty));
+    agy_by_id(&home, None, &agy_hook("PreInvocation", A1, &folder, &empty));
     assert!(home.agy(&bin, Some(&session), &[]).status.success());
     let (args, _) = home.agy_given();
     assert_eq!(args, ["--settings", "SETTINGS"]);
+}
+
+#[test]
+fn a_resume_agy_forgot_renames_the_session_to_agys_new_id() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "agy", A1);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    agy_by_id(
+        &home,
+        None,
+        &agy_hook("PreInvocation", A1, &folder, &transcript),
+    );
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let handed = home.agy_handed();
+    // agy no longer knows A1, and starts A2 in its place.
+    let start = agy_hook("SessionStart", A2, &folder, &transcript);
+    agy_by_id(&home, Some(&handed), &start);
+    assert_eq!(whose(&home, "agy", A2), json!(session));
+}
+
+#[test]
+fn a_new_or_resume_inside_a_resumed_agy_moves_nothing() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "agy", A1);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    agy_by_id(
+        &home,
+        None,
+        &agy_hook("PreInvocation", A1, &folder, &transcript),
+    );
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let handed = home.agy_handed();
+    // The resumed conversation's start takes the token back.
+    agy_by_id(
+        &home,
+        Some(&handed),
+        &agy_hook("SessionStart", A1, &folder, &transcript),
+    );
+    // A `/new` in the same agy starts A2 with the same token, now spent.
+    agy_by_id(
+        &home,
+        Some(&handed),
+        &agy_hook("SessionStart", A2, &folder, &transcript),
+    );
+    assert_eq!(whose(&home, "agy", A2), Value::Null);
+    assert_eq!(whose(&home, "agy", A1), json!(session));
+}
+
+#[test]
+fn a_nested_agy_launcher_drops_an_inherited_token() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    // As the agent's shell runs it: the token inherited, and a session or none.
+    for words in [&["--conversation", A2][..], &["plugin", "list"], &[]] {
+        for godel_path in [Some(session.as_str()), None] {
+            let mut command = home.command();
+            command
+                .args(["bridge", "agy"])
+                .args(words)
+                .env("PATH", &bin)
+                .env("GODEL_AGY_HANDED", "inherited");
+            if let Some(path) = godel_path {
+                command.env("GODEL_PATH", path);
+            }
+            assert!(command.output().unwrap().status.success());
+            assert_ne!(home.agy_handed(), "inherited", "{words:?} {godel_path:?}");
+        }
+    }
+    assert_eq!(whose(&home, "agy", A2), Value::Null);
 }
 
 #[test]
