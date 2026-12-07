@@ -184,10 +184,13 @@ pub fn is_message(line: &str) -> bool {
 /// Whether agy's arguments name a conversation of their own, or are no
 /// interactive run: a subcommand as their first word.
 pub fn names_agy(args: &[String]) -> bool {
-    named(args, &NAMED)
-        || args
-            .first()
-            .is_some_and(|first| SUBCOMMANDS.contains(&first.as_str()))
+    named(args, &NAMED) || runs_subcommand(args)
+}
+
+/// Whether agy's arguments begin with a subcommand, which runs no session.
+pub fn runs_subcommand(args: &[String]) -> bool {
+    args.first()
+        .is_some_and(|first| SUBCOMMANDS.contains(&first.as_str()))
 }
 
 /// The arguments that resume `conversation` in agy, unless `args` name one.

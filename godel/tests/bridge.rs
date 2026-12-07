@@ -4089,9 +4089,19 @@ fn a_conversation_agys_args_name_is_neither_handed_nor_registered() {
         assert!(launched.status.success(), "{launched:?}");
         let (given, _) = home.agy_given();
         assert_eq!(given, args, "{args:?}");
-        says_unregistered(&launched, "agy");
+        if args[0] == "plugin" {
+            // A subcommand is no session of agy's: nothing to say.
+            assert_eq!(text_of(&launched.stderr), "", "{args:?}");
+        } else {
+            says_unregistered(&launched, "agy");
+        }
         assert_eq!(home.agy_handed(), "none", "{args:?}");
     }
+    // Not even that the plugin is missing.
+    std::fs::remove_dir_all(home.dir.path().join("home/.gemini/config/plugins/godel")).unwrap();
+    let launched = home.agy(&bin, Some(&session), &["mcp", "list"]);
+    assert_eq!(text_of(&launched.stderr), "");
+    home.agy_installed();
     assert_eq!(whose(&home, "agy", A2), Value::Null);
 
     // Settings of the user's own are theirs: godel adds none, and the

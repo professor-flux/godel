@@ -715,7 +715,8 @@ draws. So, inside a session, `godel bridge agy` picks:
 |---|---|---|
 | one whose transcript holds a message | `--conversation <its id>` | owns the kept id, with `register`, and hands agy it |
 | none | no id | owns an id it draws, a UUID v4, and hands agy it |
-| arguments that name one (`--conversation`, `-r`, `--resume`, `--continue`, `-c`), or a subcommand first | the arguments alone | nothing registered or handed |
+| arguments that name one (`--conversation`, `-r`, `--resume`, `--continue`, `-c`) | the arguments alone | nothing registered or handed, and one stderr line says so |
+| a subcommand first (`plugin`, `mcp`, `conversations`, …), which runs no session | the arguments alone | nothing, and nothing said |
 
 The id the session owns is handed to agy in `GODEL_AGY_HANDED`, no agent's id
 variable, so the launcher's detach keeps it, and agy's hooks inherit it. The

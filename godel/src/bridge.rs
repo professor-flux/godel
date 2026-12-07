@@ -345,6 +345,12 @@ pub async fn agy(args: &[String], build: Build) -> ExitCode {
     let mut agent = Command::new(AGY);
     if let Some(session) = session() {
         detach(&mut agent);
+        // A subcommand runs no session of agy's: there is nothing to say.
+        if agy::runs_subcommand(args) {
+            let error = agent.args(args).exec();
+            eprintln!("{AGY} cannot be run: {error}");
+            return ExitCode::from(NOT_RUN);
+        }
         let installed = agy_plugin_installed();
         if !installed {
             eprintln!("{AGY_NOT_INSTALLED}");
