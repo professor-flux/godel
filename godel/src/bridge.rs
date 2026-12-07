@@ -135,14 +135,9 @@ pub async fn session_for(
             Session::new(names.take(&agent, &id, &folder).await.ok()??)
         }
         (Resolved::Unowned(_), Some(Handover::Renames { from })) => {
-            // The session that held the old id goes on under the new one.
-            let old = names.whose(&[(agent.to_owned(), from)]).await.ok()?;
-            let Resolved::Session(path) = identity::resolve(&old) else {
-                return None;
-            };
-            let session = Session::new(path)?;
-            names.own(&session, agent, &pair.1).await.ok()?;
-            Some(session)
+            // The session that held the old id goes on under the new one, in
+            // one call: of two moments carrying one old id, one alone wins.
+            Session::new(names.swap(agent, &from, &pair.1).await.ok()??)
         }
         (Resolved::Unowned(_) | Resolved::Refused(_) | Resolved::Root, _) => None,
     }

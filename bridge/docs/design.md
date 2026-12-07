@@ -730,7 +730,12 @@ conversation (`Renames`, as pi's `/new` does; see *The ids an agent
 carries*), a start or, where a resume sends none, any other. The session then
 owns the conversation's id in the token's place, so the token names nothing:
 it is spent, and a later start carrying it, as an agy started from the agent's
-shell or a `/new` inside the same agy, takes nothing. The token ties the
+shell or a `/new` inside the same agy, takes nothing. Spending it is one
+workspaces call, `swap`, so of two moments carrying one token exactly one
+renames the session and the other takes nothing. A token renames only while
+its session's process runs: a launch whose agy ended with no moment leaves its
+token unable to rename, and the kept conversation, untouched, is what the next
+launch resumes. The token ties the
 conversation to its own agy process, never to a folder: a moment with no
 `handed`, as a plain agy's, takes nothing, whatever session waits, and two
 sessions launched in one folder each keep their own. A later launch's token
@@ -817,8 +822,8 @@ session by its command's form:
 
 The `--by-id` form serves a hook that is the same in every session: where the
 input carries no id, workspaces owns none, or it does not answer, the hook
-prints nothing and exits 0. `bridge-names-workspaces` makes `whose` and `take`
-as `/`, and `own` and `hand` as the session, each within 1 s from connecting to
+prints nothing and exits 0. `bridge-names-workspaces` makes `whose`, `take` and
+`swap` as `/`, and `own` and `hand` as the session, each within 1 s from connecting to
 its answer; an id workspaces cannot read as an identity names no session. A
 `--by-id` hook is held to 2.5 s from its start, the `whose` and the moment's own
 calls together, and prints nothing past it, so it ends inside Codex's 3 s, which
@@ -856,16 +861,19 @@ after it keeps the conversation at the session's next prompt.
 
 pi's `/new` ends one session and starts another in the same process, so its
 extension sends `handed`, the id the process held before the switch, with the
-new id as `session`. For an id workspaces does not know, `Renames` has the
-session that old id names `own` the new one, which replaces the old and clears
-any handing, and the moment runs as that session. An old id workspaces does
-not know, a `handed` that is blank or equal to the new id, and any start that
+new id as `session`. For an id workspaces does not know, `Renames` has
+workspaces `swap` the old id for the new one on the session the old names,
+while its process runs, in one call, which replaces the old and clears any
+handing, and the moment runs as that session; of two moments carrying one old
+id, exactly one wins, and the other is told nothing. An old id workspaces does
+not know, or one of a session whose process has ended, a `handed` that is blank or equal to the new id, and any start that
 is not a `new` rename nothing, and the hook prints nothing. No `hand` or
 `take` is paired, as the one hook holds both ids. agy's first moment renames
 the same way, its old id the token `godel bridge agy` handed its process in
 `GODEL_AGY_HANDED`, which the hook adds to the input as `handed`; a moment
 whose `handed` is missing, blank or its own id renames nothing, and so does
-one whose token is spent, since it names no session.
+one whose token is spent, since it names no session, or whose launch has
+ended unspent, since its session's process no longer runs.
 
 ### The guide
 
@@ -1106,7 +1114,7 @@ stays one page.
 | **The exit publishes `Ended`** | a closed session reading `Working` forever | `the_plugin_forwards_every_moment` (`session_end` on cleanup) |
 | **Each agy event gives its moment** | an agy session whose status the hub never shows, a later model call read as a new prompt, or a subagent's moving it | `every_agy_event_gives_its_moment`, `a_subagents_moment_moves_nothing`, `every_event_the_hooks_name_is_read`, `agy_moments_reach_the_real_hub` |
 | **A new agy conversation goes on as its own session** | an agy session whose hooks never find it, since agy draws its id after it starts; a start taken by another session in the same folder, or by a plain agy; a lost start leaving the session untracked | `a_new_agy_session_is_renamed_by_the_id_its_launcher_handed`, `two_new_agy_sessions_in_one_folder_each_keep_their_own`, `a_relaunch_after_a_lost_start_still_tracks`, `an_agy_start_renames_the_id_its_launcher_handed`, `a_hook_carries_the_id_its_launcher_handed`, `a_conversation_agys_args_name_is_neither_handed_nor_registered` |
-| **The token agy is handed is one launch's, spent by its first moment** | an agy the agent starts from its shell, or a `/new` inside agy, renaming its parent session away from its conversation; a resumed agy sending no start left untracked; a nested launcher passing an inherited token on | `a_reopened_agy_session_resumes_its_conversation_by_id`, `a_resume_agy_forgot_renames_the_session_to_agys_new_id`, `a_new_or_resume_inside_a_resumed_agy_moves_nothing`, `a_nested_agy_launcher_drops_an_inherited_token`, `an_agy_start_renames_the_id_its_launcher_handed` |
+| **The token agy is handed is one launch's, spent once by its first moment** | an agy the agent starts from its shell, or a `/new` inside agy, renaming its parent session away from its conversation; two moments racing on one token both renaming it; a token outliving a launch that ended unspent; a resumed agy sending no start left untracked; a nested launcher passing an inherited token on | `of_two_moments_with_one_token_one_alone_renames`, `a_token_whose_launch_ended_unspent_claims_nothing`, `swap_passes_a_running_sessions_identity_on_once`, `swap_passes_nothing_from_a_session_whose_process_has_ended`, `a_reopened_agy_session_resumes_its_conversation_by_id`, `a_resume_agy_forgot_renames_the_session_to_agys_new_id`, `a_new_or_resume_inside_a_resumed_agy_moves_nothing`, `a_nested_agy_launcher_drops_an_inherited_token`, `an_agy_start_renames_the_id_its_launcher_handed` |
 | **An agy launcher that cannot register says so and hands nothing** | a session that runs untracked unsaid, or a plugin-less agy registered under an id no hook will use | `an_agy_session_godel_cannot_name_says_so`, `an_agy_without_godels_plugin_registers_nothing_and_says_so` |
 | **A reopened agy session resumes its conversation** | an agy session coming back fresh, or a transcript with no message of agy's resumed | `a_reopened_agy_session_resumes_its_conversation_by_id`, `an_agy_conversation_is_its_id_and_transcript`, `an_agy_message_is_a_user_input_or_a_planner_response`, `a_kept_agy_conversation_is_resumed_by_its_id` |
 | **Arguments that name an agy conversation, or a subcommand, are agy's own** | a `--conversation` or `-c` the user gave overridden, or an id registered for a run that is no session | `args_that_name_a_conversation_or_a_subcommand_are_agys_own`, `a_conversation_agys_args_name_is_neither_handed_nor_registered` |

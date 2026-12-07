@@ -86,7 +86,7 @@ async fn every_call_is_served_as_described() {
         names,
         [
             "make", "start", "run", "rename", "end", "send", "resize", "attach", "watch", "own",
-            "hand", "take", "whose"
+            "hand", "take", "swap", "whose"
         ]
     );
 
@@ -462,6 +462,21 @@ async fn the_identity_calls_round_trip_on_the_wire() {
     assert_eq!(none, Value::Null);
     assert_eq!(
         root.call("whose", params(whose)).await.unwrap(),
+        Value::Null
+    );
+
+    // swap, made as any caller, names the running session `from` names the
+    // new identity in its place, once.
+    let swap = json!({"from": two, "identity": {"agent": "claude", "id": "four"}});
+    assert_eq!(
+        root.call("swap", params(swap.clone())).await.unwrap(),
+        json!(a.path)
+    );
+    assert_eq!(root.call("swap", params(swap)).await.unwrap(), Value::Null);
+    assert_eq!(
+        root.call("whose", params(json!({"identity": two})))
+            .await
+            .unwrap(),
         Value::Null
     );
 

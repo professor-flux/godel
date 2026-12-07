@@ -3931,6 +3931,90 @@ fn a_new_or_resume_inside_a_resumed_agy_moves_nothing() {
 }
 
 #[test]
+fn of_two_moments_with_one_token_one_alone_renames() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    let folder = folder_of(&home, "notes");
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let handed = home.agy_handed();
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    let said = std::thread::scope(|scope| {
+        let runs: Vec<_> = [A1, A2]
+            .into_iter()
+            .map(|id| {
+                let (home, handed, transcript) = (&home, &handed, &transcript);
+                let start = agy_hook("SessionStart", id, &folder, transcript);
+                scope.spawn(move || agy_by_id(home, Some(handed), &start))
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let won = [A1, A2].map(|id| whose(&home, "agy", id) == json!(session));
+    assert_eq!(won.iter().filter(|won| **won).count(), 1, "{said:?}");
+    // The other is told nothing, and names no session.
+    let lost = if won[0] { 1 } else { 0 };
+    assert_eq!(said[lost], "{}");
+    assert_eq!(whose(&home, "agy", [A1, A2][lost]), Value::Null);
+    assert_eq!(whose(&home, "agy", &handed), Value::Null);
+}
+
+#[test]
+fn a_token_whose_launch_ended_unspent_claims_nothing() {
+    let mut home = Home::new();
+    home.start();
+    home.agy_installed();
+    let bin = home.agy_agent();
+    let project = home.make("notes");
+    // A session whose process, as agy's would, ends with no moment.
+    let command = json!({"argv": ["true"], "env": []}).to_string();
+    let started = home.godel(&[
+        "workspaces",
+        "start",
+        &project,
+        "scribe",
+        &command,
+        r#""Session""#,
+        "--json",
+    ]);
+    assert!(started.status.success(), "{started:?}");
+    let process: Value = serde_json::from_slice(&started.stdout).unwrap();
+    let session = process["path"].as_str().unwrap().to_owned();
+    let folder = folder_of(&home, "notes");
+    own(&home, &session, "agy", A1);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    agy_by_id(
+        &home,
+        None,
+        &agy_hook("PreInvocation", A1, &folder, &transcript),
+    );
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let handed = home.agy_handed();
+    let deadline = Instant::now() + WAIT;
+    while !text_of(&home.godel(&["screen", &session]).stdout)
+        .lines()
+        .next()
+        .is_some_and(|line| line.contains("exited"))
+    {
+        assert!(Instant::now() < deadline, "the session never ended");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // A moment carrying the unspent token, as a later agy's, claims nothing.
+    let late = agy_hook("SessionStart", A2, &folder, &transcript);
+    assert_eq!(agy_by_id(&home, Some(&handed), &late), "{}");
+    assert_eq!(whose(&home, "agy", A2), Value::Null);
+    // The kept conversation is still what the next launch resumes.
+    assert!(home.agy(&bin, Some(&session), &[]).status.success());
+    let (args, _) = home.agy_given();
+    assert_eq!(args, ["--conversation", A1, "--settings", "SETTINGS"]);
+}
+
+#[test]
 fn a_nested_agy_launcher_drops_an_inherited_token() {
     let mut home = Home::new();
     home.start();

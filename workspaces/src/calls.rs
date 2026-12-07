@@ -110,6 +110,13 @@ pub fn describe() -> Describe {
         .param::<Folder>("folder", "Where the session handing over runs, an absolute path.")
         .returns::<Option<Path>>(),
         Call::new(
+            "swap",
+            "Names the session the identity `from` names the identity in its place, while its process runs, and answers its path; null if no session has `from`, or its process does not run; made as any caller.",
+        )
+        .param::<Identity>("from", "The identity the session has now.")
+        .param::<Identity>("identity", identity)
+        .returns::<Option<Path>>(),
+        Call::new(
             "whose",
             "The path of the session the identity names, or null if none; made as any caller.",
         )
@@ -186,6 +193,13 @@ struct Named {
     identity: Identity,
 }
 
+/// What `swap` takes.
+#[derive(Deserialize)]
+struct Swap {
+    from: Identity,
+    identity: Identity,
+}
+
 /// What `take` takes.
 #[derive(Deserialize)]
 struct Take {
@@ -253,6 +267,10 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
             "take" => {
                 let p: Take = wire::decode(params)?;
                 value(self.take(p.identity, &p.folder).await)
+            }
+            "swap" => {
+                let p: Swap = wire::decode(params)?;
+                value(self.swap(p.from, p.identity).await)
             }
             "whose" => {
                 let p: Named = wire::decode(params)?;

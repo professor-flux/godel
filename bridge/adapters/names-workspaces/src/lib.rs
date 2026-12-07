@@ -153,6 +153,18 @@ impl WorkspacesNames {
         serde_json::from_value(value.clone()).map_err(|e| Failed(format!("take gave {value}: {e}")))
     }
 
+    /// Names the session the id `from` of `agent` names the id `id` in its
+    /// place, while its process runs, made as `/`, and gives its path, if
+    /// workspaces swapped them: of two swaps from one id, one alone does.
+    pub async fn swap(&self, agent: &str, from: &str, id: &str) -> Result<Option<Path>, Failed> {
+        let params = json!({
+            "from": {"agent": agent, "id": from},
+            "identity": {"agent": agent, "id": id},
+        });
+        let value = self.once(root()?, "swap", params).await?;
+        serde_json::from_value(value.clone()).map_err(|e| Failed(format!("swap gave {value}: {e}")))
+    }
+
     /// One call as `caller`, within [`IDENTITY_DEADLINE`].
     async fn once(&self, caller: Path, method: &str, params: Value) -> Result<Value, Failed> {
         let params = object(params)?;
