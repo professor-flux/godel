@@ -1,4 +1,4 @@
-//! The bridge: ties an agent CLI, Claude Code, pi, opencode or Codex, to godel
+//! The bridge: ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel
 //! through the hub.
 //!
 //! It records a session's state as the harness reports moments, tells the
@@ -6,6 +6,7 @@
 //! It also writes the guide any agent in a session reads, `godel guide`.
 //! The contract is `bridge/docs/design.md`.
 
+pub mod agy;
 pub mod codex;
 mod conversation;
 mod guide;
@@ -516,6 +517,14 @@ pub fn said(
 pub fn said_codex(session: &Session, held: Option<&Held>, place: Option<&Place>) -> Option<String> {
     let named = place.map(|place| &place.named);
     held.map(|held| told(session, named, held))
+}
+
+/// What the hook prints for a moment agy sent: what the agent is told, as a
+/// system message, in the one object agy reads. agy takes no title from a
+/// hook, so none is set.
+pub fn said_agy(session: &Session, held: Option<&Held>, place: Option<&Place>) -> String {
+    let named = place.map(|place| &place.named);
+    agy::answer(held.map(|held| told(session, named, held)))
 }
 
 /// What the hook prints for `moment` when pi sent it: as [`said`], in the

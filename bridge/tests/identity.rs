@@ -25,6 +25,7 @@ fn the_variables_name_their_agents() {
             ("PI_SESSION_ID", "pi"),
             ("OPENCODE_SESSION_ID", "opencode"),
             ("CODEX_SESSION_ID", "codex"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
         ]
     );
 }
@@ -190,4 +191,33 @@ fn a_subagent_neither_hands_nor_takes() {
     let end = json!({"hook_event_name": "SessionEnd", "reason": "clear", "agent_id": "a"});
     assert_eq!(handover("claude", &start), None);
     assert_eq!(handover("claude", &end), None);
+}
+
+#[test]
+fn agy_hooks_carry_the_conversation_id_and_its_line_the_session_id() {
+    let hook = json!({"hookEventName": "Stop", "conversationId": "a1", "cwd": "/w"});
+    assert_eq!(hooked("agy", &hook), Some(pair("agy", "a1")));
+    let line = json!({"session_id": "a1", "conversation_id": "a1"});
+    assert_eq!(hooked("agy", &line), Some(pair("agy", "a1")));
+    // A subagent's hook names its own conversation under the root's.
+    let sub = json!({"conversationId": "sub", "rootConversationId": "a1"});
+    assert_eq!(hooked("agy", &sub), None);
+    let own = json!({"conversationId": "a1", "rootConversationId": "a1"});
+    assert_eq!(hooked("agy", &own), Some(pair("agy", "a1")));
+    assert_eq!(hooked("agy", &json!({"conversationId": " "})), None);
+}
+
+#[test]
+fn an_agy_start_takes_in_its_folder() {
+    let start = json!({"hookEventName": "SessionStart", "conversationId": "a1", "cwd": "/w"});
+    assert_eq!(handover("agy", &start), takes("/w"));
+    let sub = json!({"hookEventName": "SessionStart", "conversationId": "s",
+                     "rootConversationId": "a1", "cwd": "/w"});
+    assert_eq!(handover("agy", &sub), None);
+    for event in ["PreInvocation", "PostToolUse", "Stop"] {
+        let other = json!({"hookEventName": event, "conversationId": "a1", "cwd": "/w"});
+        assert_eq!(handover("agy", &other), None, "{event}");
+    }
+    let nowhere = json!({"hookEventName": "SessionStart", "conversationId": "a1"});
+    assert_eq!(handover("agy", &nowhere), None);
 }
