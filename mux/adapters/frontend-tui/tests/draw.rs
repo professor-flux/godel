@@ -499,12 +499,20 @@ fn a_click_on_a_card_line_runs_it() {
 }
 
 /// The guide, drawn over the card on a short terminal, takes the clicks on
-/// it; and with any box over the view, the card takes none.
+/// it; and with any box over the view, the card takes none. Sampled at the
+/// smallest terminals, either side of the card's least view, 30 by 7, which
+/// a terminal of 9 by 54 gives, and a few larger.
 #[test]
 fn the_guide_and_every_box_lie_over_the_card() {
     use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, guide_items, spot};
+    let card_at = |rows, cols| card_rect(&showing(rows, cols, &["/"], vec![]));
+    assert!(!card_at(9, 54).is_empty(), "the least terminal with a card");
+    assert!(card_at(8, 54).is_empty() && card_at(9, 53).is_empty());
     let mut overlapped = 0;
-    for (rows, cols) in (8..=24u16).flat_map(|r| (60..=140u16).step_by(4).map(move |c| (r, c))) {
+    let sizes = [1, 2, 8, 9, 10, 12, 16, 24]
+        .into_iter()
+        .flat_map(|r| [1, 2, 53, 54, 72, 100, 140].map(move |c| (r, c)));
+    for (rows, cols) in sizes {
         for tab in ["/", "/g"] {
             let empty = showing(rows, cols, &[tab], vec![project("/g", "godel")]);
             let card = card_rect(&empty);
@@ -522,7 +530,7 @@ fn the_guide_and_every_box_lie_over_the_card() {
                     );
                 }
             }
-            for open in [key(' '), key(':'), key('?')] {
+            for open in [key(' '), key(':'), key('?'), key('w')] {
                 let empty = showing(rows, cols, &[tab], vec![project("/g", "godel")]);
                 let lines = card_lines(&empty);
                 let card = card_rect(&empty);
@@ -545,11 +553,10 @@ fn the_guide_and_every_box_lie_over_the_card() {
     );
 }
 
-/// While a line or a confirmation waits, a click on the card does nothing;
-/// while a form is open, it cancels the form and does nothing more.
+/// While a line or a confirmation waits, a click on the card does nothing.
 #[test]
 fn a_card_line_keeps_to_what_waits() {
-    use mux_frontend_tui::logic::chrome::{Spot, card_lines, form_rect, spot};
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, spot};
     use mux_frontend_tui::{Field, Mode};
     let empty = || showing(24, 100, &["/g"], vec![project("/g", "godel")]);
     let line = |model: &Model| {
@@ -580,28 +587,6 @@ fn a_card_line_keeps_to_what_waits() {
         "{:?}",
         model.mode()
     );
-    // A form: no cell of the card answers as the card, so a press there is
-    // one outside the form, which cancels it.
-    for (rows, cols) in [(40, 200), (24, 100), (12, 60)] {
-        let model = showing(rows, cols, &["/g"], vec![project("/g", "godel")]);
-        let lines = card_lines(&model);
-        let card = mux_frontend_tui::logic::chrome::card_rect(&model);
-        let opened = feed(model, [Input::Key(PREFIX), key('w')]);
-        let form = form_rect(&opened);
-        for (y, _) in &lines {
-            for x in card.x..card.right() {
-                let is = spot(&opened, x, *y);
-                assert!(!matches!(is, Spot::Card(_)), "{rows}x{cols} at {x},{y}");
-                if !form.contains(ratatui::layout::Position::new(x, *y)) {
-                    let model = feed(
-                        showing(rows, cols, &["/g"], vec![project("/g", "godel")]),
-                        [Input::Key(PREFIX), key('w'), click(x, *y)],
-                    );
-                    assert_eq!(model.mode(), &Mode::Work, "{rows}x{cols} at {x},{y}");
-                }
-            }
-        }
-    }
 }
 
 /// On a terminal under 5 rows a box covers the foot row, and a press on
