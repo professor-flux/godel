@@ -222,6 +222,26 @@ fn arrows_and_wheel_scroll_and_stop_at_the_ends() {
     assert_eq!(scroll(&model), last);
 }
 
+/// Scrolled to its end on a short terminal, the sheet made taller keeps
+/// its last row at its bottom, and Down then stays.
+#[test]
+fn a_taller_terminal_keeps_the_sheet_scrolled_to_its_end() {
+    let short = TermSize { rows: 10, cols: 80 };
+    let (model, _) = feed(world(), [Input::Resized(short), prefix(), key('?')]);
+    let (model, _) = feed(model, (0..200).map(|_| code(KeyCode::Down)));
+    let last = |model: &Model| {
+        let inside = help_rect(model).height - 2;
+        u16::try_from(help_lines().len()).expect("short") - inside
+    };
+    assert_eq!(scroll(&model), last(&model));
+    let (model, _) = feed(model, [Input::Resized(TERM)]);
+    assert_eq!(scroll(&model), last(&model));
+    let (model, _) = feed(model, [code(KeyCode::Down)]);
+    assert_eq!(scroll(&model), last(&model));
+    let (model, _) = feed(model, [code(KeyCode::Up)]);
+    assert_eq!(scroll(&model), last(&model) - 1, "the first Up moves it");
+}
+
 #[test]
 fn esc_q_or_question_mark_close_it() {
     for close in [code(KeyCode::Esc), key('q'), key('?')] {

@@ -106,7 +106,15 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         }
         Input::Mouse(mouse) => on_mouse(&mut model, mouse, &mut fx),
         Input::Paste(text) => on_paste(&mut model, &text, &mut fx),
-        Input::Resized(size) => model.size = size,
+        Input::Resized(size) => {
+            model.size = size;
+            // The sheet scrolls no further than its end on the new size.
+            if let Mode::Help { scroll } = model.mode {
+                model.mode = Mode::Help {
+                    scroll: scroll.min(chrome::help_last(&model)),
+                };
+            }
+        }
         Input::Output(path, output) => {
             lays_out = false;
             on_output(&mut model, &path, output);
