@@ -186,6 +186,11 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
                 other => other,
             };
         }
+        Input::Drew => {
+            // Nothing changes on screen, so nothing is drawn again.
+            drew(&mut model);
+            return (model, fx);
+        }
         Input::Tick(now) => {
             model.now = now;
             on_tick(&mut model, now, &mut fx);
@@ -217,6 +222,18 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
     fx.push(Effect::Draw);
     wake(&mut model, &mut fx);
     (model, fx)
+}
+
+/// Notes what the frame just drawn shows in a box open: the palette's
+/// entries and the menu's items, each on its row, for a click to read.
+fn drew(model: &mut Model) {
+    let palette = chrome::palette_drawn(model);
+    let menu = chrome::menu_drawn(model);
+    match &mut model.mode {
+        Mode::Palette(open) => open.drawn = palette,
+        Mode::Menu(open) => open.drawn = menu,
+        _ => {}
+    }
 }
 
 /// Drops the claims of the makes and starts the tree now shows, which hold
@@ -782,9 +799,9 @@ fn click(model: &mut Model, at: Spot, mouse: &MouseEvent, fx: &mut Vec<Effect>) 
             }
         }
         Spot::PaletteBox | Spot::HelpBox | Spot::MenuBox => {}
-        Spot::Menu(row) => {
+        Spot::Menu(does) => {
             if let Mode::Menu(open) = std::mem::replace(&mut model.mode, Mode::Work) {
-                let outcome = menu::run(model, open, Some(row));
+                let outcome = menu::run(model, open, Some(does));
                 menu_done(model, outcome, fx);
             }
         }

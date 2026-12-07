@@ -583,6 +583,34 @@ fn the_menu_pick_is_what_it_does() {
     );
 }
 
+/// A click lands on the item the frame drew on its row, though the menu
+/// changed after that frame and before the click: `rename`, not the
+/// `run again` that came in above it.
+#[test]
+fn a_menu_click_runs_the_item_the_frame_drew() {
+    let model = world();
+    let sh = pane_at(&model, "/g/sh");
+    let (model, _) = feed(model, [right(sh), Input::Drew]);
+    let at = words(&model)
+        .iter()
+        .position(|w| *w == "rename")
+        .expect("rename");
+    let (y, _) = menu_rows(&model)
+        .into_iter()
+        .find(|(_, row)| *row == at)
+        .expect("rename drawn");
+    let x = menu_rect(&model).x + 2;
+    let exited = Input::Output(p("/g/sh"), Output::Exited(Code::Exit(1)));
+    let (model, _) = feed(model, [exited]);
+    assert_eq!(words(&model)[at], "run again", "another item on that row");
+    let (model, effects) = feed(model, [left((x, y))]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Rename(p("/g/sh")), "sh".into())
+    );
+}
+
 /// A pane's menu focuses its pane only when an item runs: Esc, or a click
 /// outside, leaves the focus where it was.
 #[test]

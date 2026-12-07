@@ -164,6 +164,9 @@ pub enum Input {
     Mismatched,
     /// The time, in milliseconds, sent after a [`Effect::Wake`].
     Tick(u64),
+    /// The edges drew a frame of the model as it is: what a box open shows
+    /// where, which a click reads, is noted.
+    Drew,
     /// What an [`Effect::List`] found.
     Listed {
         /// The folder listed.
@@ -716,15 +719,6 @@ impl Model {
         match &self.mode {
             Mode::Menu(menu) => Some(menu),
             _ => None,
-        }
-    }
-
-    /// Notes that a frame of this model was drawn: what a palette open
-    /// showed where, for a click on it to read.
-    pub fn drew(&mut self) {
-        let drawn = super::chrome::palette_drawn(self);
-        if let Mode::Palette(open) = &mut self.mode {
-            open.drawn = drawn;
         }
     }
 

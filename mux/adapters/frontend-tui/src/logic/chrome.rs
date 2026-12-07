@@ -1205,6 +1205,36 @@ pub fn menu_rect(model: &Model) -> Rect {
     menu_box(model).map_or(Rect::ZERO, |(rect, _)| rect)
 }
 
+/// Where the menu's box lies now, and the item each of its rows shows,
+/// for a frame to note.
+pub(crate) fn menu_drawn(model: &Model) -> Option<(Rect, Vec<(u16, menu::Do)>)> {
+    let menu = model.menu_open()?;
+    let items = menu::menu_items(model, &menu.target);
+    let shown = (menu_rows(model).into_iter())
+        .filter_map(|(y, at)| Some((y, items.get(at)?.0)))
+        .collect();
+    Some((menu_rect(model), shown))
+}
+
+/// What lies at (`col`, `row`) inside the menu's box, if it is inside: as
+/// the last frame drew it, or, before one, as it lies now.
+fn menu_spot(model: &Model, col: u16, row: u16) -> Option<Spot> {
+    let open = model.menu_open()?;
+    let (rect, rows) = match &open.drawn {
+        Some(drawn) => drawn.clone(),
+        None => menu_drawn(model)?,
+    };
+    if !rect.contains(Position::new(col, row)) {
+        return None;
+    }
+    let inside = rect.inner(ratatui::layout::Margin::new(1, 1));
+    let item = rows.into_iter().find(|(y, _)| *y == row).map(|(_, d)| d);
+    Some(match item {
+        Some(does) if inside.contains(Position::new(col, row)) => Spot::Menu(does),
+        _ => Spot::MenuBox,
+    })
+}
+
 /// The rows of the menu open, each the terminal row its item is on.
 pub fn menu_rows(model: &Model) -> Vec<(u16, usize)> {
     let Some((rect, n)) = menu_box(model) else {
@@ -1405,8 +1435,8 @@ pub enum Spot {
     HelpBox,
     /// A key on the key guide.
     Guide(char),
-    /// This item of the menu open.
-    Menu(usize),
+    /// The item the menu open drew on this row.
+    Menu(menu::Do),
     /// The rest of the menu's box.
     MenuBox,
     /// The panel below its rows.
@@ -1442,13 +1472,8 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
     if help_rect(model).contains(at) {
         return Spot::HelpBox;
     }
-    if menu_rect(model).contains(at) {
-        let item = menu_rows(model).into_iter().find(|(y, _)| *y == row);
-        let inside = menu_rect(model).inner(ratatui::layout::Margin::new(1, 1));
-        return match item {
-            Some((_, at)) if inside.contains(Position::new(col, row)) => Spot::Menu(at),
-            _ => Spot::MenuBox,
-        };
+    if let Some(at) = menu_spot(model, col, row) {
+        return at;
     }
     if row + 1 == model.size.rows {
         let item = foot(model, model.size.cols)

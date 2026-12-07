@@ -3,6 +3,7 @@
 //! does.
 
 use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
 use wire::Path;
 
 use super::model::{Model, PaneState};
@@ -59,6 +60,9 @@ pub struct Menu {
     pub picked: Do,
     /// Why Enter or a click did nothing, until the next key.
     pub error: Option<String>,
+    /// Where the last frame drew the box, and the row it drew each item
+    /// on, which a click reads; none before a frame of it.
+    pub drawn: Option<(Rect, Vec<(u16, Do)>)>,
 }
 
 /// What a key in a menu left.
@@ -128,6 +132,7 @@ pub(crate) fn open(model: &Model, target: Target, at: (u16, u16)) -> Menu {
         at,
         picked,
         error: None,
+        drawn: None,
     }
 }
 
@@ -177,9 +182,10 @@ pub(crate) fn key(model: &Model, mut menu: Menu, key: &KeyEvent) -> Outcome {
     Outcome::Open(menu)
 }
 
-/// Runs the item at `row`, or else the one the keys are on: nothing while
-/// what the menu was opened on is gone, which it then says.
-pub(crate) fn run(model: &Model, mut menu: Menu, row: Option<usize>) -> Outcome {
+/// Runs `clicked`, or else the item the keys are on, while the menu still
+/// offers it: nothing while what the menu was opened on is gone, which it
+/// then says.
+pub(crate) fn run(model: &Model, mut menu: Menu, clicked: Option<Do>) -> Outcome {
     if !is_there(model, &menu.target) {
         let label = match &menu.target {
             Target::Row(path) | Target::Tab(path) | Target::Pane(path) => model.label_of(path),
@@ -188,11 +194,10 @@ pub(crate) fn run(model: &Model, mut menu: Menu, row: Option<usize>) -> Outcome 
         menu.error = Some(format!("{label} is gone"));
         return Outcome::Open(menu);
     }
-    let items = menu_items(model, &menu.target);
-    let does = match row {
-        Some(row) => items.get(row).map(|(d, _)| *d),
-        None => items.iter().map(|(d, _)| *d).find(|d| *d == menu.picked),
-    };
+    let wanted = clicked.unwrap_or(menu.picked);
+    let does = (menu_items(model, &menu.target).into_iter())
+        .map(|(d, _)| d)
+        .find(|d| *d == wanted);
     match does {
         Some(does) => Outcome::Run(menu.target, does),
         None => Outcome::Open(menu),

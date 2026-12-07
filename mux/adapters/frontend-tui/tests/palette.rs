@@ -558,9 +558,10 @@ fn rename_and_run_again_say_why_they_cannot() {
 /// changed after that frame and before the click.
 #[test]
 fn a_click_runs_the_row_the_frame_drew() {
-    let (mut model, _) = feed(world(), [prefix(), key(' ')]);
+    let (model, _) = feed(world(), [prefix(), key(' ')]);
     let _ = drawn(&model);
-    model.drew();
+    let (model, effects) = feed(model, [Input::Drew]);
+    assert!(effects.is_empty(), "a frame noted asks for nothing");
     let at = palette_entries(&model)
         .iter()
         .position(|e| *e == place("/g/old"))
