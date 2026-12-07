@@ -927,12 +927,29 @@ fn the_spare_keys_at_work_are_menu_keys() {
 
 #[test]
 fn a_press_of_any_button_on_a_pane_gives_it_focus() {
-    for button in [MouseButton::Right, MouseButton::Middle] {
-        let (model, effects) = step(two_panes(), mouse(MouseEventKind::Down(button), 90, 5));
-        assert_eq!(model.focus(), Some(&p("/b")), "{button:?}");
-        assert!(sent(&effects).is_empty(), "{button:?}: /b did not ask");
-        assert!(model.selection().is_none(), "{button:?} selects nothing");
-    }
+    let (model, effects) = step(
+        two_panes(),
+        mouse(MouseEventKind::Down(MouseButton::Middle), 90, 5),
+    );
+    assert_eq!(model.focus(), Some(&p("/b")));
+    assert!(sent(&effects).is_empty(), "/b did not ask");
+    assert!(
+        model.selection().is_none(),
+        "the middle button selects nothing"
+    );
+    // The right one opens /b's menu, which focuses it only when an item runs.
+    let before = two_panes().focus().cloned();
+    let (model, effects) = step(
+        two_panes(),
+        mouse(MouseEventKind::Down(MouseButton::Right), 90, 5),
+    );
+    assert!(matches!(model.mode(), Mode::Menu(_)), "{:?}", model.mode());
+    assert_eq!(model.focus().cloned(), before);
+    assert!(sent(&effects).is_empty(), "/b did not ask");
+    assert!(
+        model.selection().is_none(),
+        "the right button selects nothing"
+    );
     let model = feed(two_panes(), [screen("/b", "\x1b[?1002h\x1b[?1006h")]);
     let b = model.layout().expect("a layout").drawn[1].1;
     let right = MouseEventKind::Down(MouseButton::Right);

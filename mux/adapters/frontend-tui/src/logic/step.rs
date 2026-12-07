@@ -23,7 +23,7 @@ use super::chrome::{
 };
 use super::encode::{Modes, asks_for, encode_key, encode_mouse, encode_paste};
 use super::form::{self, FormField, Outcome};
-use super::menu::{self, Do, Menu, Target};
+use super::menu::{self, Do, Target};
 use super::model::{
     Agent, Claim, Effect, Field, Grip, Held, Input, Mode, Model, Op, PREFIX, Pane, PaneState,
     Reply, Retry, Selection, Stated, TermSize, Toast, Tree, Wait, signed, viewed_arrangement,
@@ -695,15 +695,8 @@ fn on_mouse(model: &mut Model, mouse: MouseEvent, fx: &mut Vec<Effect>) {
             {
                 clear_error(model);
                 model.selection = None;
-                if let (Target::Pane(pane), Some(tab)) = (&target, model.shown.clone()) {
-                    model.focus.insert(tab, pane.clone());
-                }
                 let at = (mouse.column, mouse.row);
-                model.mode = Mode::Menu(Menu {
-                    target,
-                    at,
-                    picked: 0,
-                });
+                model.mode = Mode::Menu(menu::open(model, target, at));
                 return;
             }
             // Only the left button presses the frontend's own things, and

@@ -272,7 +272,11 @@ fn right_click_in_a_pane_that_does_not_ask_opens_its_menu() {
     let at = pane_at(&model, "/g/sh");
     let (model, effects) = feed(model, [right(at)]);
     assert_eq!(target(&model), Target::Pane(p("/g/sh")));
-    assert_eq!(model.focus(), Some(&p("/g/sh")));
+    assert_eq!(
+        model.focus(),
+        Some(&p("/g/fa")),
+        "focused only when an item runs"
+    );
     assert_eq!(words(&model), ["zoom", "float", "hide", "rename", "end"]);
     assert_eq!(calls(&effects), vec![]);
     // A pane stopped offers to run it again.
@@ -456,12 +460,12 @@ fn keys_walk_and_run_it_and_esc_or_a_click_outside_closes_it() {
     let Mode::Menu(menu) = model.mode() else {
         panic!("a menu");
     };
-    assert_eq!(menu.picked, 1);
+    assert_eq!(menu.picked, Do::Rename);
     let (model, _) = feed(model, [code(KeyCode::Up), code(KeyCode::Up)]);
     let Mode::Menu(menu) = model.mode() else {
         panic!("a menu");
     };
-    assert_eq!(menu.picked, 2, "round the top to the last");
+    assert_eq!(menu.picked, Do::End, "round the top to the last");
     // Ctrl+Space is no key of it.
     let (model, _) = feed(model, [prefix()]);
     assert!(matches!(model.mode(), Mode::Menu(_)));
@@ -485,4 +489,114 @@ fn a_right_click_elsewhere_reopens_it_there() {
     let (model, _) = feed(model, [right(fa), right(sh)]);
     assert_eq!(target(&model), Target::Pane(p("/g/sh")));
     assert_eq!((menu_rect(&model).x, menu_rect(&model).y), sh);
+}
+
+fn gone(path: &str) -> Input {
+    Input::Watched(Event::Ended(p(path)))
+}
+
+/// What the menu open says went wrong.
+fn menu_error(model: &Model) -> Option<String> {
+    match model.mode() {
+        Mode::Menu(menu) => menu.error.clone(),
+        other => panic!("no menu open: {other:?}"),
+    }
+}
+
+/// A menu whose target leaves the tree while it is open runs nothing, by
+/// Enter or a click, says the target is gone, and focuses no dead pane.
+#[test]
+fn a_menu_on_a_target_that_goes_does_nothing() {
+    let model = world();
+    let sh = pane_at(&model, "/g/sh");
+    let fa = row_at(&model, "/g/fa");
+    let tab = tab_at(&model, "/r");
+    let cases: [(Input, &str, &str, &str); 4] = [
+        (right(sh), "/g/sh", "end", "sh is gone"),
+        (right(sh), "/g/sh", "zoom", "sh is gone"),
+        (right(fa), "/g/fa", "rename", "feature-a is gone"),
+        (right(tab), "/r", "close tab", "research is gone"),
+    ];
+    for (open, path, word, said) in cases {
+        let opened = || {
+            let (model, _) = feed(world(), [open.clone()]);
+            let at = words(&model)
+                .iter()
+                .position(|w| *w == word)
+                .expect("an item");
+            let walk: Vec<Input> = (0..at).map(|_| code(KeyCode::Down)).collect();
+            feed(model, walk).0
+        };
+        let (model, _) = feed(opened(), [gone(path)]);
+        let (by_key, effects) = feed(model, [code(KeyCode::Enter)]);
+        assert_eq!(calls(&effects), vec![], "{word}");
+        assert_eq!(menu_error(&by_key).as_deref(), Some(said), "{word}");
+        assert_ne!(by_key.focus(), Some(&p(path)), "{word}");
+        assert_eq!(by_key.shown().and_then(|t| by_key.zoom_of(t)), None);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(TERM.cols, TERM.rows))
+                .expect("a terminal");
+        terminal
+            .draw(|frame| mux_frontend_tui::draw(&by_key, frame))
+            .expect("a draw");
+        let rect = menu_rect(&by_key);
+        let buffer = terminal.backend().buffer();
+        let inside: String = (rect.y..rect.bottom())
+            .flat_map(|y| (rect.x..rect.right()).map(move |x| (x, y)))
+            .map(|at| buffer[at].symbol().to_string())
+            .collect();
+        assert!(inside.contains(said), "{word}: {inside:?}");
+        // A click on an item does the same.
+        let (model, _) = feed(opened(), [gone(path)]);
+        let (y, _) = menu_rows(&model).into_iter().next().expect("an item drawn");
+        let x = menu_rect(&model).x + 2;
+        let (by_click, effects) = feed(model, [left((x, y))]);
+        assert_eq!(calls(&effects), vec![], "{word}");
+        assert_eq!(menu_error(&by_click).as_deref(), Some(said), "{word}");
+    }
+}
+
+/// The item the keys are on is held by what it does: an item that comes
+/// above it as the menu changes leaves it lit, and Enter runs it.
+#[test]
+fn the_menu_pick_is_what_it_does() {
+    let model = world();
+    let sh = pane_at(&model, "/g/sh");
+    let (model, _) = feed(model, [right(sh)]);
+    let walk: Vec<Input> = (0..3).map(|_| code(KeyCode::Down)).collect();
+    let (model, _) = feed(model, walk);
+    let Mode::Menu(menu) = model.mode() else {
+        panic!("a menu");
+    };
+    assert_eq!(menu.picked, Do::Rename);
+    let exited = Input::Output(p("/g/sh"), Output::Exited(Code::Exit(1)));
+    let (model, _) = feed(model, [exited]);
+    assert_eq!(
+        words(&model),
+        ["zoom", "float", "hide", "run again", "rename", "end"]
+    );
+    let (model, effects) = feed(model, [code(KeyCode::Enter)]);
+    assert_eq!(calls(&effects), vec![]);
+    assert_eq!(
+        model.mode(),
+        &Mode::Line(Field::Rename(p("/g/sh")), "sh".into())
+    );
+}
+
+/// A pane's menu focuses its pane only when an item runs: Esc, or a click
+/// outside, leaves the focus where it was.
+#[test]
+fn a_pane_menu_focuses_its_pane_only_when_an_item_runs() {
+    let model = world();
+    assert_eq!(model.focus(), Some(&p("/g/fa")));
+    let sh = pane_at(&model, "/g/sh");
+    let (model, _) = feed(model, [right(sh), code(KeyCode::Esc)]);
+    assert_eq!(model.focus(), Some(&p("/g/fa")));
+    let fa = pane_at(&model, "/g/fa");
+    let (model, _) = feed(model, [right(sh), left(fa)]);
+    assert_eq!(model.focus(), Some(&p("/g/fa")));
+    let (model, _) = feed(model, [right(sh)]);
+    let (model, _) = pick(model, "zoom");
+    assert_eq!(model.focus(), Some(&p("/g/sh")));
+    assert_eq!(model.zoom_of(&p("/g")), Some(&p("/g/sh")));
 }

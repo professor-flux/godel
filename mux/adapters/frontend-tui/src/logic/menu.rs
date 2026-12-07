@@ -54,8 +54,11 @@ pub struct Menu {
     pub target: Target,
     /// The column and row the mouse was at.
     pub at: (u16, u16),
-    /// The item the keys are on.
-    pub picked: usize,
+    /// The item the keys are on, by what it does, never by its row, so a
+    /// menu that changes under it keeps it.
+    pub picked: Do,
+    /// Why Enter or a click did nothing, until the next key.
+    pub error: Option<String>,
 }
 
 /// What a key in a menu left.
@@ -115,25 +118,83 @@ pub fn menu_items(model: &Model, target: &Target) -> Vec<(Do, &'static str)> {
     }
 }
 
+/// A menu of `target`, opened at `at`, its first item picked.
+pub(crate) fn open(model: &Model, target: Target, at: (u16, u16)) -> Menu {
+    let picked = menu_items(model, &target)
+        .first()
+        .map_or(Do::Open, |(d, _)| *d);
+    Menu {
+        target,
+        at,
+        picked,
+        error: None,
+    }
+}
+
+/// Whether what `target` names is still there to act on: a row's node in
+/// the tree, a tab in the view, a pane drawn in the tab shown.
+fn is_there(model: &Model, target: &Target) -> bool {
+    let held = |path: &Path| model.tree().contains_key(path) || model.is_project(path);
+    match target {
+        Target::Row(path) => path.is_root() || held(path),
+        Target::Tab(tab) => model.tabs().contains(&tab),
+        Target::Pane(pane) => {
+            held(pane)
+                && model
+                    .layout()
+                    .is_some_and(|l| l.drawn.iter().any(|(p, _)| p == pane))
+        }
+        Target::Panel => true,
+    }
+}
+
 /// A key in a menu: the arrows walk it, round the ends, Enter runs the
 /// item they are on and Esc closes it; any other key is dropped.
 pub(crate) fn key(model: &Model, mut menu: Menu, key: &KeyEvent) -> Outcome {
-    let n = menu_items(model, &menu.target).len().max(1);
+    menu.error = None;
+    let items: Vec<Do> = (menu_items(model, &menu.target).into_iter())
+        .map(|(d, _)| d)
+        .collect();
+    let n = items.len();
+    let at = items.iter().position(|d| *d == menu.picked);
+    let moved = |down: bool| match (at, down) {
+        _ if n == 0 => None,
+        (Some(at), true) => items.get((at + 1) % n),
+        (Some(at), false) => items.get((at + n - 1) % n),
+        (None, true) => items.first(),
+        (None, false) => items.last(),
+    };
     match key.code {
         KeyCode::Esc => return Outcome::Closed,
-        KeyCode::Up => menu.picked = (menu.picked + n - 1) % n,
-        KeyCode::Down => menu.picked = (menu.picked + 1) % n,
+        KeyCode::Up | KeyCode::Down => {
+            if let Some(next) = moved(key.code == KeyCode::Down) {
+                menu.picked = *next;
+            }
+        }
         KeyCode::Enter => return run(model, menu, None),
         _ => {}
     }
     Outcome::Open(menu)
 }
 
-/// Runs the item at `row`, or else the one the keys are on.
-pub(crate) fn run(model: &Model, menu: Menu, row: Option<usize>) -> Outcome {
+/// Runs the item at `row`, or else the one the keys are on: nothing while
+/// what the menu was opened on is gone, which it then says.
+pub(crate) fn run(model: &Model, mut menu: Menu, row: Option<usize>) -> Outcome {
+    if !is_there(model, &menu.target) {
+        let label = match &menu.target {
+            Target::Row(path) | Target::Tab(path) | Target::Pane(path) => model.label_of(path),
+            Target::Panel => "the panel",
+        };
+        menu.error = Some(format!("{label} is gone"));
+        return Outcome::Open(menu);
+    }
     let items = menu_items(model, &menu.target);
-    match items.get(row.unwrap_or(menu.picked)) {
-        Some((does, _)) => Outcome::Run(menu.target, *does),
+    let does = match row {
+        Some(row) => items.get(row).map(|(d, _)| *d),
+        None => items.iter().map(|(d, _)| *d).find(|d| *d == menu.picked),
+    };
+    match does {
+        Some(does) => Outcome::Run(menu.target, does),
         None => Outcome::Open(menu),
     }
 }

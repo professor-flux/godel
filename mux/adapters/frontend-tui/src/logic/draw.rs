@@ -14,9 +14,9 @@ use super::chrome::{
     FORM_LABEL, FormRow, MENU_ITEMS, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, Press,
     agent_spans, agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot,
     foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items, guide_rect, guide_text,
-    guide_titles, help_lines, help_rect, key_name, marked_row, menu_rect, menu_rows, not_shown,
-    palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text,
-    tab_label, tabs, view_label, width,
+    guide_titles, help_lines, help_rect, key_name, marked_row, menu_error_row, menu_rect,
+    menu_rows, not_shown, palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text,
+    screen_top, summary_text, tab_label, tabs, view_label, width,
 };
 use super::chrome::{card_lines, card_rect, card_text};
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
@@ -478,10 +478,10 @@ fn menu_box(model: &Model, buf: &mut Buffer) {
     let inner = boxed(buf, rect, None, "");
     let items = menu_items(model, &menu.target);
     for (y, at) in menu_rows(model) {
-        let Some((_, words)) = items.get(at) else {
+        let Some((does, words)) = items.get(at) else {
             continue;
         };
-        let style = if at == menu.picked {
+        let style = if *does == menu.picked {
             Style::new().add_modifier(Modifier::REVERSED)
         } else {
             Style::new()
@@ -489,6 +489,11 @@ fn menu_box(model: &Model, buf: &mut Buffer) {
         let text = cut(&format!(" {words} "), inner.width);
         let line = format!("{text:<0$}", usize::from(inner.width));
         buf.set_stringn(inner.x, y, line, usize::from(inner.width), style);
+    }
+    if let (Some(y), Some(error)) = (menu_error_row(model), menu.error.as_deref()) {
+        let text = cut(&format!(" {error}"), inner.width);
+        let red = Style::new().fg(Color::Red);
+        buf.set_stringn(inner.x, y, text, usize::from(inner.width), red);
     }
 }
 

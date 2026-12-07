@@ -1104,14 +1104,30 @@ pub fn guide_text(command: &Command) -> (String, String) {
 fn menu_box(model: &Model) -> Option<(Rect, usize)> {
     let menu = model.menu_open()?;
     let items = menu::menu_items(model, &menu.target);
-    let words = items.iter().map(|(_, w)| width(w)).max().unwrap_or(0);
+    let error = menu.error.as_deref().map_or(0, width);
+    let words = items
+        .iter()
+        .map(|(_, w)| width(w))
+        .chain([error])
+        .max()
+        .unwrap_or(0);
     let TermSize { rows, cols } = model.size;
     let width = (words + 4).min(cols);
     let n = u16::try_from(items.len()).unwrap_or(u16::MAX);
-    let height = n.saturating_add(2).min(rows);
+    let said = u16::from(menu.error.is_some());
+    let height = n.saturating_add(2 + said).min(rows);
     let x = menu.at.0.min(cols - width);
     let y = menu.at.1.min(rows - height);
     Some((Rect::new(x, y, width, height), items.len()))
+}
+
+/// The row the menu open says why it did nothing on, while it does and
+/// the box has room for it.
+pub fn menu_error_row(model: &Model) -> Option<u16> {
+    let (rect, n) = menu_box(model)?;
+    model.menu_open()?.error.as_ref()?;
+    let y = rect.y + 1 + u16::try_from(n).ok()?;
+    (y + 1 < rect.bottom()).then_some(y)
 }
 
 /// Where the menu open lies; nothing while none is.
