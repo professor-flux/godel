@@ -787,6 +787,16 @@ pub fn agy_ready(dir: &Path, exe: &str) -> bool {
 /// half of one; a remove takes `plugin.json` away first, and the folder with
 /// the files if it is left empty.
 pub fn edit_agy(dir: &Path, edit: Edit, exe: &str) -> Result<bool, String> {
+    edit_agy_with(dir, edit, exe, &mut write_whole)
+}
+
+/// [`edit_agy`], each file written by `write`.
+fn edit_agy_with(
+    dir: &Path,
+    edit: Edit,
+    exe: &str,
+    write: &mut dyn FnMut(&Path, &str) -> std::io::Result<()>,
+) -> Result<bool, String> {
     let manifest = dir.join("plugin.json");
     let hooks = dir.join("hooks.json");
     match std::fs::read_to_string(&manifest) {
@@ -819,7 +829,7 @@ pub fn edit_agy(dir: &Path, edit: Edit, exe: &str) -> Result<bool, String> {
             let text = bridge::agy::hooks_text(exe);
             for (file, text) in [(&hooks, text.as_str()), (&manifest, bridge::agy::MANIFEST)] {
                 if !holds(file, text) {
-                    write_whole(file, text)
+                    write(file, text)
                         .map_err(|e| format!("{} cannot be written: {e}", file.display()))?;
                     changed = true;
                 }
@@ -941,5 +951,35 @@ mod tests {
             json!(line_by_id(EXE, "claude", None))
         );
         assert!(none.get("godel").is_none(), "{none}");
+    }
+
+    #[test]
+    fn agys_hooks_are_written_before_the_manifest_that_makes_them_a_plugin() {
+        #![allow(clippy::unwrap_used)]
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = dir.path().join("godel");
+        let name = |file: &Path| file.file_name().unwrap().to_string_lossy().into_owned();
+        let mut order = Vec::new();
+        let mut record = |file: &Path, text: &str| {
+            order.push(name(file));
+            write_whole(file, text)
+        };
+        assert_eq!(
+            edit_agy_with(&plugin, Edit::Install, EXE, &mut record),
+            Ok(true)
+        );
+        assert_eq!(order, ["hooks.json", "plugin.json"]);
+
+        // A hooks.json that cannot be written leaves no manifest: agy loads
+        // no half plugin.
+        let other = dir.path().join("other");
+        let mut tried = Vec::new();
+        let mut failing = |file: &Path, _: &str| {
+            tried.push(name(file));
+            Err(std::io::Error::other("disk full"))
+        };
+        assert!(edit_agy_with(&other, Edit::Install, EXE, &mut failing).is_err());
+        assert_eq!(tried, ["hooks.json"]);
+        assert!(!other.join("plugin.json").exists());
     }
 }

@@ -1071,13 +1071,22 @@ fn an_older_godel_plugin_for_agy_is_upgraded() {
 
 #[test]
 fn the_agy_plugin_is_marked_last_and_unmarked_first() {
-    // hooks.json cannot be written: no plugin.json marks a half plugin.
+    // The folder cannot be written: the install fails, and leaves no partial
+    // file and no plugin.json marking a half plugin. (The order itself is
+    // the unit test `agys_hooks_are_written_before_the_manifest_that_makes_them_a_plugin`.)
+    use std::os::unix::fs::PermissionsExt as _;
     let home = Home::new();
     let dir = home.agy_plugin();
-    std::fs::create_dir_all(dir.join("hooks.json")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let output = home.godel(&["install", "agy"]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(output.status.code(), Some(FAILED), "{output:?}");
-    assert!(!dir.join("plugin.json").exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("hooks.json"),
+        "{output:?}"
+    );
+    assert_eq!(Home::files(&dir), Vec::<PathBuf>::new());
     // Written whole: no partial file is left beside them.
     let home = Home::new();
     let dir = home.agy_plugin();
