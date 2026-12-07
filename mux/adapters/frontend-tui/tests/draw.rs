@@ -425,6 +425,11 @@ fn an_empty_tab_too_small_for_the_card_says_what_to_press() {
         let text = shown(&model, rows, cols);
         assert!(text.contains("Ctrl+Space, then a: new sess"), "{text}");
         assert!(!text.contains("no sessions here yet"), "{text}");
+        // With projects made, `/` offers to find one, as its card does.
+        let model = showing(rows, cols, &["/"], vec![project("/g", "godel")]);
+        let text = shown(&model, rows, cols);
+        assert!(text.contains("Ctrl+Space, then Space: f"), "{text}");
+        assert!(!text.contains("then w"), "{text}");
     }
     let model = showing(24, 100, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let text = shown(&model, 24, 100);

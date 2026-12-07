@@ -25,8 +25,6 @@ use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 use super::palette::{Entry, Palette, PaletteKind, entries, picked_row as palette_pick};
 
 /// What a tab that draws nothing says: `/`, and a project or session.
-const EMPTY_ROOT: &str = "Ctrl+Space, then w: new project";
-const EMPTY: &str = "Ctrl+Space, then a: new session";
 /// The line between tiled panes and at the panel's edge.
 const UPRIGHT: &str = "\u{2502}";
 /// The colour of godel's own lines and keys: one of the terminal's own.
@@ -88,11 +86,12 @@ pub fn draw(model: &Model, frame: &mut Frame) {
         let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
         let text = match model.hidden().len() {
             0 if !card_rect(model).is_empty() => String::new(),
-            // A session goes in a project, so away from one: make one.
-            0 if model.shown().and_then(|t| model.project_of(t)).is_none() => {
-                EMPTY_ROOT.to_string()
-            }
-            0 => EMPTY.to_string(),
+            // With no room for the card, its first line on one.
+            0 => card_text(model)
+                .and_then(|(_, lines)| lines.first())
+                .map_or_else(String::new, |(words, _, key)| {
+                    format!("Ctrl+Space, then {}: {words}", key_name(*key))
+                }),
             n if model.panel_width() > 0 => format!("{n} hidden: click one in the panel"),
             n => format!("{n} hidden: press Ctrl+Space, then p, to find them"),
         };
