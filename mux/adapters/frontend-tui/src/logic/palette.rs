@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use wire::Path;
 use workspaces::Kind;
 
-use super::chrome::{COMMANDS, command_of, why_not};
+use super::chrome::{COMMANDS, command_name, command_of, why_not};
 use super::form::letters_in;
 use super::model::Model;
 
@@ -158,7 +158,10 @@ pub fn entries(model: &Model, palette: &Palette) -> Vec<Entry> {
             .collect(),
         PaletteKind::Commands => (COMMANDS.iter())
             .filter(|c| c.key != ':')
-            .filter_map(|c| Some((closeness(query, c.name, c.name)?, Entry::Command(c.key))))
+            .filter_map(|c| {
+                let name = command_name(model, c);
+                Some((closeness(query, name, name)?, Entry::Command(c.key)))
+            })
             .collect(),
     };
     kept.sort_by_key(|(near, _)| *near);

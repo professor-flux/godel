@@ -251,3 +251,41 @@ fn another_key_cancels() {
         assert!(!effects.iter().any(|e| matches!(e, Effect::Call(_))));
     }
 }
+
+/// While the panel is hidden, `f` says it shows it: in the guide, in the
+/// commands palette and on the keys sheet.
+#[test]
+fn f_says_show_panel_while_the_panel_is_hidden() {
+    use mux_frontend_tui::logic::chrome::help_lines;
+    use mux_frontend_tui::logic::palette::{Entry, entries};
+    let model = world(TERM);
+    let (hidden, _) = feed(model, [prefix(), key('f')]);
+    assert!(!hidden.panel().shown);
+    let (guided, _) = feed(hidden, [prefix()]);
+    let buffer = drawn(&guided, TERM);
+    let rect = guide_rect(&guided);
+    let text: String = (rect.y..rect.bottom()).map(|y| line(&buffer, y)).collect();
+    assert!(
+        text.contains("show panel") && !text.contains("hide panel"),
+        "{text}"
+    );
+    let (sheet, _) = feed(guided, [key('?')]);
+    let lines = help_lines(&sheet);
+    assert!(
+        lines.contains(&("f".into(), "show panel".into())),
+        "{lines:?}"
+    );
+    let (open, _) = feed(sheet, [code(KeyCode::Esc), prefix(), key(':')]);
+    let (open, _) = feed(open, "show".chars().map(key));
+    let palette = open.palette().expect("open");
+    assert_eq!(entries(&open, palette).first(), Some(&Entry::Command('f')));
+    let buffer = drawn(&open, TERM);
+    let text: String = (0..TERM.rows).map(|y| line(&buffer, y)).collect();
+    assert!(text.contains("show the panel"), "{text}");
+    // Shown again, it says it hides it.
+    let (shown, _) = feed(open, [code(KeyCode::Esc), prefix(), key('f'), prefix()]);
+    let buffer = drawn(&shown, TERM);
+    let rect = guide_rect(&shown);
+    let text: String = (rect.y..rect.bottom()).map(|y| line(&buffer, y)).collect();
+    assert!(text.contains("hide panel"), "{text}");
+}

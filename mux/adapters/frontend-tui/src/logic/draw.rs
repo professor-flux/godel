@@ -12,11 +12,11 @@ use workspaces::Code;
 
 use super::chrome::{
     FORM_LABEL, FormRow, MENU_ITEMS, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, Press,
-    agent_spans, agent_text, can_run, command_of, cut, detail_at, float_frame, fold_mark, foot,
-    foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items, guide_rect, guide_text,
-    guide_titles, help_lines, help_rect, key_name, marked_row, menu_error_row, menu_rect,
-    menu_rows, not_shown, palette_rect, palette_rows, panel_rows, place_row, ribbons, row_text,
-    screen_top, summary_text, tab_label, tabs, view_label, width,
+    agent_spans, agent_text, can_run, command_name, command_of, cut, detail_at, float_frame,
+    fold_mark, foot, foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items,
+    guide_rect, guide_text, guide_titles, help_lines, help_rect, key_name, marked_row,
+    menu_error_row, menu_rect, menu_rows, not_shown, palette_rect, palette_rows, panel_rows,
+    place_row, ribbons, row_text, screen_top, summary_text, tab_label, tabs, view_label, width,
 };
 use super::chrome::{card_lines, card_rect, card_text};
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
@@ -371,7 +371,7 @@ fn palette_box(model: &Model, open: &Palette, buf: &mut Buffer) -> Option<(u16, 
                     }
                     Entry::Command(key) => {
                         let command = command_of(*key);
-                        let name = command.map_or("", |c| c.name).to_string();
+                        let name = command.map_or("", |c| command_name(model, c)).to_string();
                         let dim = command.is_some_and(|c| !can_run(model, c));
                         let style = if dim {
                             Style::new().add_modifier(Modifier::DIM)
@@ -437,7 +437,7 @@ fn guide(model: &Model, buf: &mut Buffer) {
             continue;
         };
         let on = lit == Some(Press::Action(key));
-        let (key_text, words) = guide_text(command);
+        let (key_text, words) = guide_text(model, command);
         let (key_style, words_style) = if on {
             let reversed = Style::new().add_modifier(Modifier::REVERSED);
             (reversed.fg(ACCENT), reversed)
@@ -508,7 +508,7 @@ fn help_box(model: &Model, scroll: u16, buf: &mut Buffer) {
         return;
     }
     let inner = boxed(buf, rect, Some(" keys "), HELP_FOOT);
-    let lines = help_lines();
+    let lines = help_lines(model);
     let keys = (lines.iter())
         .filter(|(_, words)| !words.is_empty())
         .map(|(key, _)| width(key))

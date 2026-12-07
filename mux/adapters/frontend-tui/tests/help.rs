@@ -98,7 +98,7 @@ fn scroll(model: &Model) -> u16 {
 /// words, under its section.
 #[test]
 fn the_help_holds_every_key_of_every_mode() {
-    let lines = help_lines();
+    let lines = help_lines(&world());
     let holds = |key: &str, words: &str| lines.iter().any(|(k, w)| k == key && w == words);
     let lists: [(&str, &[Item]); 13] = [
         ("palette", PALETTE_ITEMS),
@@ -154,7 +154,7 @@ fn the_help_holds_every_key_of_every_mode() {
 /// it name the same key with the same words.
 #[test]
 fn each_section_holds_every_key_of_its_list() {
-    let lines = help_lines();
+    let lines = help_lines(&world());
     let needed: Vec<Item> = WORK_ITEMS.iter().filter(|i| !i.optional).copied().collect();
     let form: Vec<Item> = [SESSION_FORM_ITEMS, PROJECT_FORM_ITEMS].concat();
     let sections: [(&str, &[Item]); 11] = [
@@ -215,7 +215,7 @@ fn arrows_and_wheel_scroll_and_stop_at_the_ends() {
     let (model, _) = feed(model, [wheel(false), code(KeyCode::Up)]);
     assert_eq!(scroll(&model), 1);
     let inside = help_rect(&model).height - 2;
-    let last = u16::try_from(help_lines().len()).expect("short") - inside;
+    let last = u16::try_from(help_lines(&world()).len()).expect("short") - inside;
     let (model, _) = feed(model, (0..200).map(|_| code(KeyCode::Down)));
     assert_eq!(scroll(&model), last);
     let (model, _) = feed(model, [wheel(true)]);
@@ -231,7 +231,7 @@ fn a_taller_terminal_keeps_the_sheet_scrolled_to_its_end() {
     let (model, _) = feed(model, (0..200).map(|_| code(KeyCode::Down)));
     let last = |model: &Model| {
         let inside = help_rect(model).height - 2;
-        u16::try_from(help_lines().len()).expect("short") - inside
+        u16::try_from(help_lines(&world()).len()).expect("short") - inside
     };
     assert_eq!(scroll(&model), last(&model));
     let (model, _) = feed(model, [Input::Resized(TERM)]);

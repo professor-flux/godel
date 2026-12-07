@@ -112,7 +112,7 @@ pub const COMMANDS: &[Command] = &[
         'f',
         Group::View,
         "hide panel",
-        "show or hide the panel",
+        "hide the panel",
         Needs::Nothing,
     ),
     command('c', Group::View, "close tab", "close tab", Needs::Tab),
@@ -137,6 +137,26 @@ pub fn key_name(key: char) -> String {
     match key {
         ' ' => "Space".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// The words `command` shows beside its key now: `f`'s say it shows the
+/// panel while the panel is hidden.
+pub fn command_word(model: &Model, command: &Command) -> &'static str {
+    if command.key == 'f' && !model.panel().shown {
+        "show panel"
+    } else {
+        command.word
+    }
+}
+
+/// The name the commands palette gives `command` now, as
+/// [`command_word`] says it.
+pub fn command_name(model: &Model, command: &Command) -> &'static str {
+    if command.key == 'f' && !model.panel().shown {
+        "show the panel"
+    } else {
+        command.name
     }
 }
 
@@ -1140,10 +1160,11 @@ pub fn guide_items(model: &Model) -> Vec<(Rect, char)> {
 
 /// What a key on the guide is drawn as: its key in its group's key
 /// columns, then its words, a blank before each.
-pub fn guide_text(command: &Command) -> (String, String) {
+pub fn guide_text(model: &Model, command: &Command) -> (String, String) {
     let cols = usize::from(group_key_cols(command.group));
     let key = key_name(command.key);
-    (format!(" {key:<cols$}"), format!(" {} ", command.word))
+    let word = command_word(model, command);
+    (format!(" {key:<cols$}"), format!(" {word} "))
 }
 
 /// Where the menu a right click opened lies: at the mouse, its corner
@@ -1286,7 +1307,7 @@ pub const GROUPS: [Group; 4] = [Group::Make, Group::GoTo, Group::Pane, Group::Vi
 /// its section, a heading a row with no words and a blank row before each
 /// section but the first. Built from the lists the foot uses and from
 /// [`COMMANDS`], so it says what the keys do.
-pub fn help_lines() -> Vec<(String, String)> {
+pub fn help_lines(model: &Model) -> Vec<(String, String)> {
     let mut lines: Vec<(String, String)> = Vec::new();
     let row = |key: &str, words: &str| (key.to_string(), words.to_string());
     // A key named twice in one section, as the two forms share some, is
@@ -1312,7 +1333,7 @@ pub fn help_lines() -> Vec<(String, String)> {
     for group in GROUPS {
         lines.push(row(group.title(), ""));
         let keys = COMMANDS.iter().filter(|c| c.group == group);
-        lines.extend(keys.map(|c| (key_name(c.key), c.word.to_string())));
+        lines.extend(keys.map(|c| (key_name(c.key), command_word(model, c).to_string())));
     }
     section(&mut lines, "panel", PANEL_ITEMS);
     section(&mut lines, "arrange", ARRANGE_ITEMS);
@@ -1350,7 +1371,7 @@ fn help_area(size: TermSize) -> Rect {
 /// the bottom of its box.
 pub fn help_last(model: &Model) -> u16 {
     let inside = help_area(model.size).height.saturating_sub(2);
-    u16::try_from(help_lines().len())
+    u16::try_from(help_lines(model).len())
         .unwrap_or(u16::MAX)
         .saturating_sub(inside)
 }
