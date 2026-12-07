@@ -13,11 +13,12 @@ const WAIT: Duration = Duration::from_secs(20);
 /// The label of the one process a test runs, directly under `/`.
 const KEPT: &str = "kept";
 /// The variables an agent passes its own session id in.
-const AGENT_IDS: [&str; 4] = [
+const AGENT_IDS: [&str; 5] = [
     "CLAUDE_CODE_SESSION_ID",
     "PI_SESSION_ID",
     "OPENCODE_SESSION_ID",
     "CODEX_SESSION_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
 ];
 
 /// A throwaway home; its `daemon` is stopped when it drops.

@@ -102,6 +102,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
                 Some(agents::Agent::Codex) => runtime.block_on(bridge::codex(args, build)),
                 Some(agents::Agent::Opencode) => runtime.block_on(bridge::opencode(args, build)),
                 Some(agents::Agent::Pi) => runtime.block_on(bridge::pi(args, build)),
+                Some(agents::Agent::Agy) => runtime.block_on(bridge::agy(args, build)),
                 None if verb == "hook" => runtime.block_on(bridge::hook(args, build)),
                 None => runtime.block_on(bridge::status_line(args, build)),
             });
@@ -110,7 +111,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, name] if word == "view" => return view(&runtime, name, build),
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex [--remove]] | godel guide [board] | godel screen <path> | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex|agy [--remove]] | godel guide [board] | godel screen <path> | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }
@@ -181,7 +182,9 @@ fn install_agent(name: &str, edit: agents::Edit) -> ExitCode {
         return said(
             USAGE,
             "",
-            &format!("install: godel installs into claude, pi, opencode and codex, not {name}"),
+            &format!(
+                "install: godel installs into claude, pi, opencode, codex and agy, not {name}"
+            ),
         );
     };
     let exe = match install::own_exe() {
@@ -222,6 +225,15 @@ fn install_agent(name: &str, edit: agents::Edit) -> ExitCode {
             (
                 file.display().to_string(),
                 agents::edit_codex(&file, edit, &exe),
+            )
+        }
+        agents::Agent::Agy => {
+            let Some(dir) = agents::agy_dir() else {
+                return no_home();
+            };
+            (
+                dir.display().to_string(),
+                agents::edit_agy(&dir, edit, &exe),
             )
         }
         agents::Agent::Claude => {

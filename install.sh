@@ -45,7 +45,7 @@ from_source="cargo install --locked --git https://github.com/professor-flux/gode
 release=
 
 # The agents godel install takes, each run by the program of its name.
-agents="claude pi opencode codex"
+agents="claude pi opencode codex agy"
 
 # Colour and symbols, at a terminal that takes them; else plain words.
 fancy=
@@ -479,7 +479,7 @@ set_up() {
 # The steps to set godel up, godel named as $named, for one who runs them
 # later.
 later() {
-	next="$(printf '%-22s # the daemon, as your user service\n%-22s # and/or: codex, opencode, pi\n%s' \
+	next="$(printf '%-22s # the daemon, as your user service\n%-22s # and/or: codex, opencode, pi, agy\n%s' \
 		"$named install" "$named install claude" "$named")"
 	if [ -n "$fancy" ]; then
 		heading "to set it up"
@@ -680,7 +680,7 @@ main() {
 	fi
 	heading "to switch to the new godel later"
 	say "  $(quoted "$dir/godel") install           # your daemon"
-	say "  $(quoted "$dir/godel") install <agent>   # each agent: claude, pi, opencode, codex"
+	say "  $(quoted "$dir/godel") install <agent>   # each agent: claude, pi, opencode, codex, agy"
 }
 
 main "$@"

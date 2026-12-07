@@ -7,10 +7,10 @@ use std::process::{Command, ExitCode};
 
 use bridge::{
     AUTO_MEMORY_OFF, BY_ID, Conversation, Moment, Names as _, Session, THEN, Topics as _, Usage,
-    codex, forks_claude,
-    identity::{self, CLAUDE, CODEX, Handover, OPENCODE, PI, Resolved},
-    is_message, line, names_claude, names_opencode, opencode, pi, place, run, said, said_codex,
-    said_opencode, said_pi, shown,
+    agy, codex, forks_claude,
+    identity::{self, AGY, CLAUDE, CODEX, Handover, OPENCODE, PI, Resolved},
+    is_message, line, names_claude, names_opencode, opencode, pi, place, run, said, said_agy,
+    said_codex, said_opencode, said_pi, shown,
 };
 use bridge_names_workspaces::WorkspacesNames;
 use bridge_topics_hub::HubTopics;
@@ -46,6 +46,8 @@ const PI_NOT_INSTALLED: &str = "godel's extension is not installed for pi; run g
 /// What the launcher says where opencode's config lacks godel's plugin.
 const OPENCODE_NOT_INSTALLED: &str =
     "godel's plugin is not installed for opencode; run godel install opencode";
+/// What the launcher says where agy's plugins folder lacks godel's plugin.
+const AGY_NOT_INSTALLED: &str = "godel's plugin is not installed for agy; run godel install agy";
 
 /// Whether `word` is a verb of the bridge's.
 pub fn asks(word: &str) -> bool {
@@ -325,6 +327,79 @@ fn for_codex(args: &[String]) -> bool {
     args.first().is_some_and(|agent| agent == codex::AGENT)
 }
 
+/// Becomes agy, unchanged outside a session. Inside one it resumes the
+/// session's conversation by its id, registered first, or, where none is
+/// kept, has the session hand over an id of its own drawing, so the start of
+/// the conversation agy draws an id for takes the session in its folder; the
+/// hooks of the plugin installed in agy's config then find it, and it says
+/// so where the plugin is not installed. It gives agy godel's status line for
+/// this run only, unless the arguments give settings of their own. Arguments
+/// that name a conversation of their own, or a subcommand, are left alone and
+/// nothing is registered or handed over.
+pub async fn agy(args: &[String], build: Build) -> ExitCode {
+    let mut agent = Command::new(AGY);
+    if let Some(session) = session() {
+        detach(&mut agent);
+        if !agy_plugin_installed() {
+            eprintln!("{AGY_NOT_INSTALLED}");
+        }
+        if !agy::names_agy(args) {
+            let kept = match topics(&session, build.clone()) {
+                Some(mut topics) => resumable(&mut topics, &session, agy::is_message).await,
+                None => None,
+            };
+            match kept {
+                // agy starts afresh for an id it does not know, so a resume is
+                // not marked.
+                Some(kept) => {
+                    register_or_say(&session, Agent::Agy, kept.id(), build).await;
+                    agent.args(agy::resumes(args, Some(&kept)));
+                }
+                None => hand_over(&session, build).await,
+            }
+            if !agy::sets_settings(args)
+                && let Ok(exe) = crate::install::own_exe()
+            {
+                let theirs = crate::agents::agy_settings_file()
+                    .and_then(|file| crate::agents::agy_status_line(&file));
+                agent.args(agy::settings_args(&exe, theirs.as_ref()));
+            }
+        } else {
+            unregistered(Agent::Agy);
+        }
+    }
+    let error = agent.args(args).exec();
+    eprintln!("{AGY} cannot be run: {error}");
+    ExitCode::from(NOT_RUN)
+}
+
+/// Has `session` own an id of agy's it draws, which no conversation has, and
+/// hand it over, so the next start of agy in its folder takes the session;
+/// says so where workspaces does not take either.
+async fn hand_over(session: &Session, build: Build) {
+    let handed = match (uuid_v4(), names(build)) {
+        (Ok(id), Some(names)) => {
+            names.own(session, AGY, &id).await.is_ok() && names.hand(session).await.is_ok()
+        }
+        _ => false,
+    };
+    if !handed {
+        eprintln!(
+            "godel cannot hand {} over to agy's next conversation: its hooks will not find it, and its godel calls do not act as the session",
+            session.path()
+        );
+    }
+}
+
+/// Whether agy's plugins folder holds godel's plugin as this binary installs
+/// it.
+fn agy_plugin_installed() -> bool {
+    let (Some(dir), Ok(exe)) = (crate::agents::agy_dir(), crate::install::own_exe()) else {
+        return false;
+    };
+    crate::agents::agy_ready(&dir, &exe)
+}
+
 /// Becomes pi, unchanged outside a session. Inside one it resumes the
 /// session's conversation or starts one under an id of its own drawing, and
 /// names the session by that id in workspaces first, so the extension
@@ -384,14 +459,7 @@ async fn conversation(
     is_message: fn(&str) -> bool,
 ) -> Option<Conversation> {
     let mut topics = topics(session, build)?;
-    let entry = topics.latest(&session.conversation()).await.ok()??;
-    let held = Conversation::held(&entry.value)?;
-    let Conversation::Claude { transcript, .. } = &held else {
-        return None;
-    };
-    if !holds_a_message(std::path::Path::new(transcript), is_message) {
-        return None;
-    }
+    let held = resumable(&mut topics, session, is_message).await?;
     if let Some(begun) = held.begun()
         && let Ok(value) = serde_json::to_value(begun)
     {
@@ -400,6 +468,21 @@ async fn conversation(
         let _ = topics.publish(&session.conversation(), value).await;
     }
     Some(held)
+}
+
+/// The conversation the session last ran, while its transcript holds a
+/// message, read and left unmarked.
+async fn resumable(
+    topics: &mut HubTopics,
+    session: &Session,
+    is_message: fn(&str) -> bool,
+) -> Option<Conversation> {
+    let entry = topics.latest(&session.conversation()).await.ok()??;
+    let held = Conversation::held(&entry.value)?;
+    let Conversation::Claude { transcript, .. } = &held else {
+        return None;
+    };
+    holds_a_message(std::path::Path::new(transcript), is_message).then_some(held)
 }
 
 /// Whether the transcript at `path` is a plain file with a message among its
@@ -435,6 +518,8 @@ pub async fn hook(args: &[String], build: Build) -> ExitCode {
     } else {
         told.await
     };
+    // agy reads a hook's output as one object, so it is given one always.
+    let said = said.or_else(|| (by_id == Some(AGY)).then(|| agy::answer(None)));
     if let Some(answer) = said {
         // A harness that left has no use for it.
         let _ = write!(std::io::stdout(), "{answer}");
@@ -453,9 +538,12 @@ async fn told(
     let session = session_for(by_id, event.as_ref(), build.clone()).await?;
     let event = event?;
     let from_codex = for_codex(args);
+    let from_agy = by_id == Some(AGY);
     let from_opencode = opencode::is_opencode(&event);
     let from_pi = pi::is_pi(&event);
-    let (moment, conversation) = if from_codex {
+    let (moment, conversation) = if from_agy {
+        (agy::moment(&event), agy::conversation(&event))
+    } else if from_codex {
         (codex::moment(&event), codex::conversation(&event))
     } else if from_opencode {
         // By id, the session is the one the event's own id names; otherwise it
@@ -484,7 +572,9 @@ async fn told(
         place(&mut names, &session, &moment).await
     };
     let (held, place) = tokio::join!(held, place);
-    if from_codex {
+    if from_agy {
+        Some(said_agy(&session, held.as_ref(), place.as_ref()))
+    } else if from_codex {
         said_codex(&session, held.as_ref(), place.as_ref())
     } else {
         let say = if from_opencode {
@@ -622,6 +712,15 @@ async fn line_by_id(args: &[String], build: Build) -> ExitCode {
                 line(&mut topics, &session, &usage).await;
             }
             return Some(None);
+        }
+        if agent == agy::AGENT {
+            let shown = line(&mut topics, &session, &agy::usage(input)).await;
+            // agy has no hook for a tool that waits for the user; its line
+            // says so.
+            if agy::asks(input) {
+                let _ = run(&mut topics, &session, &agy::asked(), None).await;
+            }
+            return Some(Some(shown));
         }
         Some(Some(line(&mut topics, &session, &usage_of(input)).await))
     };

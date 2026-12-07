@@ -693,7 +693,7 @@ fn an_end_of_input_at_a_question_is_a_no() {
 const NEXT: &str = "
 next:
   godel install          # the daemon, as your user service
-  godel install claude   # and/or: codex, opencode, pi
+  godel install claude   # and/or: codex, opencode, pi, agy
   godel
 ";
 
@@ -756,7 +756,7 @@ fn at_a_terminal_each_step_is_asked_and_yes_runs_it() {
         "{said}"
     );
     assert!(
-        said.contains("skipped pi, opencode: not found on your PATH")
+        said.contains("skipped pi, opencode, agy: not found on your PATH")
             && said.contains("godel install <agent>"),
         "{said}"
     );
@@ -779,8 +779,8 @@ fn no_to_the_daemon_still_asks_for_the_agents() {
     let site = Site::new();
     site.release("latest/download", "0.1.0");
     site.platform("Darwin", "arm64", false);
-    site.agents(&["claude", "codex", "opencode", "pi"]);
-    let shown = site.install_at_terminal(&[], &["n", "y", "no", "Y", "N"]);
+    site.agents(&["claude", "codex", "opencode", "pi", "agy"]);
+    let shown = site.install_at_terminal(&[], &["n", "y", "no", "Y", "N", "n"]);
     assert_eq!(shown.code, Some(0), "{}", shown.shown);
     assert_eq!(
         site.runs(),
@@ -796,6 +796,7 @@ fn no_to_the_daemon_still_asks_for_the_agents() {
         "godel install ",
         "godel install pi",
         "godel install codex",
+        "godel install agy",
         "godel ",
     ] {
         assert!(next.contains(left), "{said}");
@@ -817,7 +818,7 @@ fn an_answer_that_is_neither_is_asked_again() {
     assert!(
         shown
             .shown
-            .contains("skipped claude, pi, opencode, codex: not found on your PATH"),
+            .contains("skipped claude, pi, opencode, codex, agy: not found on your PATH"),
         "{}",
         shown.shown
     );
@@ -895,7 +896,7 @@ fn setup_all_runs_every_step_without_a_terminal() {
     let said = text(&out.stdout);
     assert!(!said.contains("[Y/n]"), "{said}");
     assert!(
-        said.contains("skipped claude, opencode: not found on your PATH"),
+        said.contains("skipped claude, opencode, agy: not found on your PATH"),
         "{said}"
     );
 }

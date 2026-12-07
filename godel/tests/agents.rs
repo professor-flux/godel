@@ -58,6 +58,7 @@ impl Home {
             "PI_SESSION_ID",
             "OPENCODE_SESSION_ID",
             "CODEX_SESSION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID",
         ] {
             command.env_remove(name);
         }
@@ -952,4 +953,88 @@ fn codex_home_names_the_folder() {
     assert!(output.status.success(), "{output:?}");
     assert!(elsewhere.join("hooks.json").exists());
     assert!(!home.codex_file().exists());
+}
+
+impl Home {
+    /// The folder of godel's plugin for agy, in the test's home.
+    fn agy_plugin(&self) -> PathBuf {
+        self.dir.path().join("home/.gemini/config/plugins/godel")
+    }
+}
+
+#[test]
+fn install_agy_writes_and_removes_the_plugin() {
+    let home = Home::new();
+    let dir = home.agy_plugin();
+    let installed = home.godel(&["install", "agy"]);
+    assert!(installed.status.success(), "{installed:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&installed.stdout),
+        format!("godel's plugin is installed for agy in {}\n", dir.display())
+    );
+    assert_eq!(
+        Home::files(&dir),
+        [PathBuf::from("hooks.json"), PathBuf::from("plugin.json")]
+    );
+    let manifest = read(&dir.join("plugin.json"));
+    assert_eq!(manifest["name"], json!("godel"));
+    let hooks = read(&dir.join("hooks.json"));
+    let handler = json!({
+        "type": "command",
+        "command": format!("{} bridge hook --by-id agy", env!("CARGO_BIN_EXE_godel")),
+        "timeout": 5,
+    });
+    for event in ["SessionStart", "PreInvocation", "Stop"] {
+        assert_eq!(hooks["godel"][event], json!([handler]), "{event}");
+    }
+    assert_eq!(
+        hooks["godel"]["PostToolUse"],
+        json!([{"matcher": "*", "hooks": [handler]}])
+    );
+    assert_eq!(hooks["godel"].as_object().unwrap().len(), 4);
+
+    let again = home.godel(&["install", "agy"]);
+    assert!(again.status.success(), "{again:?}");
+    assert!(String::from_utf8_lossy(&again.stdout).contains("already installed"));
+
+    let removed = home.godel(&["install", "agy", "--remove"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(String::from_utf8_lossy(&removed.stdout).contains("removed for agy"));
+    assert!(!dir.exists());
+    // The plugins folder agy reads stays.
+    assert!(dir.parent().unwrap().exists());
+    let none = home.godel(&["install", "agy", "--remove"]);
+    assert!(none.status.success(), "{none:?}");
+    assert!(String::from_utf8_lossy(&none.stdout).contains("not installed"));
+}
+
+#[test]
+fn an_agy_plugin_folder_that_is_not_godels_is_never_replaced_or_removed() {
+    let home = Home::new();
+    let dir = home.agy_plugin();
+    std::fs::create_dir_all(&dir).unwrap();
+    let theirs = "{\"name\": \"godel\"}\n";
+    std::fs::write(dir.join("plugin.json"), theirs).unwrap();
+    for words in [&["install", "agy"][..], &["install", "agy", "--remove"]] {
+        let output = home.godel(words);
+        assert_eq!(output.status.code(), Some(FAILED), "{words:?}: {output:?}");
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(err.contains("plugin.json"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("plugin.json")).unwrap(),
+            theirs
+        );
+        assert_eq!(Home::files(&dir), [PathBuf::from("plugin.json")]);
+    }
+}
+
+#[test]
+fn a_file_the_user_put_in_the_agy_plugin_folder_stays() {
+    let home = Home::new();
+    let dir = home.agy_plugin();
+    assert!(home.godel(&["install", "agy"]).status.success());
+    std::fs::write(dir.join("notes.md"), "mine\n").unwrap();
+    assert!(home.godel(&["install", "agy", "--remove"]).status.success());
+    assert_eq!(Home::files(&dir), [PathBuf::from("notes.md")]);
 }

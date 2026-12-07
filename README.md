@@ -23,7 +23,7 @@ one in a pane, in whatever shape you want, and it stays live as they work.
   request: a kanban, a leaderboard, a timeline. Ask for a change and it redraws.
 - **Live, not polled.** A board subscribes to the hub, so it redraws the moment
   any agent publishes anything it shows: no refresh, no polling, no stale view.
-- **Works with the agents you use:** Claude Code, Codex, opencode and pi.
+- **Works with the agents you use:** Claude Code, Codex, opencode, pi and agy.
 
 ## How it works
 
@@ -66,7 +66,7 @@ for your machine: it checks the download against the release's `SHA256SUMS`
 and puts `godel` in `~/.local/bin`, naming each step before it starts. Then it
 asks, one question at a time, whether to start the daemon as your user service
 (`godel install`) and to hook up each agent it finds on your `PATH`
-(`godel install claude`, and likewise `codex`, `opencode` and `pi`), and runs
+(`godel install claude`, and likewise `codex`, `opencode`, `pi` and `agy`), and runs
 each step you say yes to with the `godel` it just installed. Set
 `GODEL_SETUP=all` to run them all without asking, or `GODEL_SETUP=none` to run
 none; with no terminal to ask at, it runs none and prints the steps for you to

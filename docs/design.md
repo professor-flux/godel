@@ -46,7 +46,7 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
-| bridge | what ties an agent CLI, Claude Code, pi, opencode or Codex, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
+| bridge | what ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -160,6 +160,9 @@ godel install opencode [--remove]
 godel install codex [--remove]
                     installs godel's hooks into codex's `hooks.json`, or
                     takes them out
+godel install agy [--remove]
+                    installs godel's plugin into agy's global plugins
+                    folder, or deletes it
 godel guide         inside a session, the bridge's one page for its agent
 godel guide board   inside a session, how its agent builds the user a live
                     board: a plain process in the project that subscribes
@@ -190,7 +193,7 @@ godel screen <path> a process's screen as text, for a reader that cannot see
                     from the calls' one description, and this renders on
                     the caller's side
 godel <part> <call> one call, from the command line
-godel bridge <verb>  a session's start, for claude, pi, opencode or codex, and its moments,
+godel bridge <verb>  a session's start, for claude, pi, opencode, codex or agy, and its moments,
                     each a process that exits
 ```
 
@@ -416,7 +419,7 @@ could leave the old daemon stopped and no new one taken. It exits 0 installed,
 1 refused, 2 failed (`outcomes_have_their_exit_codes`).
 
 **Installing into an agent.** `godel install <agent> [--remove]`, for
-`claude`, `pi`, `opencode` or `codex`, puts godel's hooks, extension or plugin
+`claude`, `pi`, `opencode`, `codex` or `agy`, puts godel's hooks, extension or plugin
 into that agent's own user config, once for every session, and `--remove`
 takes them out; what each writes, and how, is the
 [bridge's](../bridge/docs/design.md). The user's own entries stay, a file godel
@@ -579,8 +582,9 @@ command ── godel <part> <call> ── as itself ───▶ any part, withi
 - **A call is made as a caller,** the path whose reach it has. A `godel`
   command finds it in this order:
   1. the session workspaces keeps an agent id it carries under: each of
-     `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `OPENCODE_SESSION_ID` and
-     `CODEX_SESSION_ID` that is set and not blank is looked up with
+     `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `OPENCODE_SESSION_ID`,
+     `CODEX_SESSION_ID` and `ANTIGRAVITY_CONVERSATION_ID` that is set and not
+     blank is looked up with
      workspaces' `whose`, made as `/`
      ([workspaces](../workspaces/docs/design.md)); ids that name two sessions
      are refused, whatever else is set;
@@ -784,9 +788,11 @@ The rules that span parts, each guarded in the part that keeps it:
   out of that entry, so `--remove` gives the settings without it, not as they
   were; an event or `hooks` left empty by a remove is taken out. It has been run
   only against a test's home; Claude Code reading the result is checked by hand.
-  `godel install pi`, `godel install opencode` and `godel install codex` have
-  been run only against a test's home as well; pi, opencode and codex loading
-  what they write is checked by hand. A `cli.json` edit keeps the user's values,
+  `godel install pi`, `godel install opencode`, `godel install codex` and
+  `godel install agy` have been run only against a test's home as well; pi,
+  opencode and codex loading what they write is checked by hand, and agy 1.5.25
+  was seen to list and validate the plugin `godel install agy` wrote in a
+  sandbox home. A `cli.json` edit keeps the user's values,
   not their layout, and a `plugins` list a remove empties is dropped, whether
   the user had it empty before or godel made it.
 - **The plist makes the daemon an interactive job,** since launchd throttles
@@ -898,7 +904,7 @@ The rules that span parts, each guarded in the part that keeps it:
   labels through the frontend.
 - An in-house agent that godel drives with deep control.
 - Turning how godel is used into programs and tools worth keeping.
-- Bridges for agents other than Claude Code, pi, opencode and Codex.
+- Bridges for agents other than Claude Code, pi, opencode, Codex and agy.
 - An agent's calls as its tools, rather than from a command line.
 - Waking an idle agent when something it waits on changes.
 - Frontends other than the terminal, such as a web page or a remote screen.

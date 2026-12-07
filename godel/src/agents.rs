@@ -4,7 +4,7 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use bridge::identity::{CLAUDE, CODEX, OPENCODE, PI};
+use bridge::identity::{AGY, CLAUDE, CODEX, OPENCODE, PI};
 use bridge::{EVENTS, HOOK_TIMEOUT, codex, hook_by_id, is_hook, is_line, line_by_id};
 use serde_json::{Map, Value, json};
 
@@ -19,6 +19,8 @@ pub enum Agent {
     Opencode,
     /// Codex CLI.
     Codex,
+    /// agy, the Antigravity CLI.
+    Agy,
 }
 
 impl Agent {
@@ -29,6 +31,7 @@ impl Agent {
             PI => Some(Agent::Pi),
             OPENCODE => Some(Agent::Opencode),
             CODEX => Some(Agent::Codex),
+            AGY => Some(Agent::Agy),
             _ => None,
         }
     }
@@ -40,6 +43,7 @@ impl Agent {
             Agent::Pi => PI,
             Agent::Opencode => OPENCODE,
             Agent::Codex => CODEX,
+            Agent::Agy => AGY,
         }
     }
 
@@ -47,7 +51,7 @@ impl Agent {
     pub fn what(self) -> &'static str {
         match self {
             Agent::Pi => "extension",
-            Agent::Opencode => "plugin",
+            Agent::Opencode | Agent::Agy => "plugin",
             Agent::Claude | Agent::Codex => "hooks",
         }
     }
@@ -55,8 +59,8 @@ impl Agent {
     /// [`Agent::what`] with its verb: `is` or `are`, `was` or `were`.
     pub fn what_is(self, past: bool) -> &'static str {
         match (self, past) {
-            (Agent::Pi | Agent::Opencode, false) => "is",
-            (Agent::Pi | Agent::Opencode, true) => "was",
+            (Agent::Pi | Agent::Opencode | Agent::Agy, false) => "is",
+            (Agent::Pi | Agent::Opencode | Agent::Agy, true) => "was",
             (_, false) => "are",
             (_, true) => "were",
         }
@@ -743,6 +747,85 @@ pub fn edit_codex(file: &Path, edit: Edit, exe: &str) -> Result<bool, String> {
     }
     write_json(&file, &changed)?;
     Ok(true)
+}
+
+/// agy's folder in the home: its user settings and its global config are
+/// in it.
+fn gemini() -> Option<PathBuf> {
+    Some(directories::BaseDirs::new()?.home_dir().join(".gemini"))
+}
+
+/// The folder of godel's plugin for agy, in the plugins folder of agy's
+/// global config, which agy loads in every run.
+pub fn agy_dir() -> Option<PathBuf> {
+    Some(gemini()?.join("config/plugins").join(bridge::agy::PLUGIN))
+}
+
+/// The file agy reads its user settings from, where the user's own status
+/// line is.
+pub fn agy_settings_file() -> Option<PathBuf> {
+    Some(gemini()?.join("antigravity-cli/settings.json"))
+}
+
+/// The user's own status line in agy's settings `file`, if they set one;
+/// none where the file is missing or holds no JSON. Only read, never written.
+pub fn agy_status_line(file: &Path) -> Option<Value> {
+    let settings: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    settings.get(STATUS_LINE).cloned()
+}
+
+/// Whether the plugin in `dir` is godel's as `exe` installs it.
+pub fn agy_ready(dir: &Path, exe: &str) -> bool {
+    holds(&dir.join("plugin.json"), bridge::agy::MANIFEST)
+        && holds(&dir.join("hooks.json"), &bridge::agy::hooks_text(exe))
+}
+
+/// Applies `edit` to godel's plugin for agy in `dir`, for `exe`: whether it
+/// changed anything. A `plugin.json` there that is not godel's, by its
+/// description, is an error and the folder is left as it is. An install
+/// writes `hooks.json` before `plugin.json`, which makes the folder a plugin,
+/// each whole beside its place, synced and renamed there, so agy never loads
+/// half of one; a remove takes `plugin.json` away first, and the folder with
+/// the files if it is left empty.
+pub fn edit_agy(dir: &Path, edit: Edit, exe: &str) -> Result<bool, String> {
+    let manifest = dir.join("plugin.json");
+    let hooks = dir.join("hooks.json");
+    match std::fs::read_to_string(&manifest) {
+        Ok(text) if !bridge::agy::is_installed(&text) => {
+            return Err(format!(
+                "{} is not godel's plugin, and is left as it is",
+                manifest.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{} cannot be read: {e}", manifest.display())),
+    }
+    let mut changed = false;
+    match edit {
+        Edit::Install => {
+            let text = bridge::agy::hooks_text(exe);
+            for (file, text) in [(&hooks, text.as_str()), (&manifest, bridge::agy::MANIFEST)] {
+                if !holds(file, text) {
+                    write_whole(file, text)
+                        .map_err(|e| format!("{} cannot be written: {e}", file.display()))?;
+                    changed = true;
+                }
+            }
+        }
+        Edit::Remove => {
+            for file in [&manifest, &hooks] {
+                match std::fs::remove_file(file) {
+                    Ok(()) => changed = true,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("{} cannot be removed: {e}", file.display())),
+                }
+            }
+            // Only an empty folder goes; one the user put files in stays.
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
