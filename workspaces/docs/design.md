@@ -75,7 +75,7 @@ Kept    = [Project { path, label, folder }
 | `Command` | the process's arguments, and the variables added to its environment |
 | `Size?` | a size, or none for 24 rows by 80 columns |
 | `Saved` | the process is kept but no holder holds it, as after the machine restarts; it runs again only when a `run` asks |
-| `Screen` | `Screen(s, b)`: `b` redraws the process's current screen, the alternate screen if it is shown, cursor, input modes and keyboard flags on a blank terminal of size `s`, the process's size when the screen was taken |
+| `Screen` | `Screen(s, b)`: `b` redraws the rows that scrolled off the top of the process's main screen, then its current screen, the alternate screen if it is shown, cursor, input modes and keyboard flags on a blank terminal of size `s`, the process's size when the screen was taken |
 | `Resized` | the process's size is now this, from this point in its `Bytes` on, where the screen copy was resized |
 | `Stream T` | `T`s in order, until workspaces or the caller ends it |
 | `Changed` | a process's record as it now is |
@@ -541,9 +541,12 @@ output at most 4 MiB, and a watcher's unread events at most 1024.
   so a later viewer is replayed them.
 - **`?1047h` is not seen as the alternate screen** by the screen copy, so
   flags set under it go on the main stack. Default: they do.
-- **A late viewer gets the screen, not the terminal's scrollback.** A process
-  that leaves output above its screen, rather than redrawing it, loses that
-  output for a viewer who attaches later.
+- **A late viewer gets the screen and only the latest history above it.**
+  The screen copy keeps the rows that scroll off the top of the main screen,
+  up to 2000 rows and 2 MiB, so that the screen and its history still redraw
+  within a line. Older rows are dropped. Rows that leave the alternate
+  screen, or that are erased rather than scrolled off, are not kept. A kept
+  row loses whether it wrapped onto the next.
 - **A late viewer of a process on its alternate screen gets that screen,
   not the main screen behind it,** so when the process leaves the alternate
   screen that viewer shows a blank main screen until the process redraws.
