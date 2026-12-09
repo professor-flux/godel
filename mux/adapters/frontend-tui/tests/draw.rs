@@ -474,6 +474,26 @@ fn the_root_card_with_projects_offers_find_first() {
     assert_eq!(keys, [' ', 'w']);
 }
 
+/// The inbox screen lies over an empty tab's card: a click where a card
+/// line would be does nothing, and the inbox stays open.
+#[test]
+fn a_click_on_the_inbox_over_a_card_does_nothing() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let rect = card_rect(&model);
+    let lines = card_lines(&model);
+    assert!(!lines.is_empty(), "the card is there under the inbox");
+    let model = feed(model, [Input::Key(PREFIX), key('i')]);
+    assert!(model.inbox_shown());
+    for (y, _) in &lines {
+        assert_eq!(spot(&model, rect.x + 3, *y), Spot::Nothing);
+    }
+    let (y, _) = lines[0];
+    let model = feed(model, [click(rect.x + 3, y)]);
+    assert!(model.inbox_shown(), "{:?}", model.mode());
+    assert!(model.form().is_none());
+}
+
 #[test]
 fn a_click_on_a_card_line_runs_it() {
     use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};

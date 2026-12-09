@@ -19,7 +19,7 @@ use super::chrome::{
     palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text, tab_label,
     tabs, view_label, width,
 };
-use super::chrome::{card_lines, card_rect, card_text};
+use super::chrome::{age_text, card_lines, card_rect, card_text};
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::menu::menu_items;
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
@@ -1050,17 +1050,6 @@ fn one_line(text: &str, room: u16) -> String {
     cut(&text, room)
 }
 
-/// How long ago `then` was at `now`, both in milliseconds since the epoch.
-fn age(now: u64, then: u64) -> String {
-    let secs = now.saturating_sub(then) / 1000;
-    match secs {
-        0..60 => "now".into(),
-        60..3600 => format!("{}m", secs / 60),
-        3600..172_800 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86_400),
-    }
-}
-
 /// A link as the inbox shows it: without its scheme.
 fn short_link(link: &str) -> &str {
     ["https://", "http://"]
@@ -1083,7 +1072,7 @@ fn item_lines(model: &Model, intake: &inbox::Intake, mark: &str) -> Vec<(String,
     };
     let head = format!(
         " {mark} {source:<8}  {:>3}  ",
-        age(model.now(), item.received)
+        age_text(model.now().saturating_sub(item.received))
     );
     let indent = " ".repeat(usize::from(width(&head)));
     let note = format!("\"{}\"", item.text);

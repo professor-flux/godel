@@ -2008,7 +2008,6 @@ fn lose(model: &mut Model, held: Held, why: Option<&str>, fx: &mut Vec<Effect>) 
 /// The time is `now`: each wait just asked for starts, and each one due is
 /// made again.
 fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
-    model.now = now;
     if model.inbox_shown() {
         // The ages of the items are drawn from it.
         fx.push(Effect::Draw);

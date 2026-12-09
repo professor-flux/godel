@@ -198,14 +198,14 @@ pub async fn edges_seen<W: Write>(
 ) -> Result<(), String> {
     // Which notification the user's terminal takes; see `notify`.
     let term = std::env::var("TERM").unwrap_or_default();
-    // The time a `Tick` brings: an item's age and a send's time are read
-    // from it, and a wait only needs it to count on.
-    let now = || {
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-    };
+    // The time a `Tick` brings, in milliseconds since the epoch: an item's
+    // age and a send's time are read from it. The epoch is read once and
+    // counted on from the start, so the clock never goes back.
+    let began = Instant::now();
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let now = move || u64::try_from((epoch + began.elapsed()).as_millis()).unwrap_or(u64::MAX);
     let (inputs_tx, mut inputs) = mpsc::channel::<Arrived>(WAITING);
     let mut calls = Calls::new(daemons, build, model.name().to_string(), inputs_tx);
     let drew = |e: io::Error| format!("cannot draw: {e}");

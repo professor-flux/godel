@@ -491,6 +491,8 @@ pub fn intake_note(model: &Model) -> Option<&'static str> {
     }
 }
 
+/// The widest the guide's `i` says: its count is cut at 999.
+const INBOX_WIDEST: &str = "inbox 999+";
 /// What the inbox says while its bot is stopped.
 pub const BOT_STOPPED: &str = "bot stopped: r to restart";
 /// What the inbox says while there is no bot.
@@ -1195,7 +1197,13 @@ fn group_key_cols(group: Group) -> u16 {
 fn group_cols(group: Group) -> u16 {
     let words = (COMMANDS.iter())
         .filter(|c| c.group == group)
-        .map(|c| width(c.word))
+        .map(|c| {
+            if c.key == 'i' {
+                width(INBOX_WIDEST)
+            } else {
+                width(c.word)
+            }
+        })
         .max()
         .unwrap_or(0);
     group_key_cols(group) + words + 3
@@ -1268,11 +1276,13 @@ pub fn guide_text(model: &Model, command: &Command) -> (String, String) {
     let cols = usize::from(group_key_cols(command.group));
     let key = key_name(command.key);
     let word = if command.key == 'i' {
-        format!(
-            "{} {}",
-            command_word(model, command),
-            model.unsorted().len()
-        )
+        let count = model.unsorted().len();
+        let shown = if count > 999 {
+            "999+".to_string()
+        } else {
+            count.to_string()
+        };
+        format!("{} {shown}", command_word(model, command))
     } else {
         command_word(model, command).to_string()
     };
@@ -1601,6 +1611,11 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
             .find(|(cell, _)| cell.contains(at));
         return key.map_or(Spot::Nothing, |(_, key)| Spot::Guide(key));
     }
+    // The inbox screen lies over the panes and the card; only its foot
+    // answers.
+    if model.inbox_shown() && row != 0 && col >= model.panel_width() {
+        return Spot::Nothing;
+    }
     let card = card_rect(model).inner(ratatui::layout::Margin::new(1, 1));
     if !box_open(model)
         && let Some((_, key)) = (card_lines(model).into_iter()).find(|(y, _)| *y == row)
@@ -1618,10 +1633,6 @@ pub fn spot(model: &Model, col: u16, row: u16) -> Spot {
         return tab.map_or(Spot::Nothing, |(path, ..)| Spot::Tab(path));
     }
     let panel = model.panel_width();
-    // The inbox screen lies over the panes; only its foot answers.
-    if model.inbox_shown() && col >= panel {
-        return Spot::Nothing;
-    }
     if col + 1 < panel {
         let shown = panel_rows(model);
         let entry = shown.get(usize::from(row.saturating_sub(area.row)));

@@ -647,7 +647,7 @@ longer drawn is detached.
   columns the work foot's last keys give way, each still in the guide.
 - **A terminal under 42 columns cuts the foot:** the last keys of the widest
   mode's foot are lost; narrower modes lose theirs at their own widths.
-- **The guide needs room:** it takes 8 rows above the foot and the width of its
+- **The guide needs room:** it takes 9 rows above the foot and the width of its
   four groups; on a smaller terminal the foot names the menu's keys instead.
 - **A folder `godel` cannot read stops it at the start,** since a new project's
   folder is filled in from it.
