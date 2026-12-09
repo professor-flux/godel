@@ -8,18 +8,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{self, Event};
 use crossterm::terminal::{self, BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use crossterm::{execute, queue};
+use inbox::ItemId;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
-use wire::{Build, Bytes, Fault, Path};
+use wire::{Build, Bytes, Fault, Path, Topic};
 use wire_rpc_socket::{Client, Error, socket_path};
 use workspaces::{Folder, Size};
 
@@ -197,8 +198,14 @@ pub async fn edges_seen<W: Write>(
 ) -> Result<(), String> {
     // Which notification the user's terminal takes; see `notify`.
     let term = std::env::var("TERM").unwrap_or_default();
+    // The time a `Tick` brings, in milliseconds since the epoch: an item's
+    // age and a send's time are read from it. The epoch is read once and
+    // counted on from the start, so the clock never goes back.
     let began = Instant::now();
-    let now = move || u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let now = move || u64::try_from((epoch + began.elapsed()).as_millis()).unwrap_or(u64::MAX);
     let (inputs_tx, mut inputs) = mpsc::channel::<Arrived>(WAITING);
     let mut calls = Calls::new(daemons, build, model.name().to_string(), inputs_tx);
     let drew = |e: io::Error| format!("cannot draw: {e}");
@@ -224,6 +231,7 @@ pub async fn edges_seen<W: Write>(
                 Effect::Notify(text) => {
                     notify(terminal.backend_mut(), &term, &text).map_err(drew)?;
                 }
+                Effect::Open(link) => open(&link),
                 Effect::Exit(why) => return why.map_or(Ok(()), Err),
                 Effect::List { dir, start } => calls.list_folder(dir, start),
             }
@@ -271,6 +279,26 @@ pub async fn edges_seen<W: Write>(
     }
 }
 
+/// Opens `link` with the system's opener, `open` on macOS and `xdg-open`
+/// elsewhere, as its own process, which a thread waits on so it leaves
+/// nothing behind; one that cannot start opens nothing.
+fn open(link: &str) {
+    let opener = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let started = std::process::Command::new(opener)
+        .arg(link)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    if let Ok(mut child) = started {
+        std::thread::spawn(move || child.wait());
+    }
+}
+
 fn rect(size: TermSize) -> Rect {
     Rect::new(0, 0, size.cols, size.rows)
 }
@@ -308,6 +336,9 @@ struct Request {
     method: &'static str,
     params: Map<String, Value>,
     holds: Option<Held>,
+    /// A call made first on the same connection, the request made only once
+    /// it answers.
+    first: Option<(&'static str, Map<String, Value>)>,
 }
 
 fn params(value: Value) -> Result<Map<String, Value>, String> {
@@ -329,6 +360,7 @@ fn sized(mut value: Value, size: Option<Size>) -> Value {
 /// The wire form of `op` on view `name`: the mux's and workspaces' methods
 /// and params, by their designs; `Err` says why it has none.
 fn request(op: &Op, name: &str) -> Result<Request, String> {
+    let mut first = None;
     let (daemon, method, value, holds) = match op {
         Op::WatchView => (
             Daemon::Mux,
@@ -360,6 +392,19 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
             json!({"name": "status"}),
             Some(Held::Status),
         ),
+        // No owner and no name: every topic below `/`, of which `step`
+        // keeps the inbox's.
+        Op::WatchInbox => (Daemon::Hub, "subscribe", json!({}), Some(Held::Inbox)),
+        Op::Publish { topic, value, .. } => {
+            let schema = declared(topic)?;
+            let at = json!({"owner": topic.owner, "name": topic.name});
+            let mut declare = params(at.clone())?;
+            declare.insert("schema".into(), schema);
+            first = Some(("declare", declare));
+            let mut publish = params(at)?;
+            publish.insert("value".into(), value.clone());
+            (Daemon::Hub, "publish", Value::Object(publish), None)
+        }
         Op::Make { label, folder } => {
             let value = json!({"label": label, "folder": folder});
             (Daemon::Workspaces, "make", value, None)
@@ -427,20 +472,42 @@ fn request(op: &Op, name: &str) -> Result<Request, String> {
         method,
         params: params(value)?,
         holds,
+        first,
     })
+}
+
+/// The schema the inbox declares `topic` with, `intake/<item>`'s or
+/// `inbox/<item>`'s.
+fn declared(topic: &Topic) -> Result<Value, String> {
+    let not_its = || format!("{} is no topic of the inbox", topic.name);
+    let [family, id] = topic.name.segments() else {
+        return Err(not_its());
+    };
+    let id = ItemId::parse(id.as_str()).ok_or_else(not_its)?;
+    match family.as_str() {
+        "intake" => Ok(inbox::declares_intake(&topic.owner, &id).1),
+        "inbox" => Ok(inbox::declares_inbox(&topic.owner, &id).1),
+        _ => Err(not_its()),
+    }
 }
 
 /// What `step` is told when `op` has no value.
 fn failure(op: Op, error: Error) -> Input {
     match error {
         // The view goes on without the hub; see `step`.
-        Error::Mismatch(_) if matches!(op, Op::WatchStatus | Op::LatestReport(_)) => {
-            Input::Answer(op, Reply::Mismatched)
-        }
+        Error::Mismatch(_) if is_hubs(&op) => Input::Answer(op, Reply::Mismatched),
         Error::Mismatch(_) => Input::Mismatched,
         Error::Fault(Fault::Refused { name, .. }) => Input::Answer(op, Reply::Refused(name)),
         other => Input::Answer(op, Reply::Failed(other.to_string())),
     }
+}
+
+/// Whether `op` is a call to the hub.
+fn is_hubs(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::WatchStatus | Op::LatestReport(_) | Op::WatchInbox | Op::Publish { .. }
+    )
 }
 
 /// What a held stream's item tells `step`, or why it is not what the stream
@@ -450,6 +517,7 @@ fn item(held: &Held, value: Value) -> Result<Input, serde_json::Error> {
         Held::View => serde_json::from_value(value).map(Input::Viewed),
         Held::Tree => serde_json::from_value(value).map(Input::Watched),
         Held::Status => serde_json::from_value(value).map(Input::Heard),
+        Held::Inbox => serde_json::from_value(value).map(Input::Inbox),
         Held::Attach(path) => {
             serde_json::from_value(value).map(|output| Input::Output(path.clone(), output))
         }
@@ -516,7 +584,7 @@ struct Calls {
     name: String,
     inputs: mpsc::Sender<Arrived>,
     mux: mpsc::UnboundedSender<(Op, Request)>,
-    /// The hub's `latest`.
+    /// The hub's `latest`, `declare` and `publish`.
     hub: mpsc::UnboundedSender<(Op, Request)>,
     /// Workspaces' `send` and `resize`, which answer at once.
     workspaces: mpsc::UnboundedSender<(Op, Request)>,
@@ -687,7 +755,13 @@ async fn caller(
         };
         let input = match connected {
             Ok(mut connected) => {
-                let answered = connected.call(request.method, request.params).await;
+                let answered = match request.first {
+                    Some((method, params)) => match connected.call(method, params).await {
+                        Ok(_) => connected.call(request.method, request.params).await,
+                        Err(error) => Err(error),
+                    },
+                    None => connected.call(request.method, request.params).await,
+                };
                 if !matches!(answered, Err(Error::Lost(_))) {
                     client = Some(connected);
                 }

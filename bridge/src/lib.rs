@@ -35,6 +35,7 @@ pub use name::{Named, Place, Retitle, Sibling, answer, reads_name, retitle, show
 pub use settings::{
     AUTO_MEMORY_OFF, BY_ID, HOOK_TIMEOUT, THEN, hook_by_id, is_hook, is_line, line_by_id,
 };
+use told::told_new;
 pub use told::{LIMIT, rules, told};
 
 /// The name of one of the bridge's own topics.
@@ -48,6 +49,11 @@ fn name(text: &str) -> Name {
 /// The name every memory's name sits under, in a session and its project.
 fn memories() -> Name {
     name("memory")
+}
+
+/// The name every item's name sits under in a project: `inbox/<item>`.
+fn inbox() -> Name {
+    name("inbox")
 }
 
 /// A session's path, which owns the bridge's topics.
@@ -75,6 +81,11 @@ impl Session {
     pub fn project(&self) -> Option<Path> {
         let parent = self.0.parent();
         (!parent.is_root()).then_some(parent)
+    }
+
+    /// The topic that keeps the ids of the inbox's items the agent was told.
+    fn inbox_told(&self) -> Topic {
+        self.topic("inbox-told")
     }
 
     /// The topic that keeps the conversation the session runs.
@@ -250,6 +261,49 @@ impl Memory {
     }
 }
 
+/// An item the user sent the session's project, while it is new: what the
+/// inbox keeps as `{"new": {"item": {"text", "links", …}, "sent"}}` under the
+/// project's `inbox/<id>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxItem {
+    /// The item's id, the last segment of its topic's name.
+    pub id: Name,
+    /// Its text.
+    pub text: String,
+    /// The URLs in its text.
+    pub links: Vec<String>,
+}
+
+impl InboxItem {
+    /// The item `value` holds under the topic name `name`, `inbox/<id>`; none
+    /// for an item used (`{"done": {}}`), another name or an unknown shape.
+    pub fn read(name: &Name, value: &Value) -> Option<InboxItem> {
+        let [family, id] = name.segments() else {
+            return None;
+        };
+        if family.as_str() != "inbox" {
+            return None;
+        }
+        let item = value.get("new")?.get("item")?;
+        let links = item.get("links")?.as_array()?;
+        Some(InboxItem {
+            id: Name::new([id.as_str()]).ok()?,
+            text: item.get("text")?.as_str()?.to_owned(),
+            links: links
+                .iter()
+                .filter_map(|link| Some(link.as_str()?.to_owned()))
+                .collect(),
+        })
+    }
+}
+
+/// What `inbox-told` holds: the ids of the items the agent was told.
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct InboxTold {
+    /// Each id.
+    told: Vec<String>,
+}
+
 /// An entry the hub holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -273,6 +327,10 @@ pub struct Held {
     /// Each memory's topic and latest value: the session's own, then its
     /// project's.
     pub memories: Vec<(Topic, Value)>,
+    /// Each of the project's `inbox/<item>` topics and its latest value.
+    pub inbox: Vec<(Topic, Value)>,
+    /// The session's `inbox-told`.
+    pub told_inbox: Option<Entry>,
 }
 
 impl Held {
@@ -287,6 +345,27 @@ impl Held {
             Some(Status::Working { worked } | Status::Waiting { worked, .. }) => worked,
             _ => false,
         }
+    }
+
+    /// The project's new items, in the order the hub gave them.
+    fn new_items(&self) -> Vec<InboxItem> {
+        self.inbox
+            .iter()
+            .filter_map(|(topic, value)| InboxItem::read(&topic.name, value))
+            .collect()
+    }
+
+    /// The new items the agent was not told yet.
+    fn untold(&self) -> Vec<InboxItem> {
+        let told: Vec<String> = self
+            .told_inbox
+            .as_ref()
+            .and_then(|entry| serde_json::from_value::<InboxTold>(entry.value.clone()).ok())
+            .map(|told| told.told)
+            .unwrap_or_default();
+        let mut items = self.new_items();
+        items.retain(|item| !told.contains(&item.id.to_string()));
+        items
     }
 
     /// Whether the last report followed the turn's start.
@@ -304,6 +383,9 @@ pub struct Step {
     /// Whether the agent is told its rules and what the hub holds: the text
     /// also needs the session's name, read beside the hub, so `told` makes it.
     pub tell: bool,
+    /// The ids of the inbox's items the agent is told at a prompt: those new
+    /// since it was last told.
+    pub tell_inbox: Vec<Name>,
 }
 
 /// The bridge's own topics and the schema each is declared with.
@@ -319,6 +401,7 @@ pub fn declares(session: &Session) -> Vec<(Topic, Value)> {
             json!({"kind": "Series", "shape": schema_of::<Report>()}),
         ),
         (session.conversation(), state(schema_of::<Conversation>())),
+        (session.inbox_told(), state(schema_of::<InboxTold>())),
     ]
 }
 
@@ -343,7 +426,19 @@ pub fn step(session: &Session, moment: &Moment, held: &Held) -> Step {
         let value = serde_json::to_value(status).unwrap_or(Value::Null);
         (session.topic("status"), value)
     };
-    let (publish, tell) = match moment {
+    // What the agent knows of its project's inbox after this moment: every
+    // new item, once a start or a prompt has told it.
+    let told_all = || {
+        let told = held
+            .new_items()
+            .iter()
+            .map(|item| item.id.to_string())
+            .collect();
+        let value = serde_json::to_value(InboxTold { told }).unwrap_or(Value::Null);
+        (session.inbox_told(), value)
+    };
+    let mut tell_inbox = Vec::new();
+    let (mut publish, tell) = match moment {
         Moment::Started => (vec![status(Status::Idle)], true),
         Moment::Compacted => (Vec::new(), true),
         Moment::Prompted => (
@@ -369,7 +464,24 @@ pub fn step(session: &Session, moment: &Moment, held: &Held) -> Step {
         Moment::Stumbled => (vec![status(Status::Failed)], false),
         Moment::Ended => (vec![status(Status::Ended)], false),
     };
-    Step { publish, tell }
+    // A session under `/` has no project, and so no inbox.
+    if session.project().is_some() {
+        match moment {
+            Moment::Started => publish.push(told_all()),
+            Moment::Prompted => {
+                tell_inbox = held.untold().into_iter().map(|item| item.id).collect();
+                if !tell_inbox.is_empty() {
+                    publish.push(told_all());
+                }
+            }
+            _ => {}
+        }
+    }
+    Step {
+        publish,
+        tell,
+        tell_inbox,
+    }
 }
 
 /// A call to the hub that did not complete.
@@ -425,6 +537,13 @@ async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> 
             if let Some(project) = session.project() {
                 let shared = topics.below(&project, &memories()).await;
                 held.memories.extend(shared.unwrap_or_default());
+                held.inbox = topics.below(&project, &inbox()).await.unwrap_or_default();
+            }
+        }
+        Moment::Prompted => {
+            if let Some(project) = session.project() {
+                held.inbox = topics.below(&project, &inbox()).await.unwrap_or_default();
+                held.told_inbox = topics.latest(&session.inbox_told()).await.unwrap_or(None);
             }
         }
         Moment::Asked { .. } => {
@@ -444,7 +563,7 @@ async fn held<T: Topics>(topics: &mut T, session: &Session, moment: &Moment) -> 
                 .await
                 .unwrap_or(None);
         }
-        Moment::Prompted | Moment::Ran | Moment::Stumbled | Moment::Ended => {}
+        Moment::Ran | Moment::Stumbled | Moment::Ended => {}
     }
     held
 }
@@ -467,6 +586,7 @@ pub async fn run<T: Topics>(
     }
     let held = held(topics, session, moment).await;
     let step = step(session, moment, &held);
+    let tells = step.tell || !step.tell_inbox.is_empty();
     let kept = kept(session, moment, conversation);
     // The status goes first, so a conversation the hub refuses never holds it up.
     for (topic, value) in step.publish.into_iter().chain(kept) {
@@ -474,7 +594,23 @@ pub async fn run<T: Topics>(
             break;
         }
     }
-    step.tell.then_some(held)
+    tells.then_some(held)
+}
+
+/// What the agent is told at `moment`, where `held` is what the hub holds
+/// for a moment that tells: at a prompt, only the inbox's items new since it
+/// was last told; otherwise its rules and what the hub holds.
+fn telling(
+    session: &Session,
+    moment: &Moment,
+    named: Option<&Named>,
+    held: Option<&Held>,
+) -> Option<String> {
+    let held = held?;
+    match moment {
+        Moment::Prompted => told_new(&held.untold()),
+        _ => Some(told(session, named, held)),
+    }
 }
 
 /// The bridge's reach into workspaces, as the session: where it is placed.
@@ -507,24 +643,34 @@ pub fn said(
     shown: Option<&str>,
 ) -> Option<String> {
     let named = place.map(|place| &place.named);
-    let told = held.map(|held| told(session, named, held));
+    let told = telling(session, moment, named, held);
     answer(told, retitle(moment, named, shown))
 }
 
 /// What the hook prints for `moment` when Codex sent it: what the agent is
-/// told, as plain text, which Codex adds to the model's context. Codex takes no
-/// title from a hook, so none is set.
-pub fn said_codex(session: &Session, held: Option<&Held>, place: Option<&Place>) -> Option<String> {
+/// told, as plain text, which Codex adds to the model's context at a start, a
+/// compaction and a prompt. Codex takes no title from a hook, so none is set.
+pub fn said_codex(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+) -> Option<String> {
     let named = place.map(|place| &place.named);
-    held.map(|held| told(session, named, held))
+    telling(session, moment, named, held)
 }
 
-/// What the hook prints for a moment agy sent: what the agent is told, as a
-/// system message, in the one object agy reads. agy takes no title from a
-/// hook, so none is set.
-pub fn said_agy(session: &Session, held: Option<&Held>, place: Option<&Place>) -> String {
+/// What the hook prints for `moment` when agy sent it: what the agent is
+/// told, as a system message, in the one object agy reads. agy takes no
+/// title from a hook, so none is set.
+pub fn said_agy(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+) -> String {
     let named = place.map(|place| &place.named);
-    agy::answer(held.map(|held| told(session, named, held)))
+    agy::answer(telling(session, moment, named, held))
 }
 
 /// What the hook prints for `moment` when pi sent it: as [`said`], in the
@@ -537,7 +683,7 @@ pub fn said_pi(
     shown: Option<&str>,
 ) -> Option<String> {
     let named = place.map(|place| &place.named);
-    let told = held.map(|held| told(session, named, held));
+    let told = telling(session, moment, named, held);
     let title = retitle(moment, named, shown).map(|retitle| retitle.title().to_owned());
     pi::answer(told, title)
 }
@@ -612,7 +758,7 @@ pub fn said_opencode(
     shown: Option<&str>,
 ) -> Option<String> {
     let named = place.map(|place| &place.named);
-    let told = held.map(|held| told(session, named, held));
+    let told = telling(session, moment, named, held);
     let title = retitle(moment, named, shown).map(|retitle| retitle.title().to_owned());
     opencode::answer(told, title)
 }

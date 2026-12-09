@@ -6,6 +6,7 @@ mod build;
 mod codex_server;
 mod command;
 mod daemon;
+mod inbox;
 mod install;
 mod random;
 mod screen;
@@ -90,6 +91,9 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, page] if word == "guide" && page == "board" => {
             return Ok(runtime.block_on(bridge::guide(build, bridge::Page::Board)));
         }
+        [word, args @ ..] if word == "inbox" => {
+            return Ok(runtime.block_on(inbox::run(args, build)));
+        }
         [word, path] if word == "screen" => {
             return Ok(runtime.block_on(screen::run(path, build)));
         }
@@ -111,7 +115,7 @@ fn run(words: &[String]) -> anyhow::Result<ExitCode> {
         [word, name] if word == "view" => return view(&runtime, name, build),
         _ => {
             eprintln!(
-                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex|agy [--remove]] | godel guide [board] | godel screen <path> | godel <part> <call> | godel bridge <verb>; try --help"
+                "usage: godel | godel view <name> | godel --version | godel daemon | godel install [claude|pi|opencode|codex|agy [--remove]] | godel guide [board] | godel screen <path> | godel inbox <verb> | godel <part> <call> | godel bridge <verb>; try --help"
             );
             return Ok(ExitCode::from(USAGE));
         }

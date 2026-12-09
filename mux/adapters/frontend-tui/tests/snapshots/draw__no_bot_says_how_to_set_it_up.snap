@@ -1,0 +1,30 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: drawn
+---
+" main   /                                                                                           "
+"  /                    │ inbox · 3 unsorted                                                         "
+"  content-creation     │ no bot: godel inbox setup telegram                                         "
+"  godel                │────────────────────────────────────────────────────────────────────────────"
+"  job-search           │ ▸ telegram   2m  instagram.com/reel/Cx1                                    "
+"                       │                  "I like this type of transition"                          "
+"                       │   telegram   1h  "remember: ask Riya about the referral"                   "
+"                       │   terminal   3h  "idea: thread on rust error handling"                     "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │                                                                            "
+"                       │────────────────────────────────────────────────────────────────────────────"
+"                       │ send to:  1 content-creation   2 godel   3 job-search                      "
+" ↑↓  move  1-9  send  /  filter  d  dismiss  Enter  open link  r  run bot  Esc  back                "
+
+cursor: 0,0

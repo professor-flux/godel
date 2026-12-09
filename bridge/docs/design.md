@@ -5,7 +5,9 @@ The bridge connects an agent CLI, Claude Code, [pi](#pi), opencode,
 state in the hub as the session runs, and it teaches the agent to publish what
 only the agent knows: its reports, its tasks and its memories. So the hub holds
 what the user needs to come back to a session after a break
-([system design](../../docs/design.md)). It also names the session in the agent
+([system design](../../docs/design.md)). It tells the agent the items the user
+sent its project's [inbox](../../inbox/docs/design.md), at a start and at each
+prompt that has new ones. It also names the session in the agent
 after its label in workspaces, so the agent's own lists show what godel shows.
 And it writes the guide, the one page `godel guide` prints for any agent in a
 session, whatever its CLI.
@@ -185,12 +187,14 @@ kept. A state topic holds the current value; a series holds a log.
 | session | `turn` | state | bridge | nothing; its entry's time is when the current turn began |
 | session | `usage` | state | bridge | `Usage` |
 | session | `conversation` | state | bridge | `Conversation`, the one the session last ran |
+| session | `inbox-told` | state | bridge | `InboxTold`, the ids of the inbox's items the agent was told |
 | session | `report` | series | agent | `Report` |
 | session | `tasks` | state | agent | `Tasks`, the whole current list |
 | session | `facts/<name>` | state | agent | any shape the agent declares |
 | session | `memory/<name>` | state | agent | `Memory` |
 | project | `facts/<name>` | state | any session in it | any shape a session declares |
 | project | `memory/<name>` | state | any session in it | `Memory` |
+| project | `inbox/<item>` | state | the [inbox](../../inbox/docs/design.md); the bridge only reads it | `Delivered`, the inbox's |
 
 `Session::topic` gives a topic of the session; a session directly under `/`
 has no project (`Session::project` is none), so it has only its own.
@@ -207,7 +211,16 @@ Task   { title : Text, state : Todo | Doing | Blocked | Done }
 Memory = Kept { title : Text, text : Text } | Deleted
 Conversation = Claude { id : Text, transcript : Text, resuming : Bool }
              | Opencode { session : Text }
+InboxTold { told : [Text] }
+InboxItem { id : Name, text : Text, links : [Text] }
 ```
+
+The core names no inbox crate (`bridge_core_is_pure`), so `InboxItem::read`
+reads an `inbox/<item>` value itself, by the shape the inbox writes: some only
+for `{"new": {"item": {"text", "links", …}, …}}`, and none for `{"done": {}}`
+or any other value. A godel test, `every_inbox_item_reads_as_the_item_the_bridge_tells`,
+holds the two to one shape, and `an_inbox_item_reads_what_the_inbox_core_writes`
+reads a value the inbox core printed.
 
 | term | definition |
 |---|---|
@@ -224,8 +237,8 @@ Conversation = Claude { id : Text, transcript : Text, resuming : Bool }
 
 | harness event ([hooks](https://code.claude.com/docs/en/hooks.md)) | the bridge |
 |---|---|
-| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, tells the agent who it is, its rules, tasks, last report, its memories and its project's, and sets its title; after compaction, which can fall mid-turn, it only tells |
-| `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working`, and sets the title where it changed |
+| `SessionStart` | declares its topics, keeps the conversation, publishes `Idle`, then, in a project, `inbox-told` with every new item's id; tells the agent who it is, its rules, tasks, last report, its memories and its project's, and its project's new inbox items; and sets its title; after compaction, which can fall mid-turn, it only tells |
+| `UserPromptSubmit` | keeps the conversation, publishes `turn`, then `Working`; in a project, where the inbox holds items `inbox-told` does not name, tells the agent those and publishes `inbox-told` with every new item's id; and sets the title where it changed |
 | `PermissionRequest` | publishes `Waiting` |
 | `PostToolUse`, `PostToolUseFailure` | publishes `Working { worked : true }` |
 | `Stop` | publishes `Done`, with the `Mark` |
@@ -313,7 +326,12 @@ stuck hook never holds up opencode.
 
 The plugin applies the hook's answer: `told` goes as one synthetic message once the
 session exists (kept for the session's `session.created` where it does not yet),
-and `title` is set on the session. opencode titles a session itself
+and `title` is set on the session. At a prompt (`session.inbox.enqueued` of a
+user's message) that message carries the inbox's new items: a synthetic message
+is one the model reads as user input, delivered by default as `steer`, before
+the agent's next model call, even mid-work ([API](https://opencode.ai/docs/server/),
+`session.synthetic`, `Session.Inbox.Delivery`;
+`pi_and_opencode_are_told_new_items_at_a_prompt`). opencode titles a session itself
 after its first turn, so the plugin re-asserts the label's title at each rename.
 
 Usage is published at each turn end: cost from `session.usage.updated`, and the
@@ -400,6 +418,34 @@ latest NAME --owner OWNER`, in the header of the session's own; a session
 with no memories of its own shows only its project's line and titles. The name is read as for the title, so a session
 workspaces does not name is told its path alone.
 
+In a project, the inbox's new items close the start text, and at a prompt
+the items new since the agent was last told are all it is told:
+
+```
+Your inbox (godel inbox done ITEM when used):      at a start; every new item
+New in your inbox:                                 at a prompt; only the untold
+- <id>: <first link, or nothing>  <text>           one line each, in the hub's order
+…and N more: godel inbox list                      where the rest do not fit
+```
+
+An item's text is cut to 200 characters and each control character in it, or
+in its link, is a space, so an item is one line. The whole is within `LIMIT`:
+at a start the memories leave room for the inbox's header and count
+(`inbox_told_fits_the_limit`). `inbox-told` holds the ids told; a start sets
+it to every new item, and a prompt that tells sets it to every new item, so an
+item is told at a start and then at no prompt until the next start
+(`inbox_told_at_start_lists_new_items`, `a_prompt_tells_only_new_items`); a
+prompt with nothing new tells nothing and prints what it printed before
+(`a_prompt_with_nothing_new_tells_nothing`). A compaction tells every new item
+again and publishes nothing. A session with no project reads no inbox
+(`a_session_without_a_project_has_no_inbox`). How each harness takes the text
+at a prompt: Claude Code adds a `UserPromptSubmit` hook's plain stdout, or its
+`additionalContext`, to the model's context
+([hooks](https://code.claude.com/docs/en/hooks.md), *UserPromptSubmit
+decision control*), so where the title is set too, the one object names
+`UserPromptSubmit` (`a_prompt_answer_names_user_prompt_submit`); Codex, pi and
+opencode as their sections say.
+
 ### pi
 
 pi ([`@earendil-works/pi-coding-agent`](https://pi.dev/docs/latest)) runs
@@ -482,7 +528,12 @@ PiAnswer { told : Text?, title : Text? }
 The extension gives `told` to the model with `pi.sendMessage`, as a custom
 message that is not displayed: pi keeps it in the session and sends it with
 the next model call, so it is in the context after a resume, and is sent again
-after a compaction. `title` goes to `pi.setSessionName`, and the input's
+after a compaction. At a prompt the extension awaits the hook in
+`before_agent_start`, and pi counts as busy while a run starts, including
+`before_agent_start`, so a message sent meanwhile goes into the starting run
+([extensions](https://pi.dev/docs/latest/extensions), *Lifecycle Overview*):
+the inbox's new items reach the model with the prompt
+(`pi_and_opencode_are_told_new_items_at_a_prompt`). `title` goes to `pi.setSessionName`, and the input's
 `session_title` is `pi.getSessionName()`, so the title is set only where it
 changed, as for Claude Code. The conversation is pi's
 `sessionManager.getSessionId()` and `getSessionFile()`, kept at a start and a
@@ -625,8 +676,12 @@ launcher's `…_args_name_is_neither_minted_nor_registered` test). Where
 `godel's hooks are not installed for codex; run godel install codex`.
 
 The hook prints what the agent is told as plain text, which Codex adds to the
-model's context at a start and a compaction. Codex takes no title from a hook, so
-the session is not titled in Codex; its label shows in godel.
+model's context at a start and a compaction, and at a prompt, where a
+`UserPromptSubmit` hook's plain stdout is added as extra developer context
+([hooks](https://developers.openai.com/codex/hooks), *UserPromptSubmit*), so
+the inbox's new items reach it there (`codex_is_told_new_items_at_a_prompt`).
+Codex takes no title from a hook, so the session is not titled in Codex; its
+label shows in godel.
 
 Codex has no status line command. At each `Stop` and `Interrupt` the line reads the last
 `token_count` record in the last MiB of the rollout `transcript_path` names:
@@ -699,7 +754,8 @@ its own conversation and its root's, `rootConversationId`; one whose root is
 not its own moves nothing, takes nothing and keeps no conversation. The hook
 always prints one JSON object, since agy reads its output as one: `{}` where
 there is nothing to say, as for a conversation godel does not own, or, at a
-start, what the agent is told as a system message:
+start, what the agent is told as a system message, and at a prompt, in a
+project, the inbox's items new to it, as the other agents are told them:
 
 ```
 AgyAnswer { injectSteps : [{ systemMessage : { systemMessage : Text } }] }
@@ -885,7 +941,9 @@ call is made as, read as that session each time it runs:
   what it is doing, and the call that reads one's last report;
 - what it may do: read at or below its parent, change only below itself, and
   in a project, its project's topics, and start, run, rename or end its
-  project's plain processes;
+  project's plain processes, and read its project's inbox with `godel inbox
+  list` and mark an item used with `godel inbox done ITEM`
+  (`the_guide_names_inbox_list_and_done`);
 - what to publish, `report`, `tasks`, `memory` and `facts`, each with when to use
   it and the exact `godel hub` calls, so the agent declares each topic it
   names; in a project, that its project's memory and facts are the same calls
@@ -1063,6 +1121,11 @@ stays one page.
 | **The guide teaches without the daemon, and only inside a session** | an agent left with nothing when a part is down, a page that claims to be live with nothing read, or a page printed for no session | `the_guide_without_workspaces_still_teaches`, `a_page_with_nothing_read_claims_nothing_live`, `a_guide_workspaces_cannot_place_reads_no_hub`, `godel_guide_without_a_daemon_still_teaches`, `godel_guide_outside_a_session_says_so` |
 | **The core is pure** | a rule that cannot be tested without a hub or a harness | `bridge_core_is_pure` |
 | **A deleted memory is never told** | stale text returning to the agent | `a_deleted_memory_stays_out` |
+| **The agent is told its project's new inbox items, each once a session at a prompt** | an item the user sent that no agent hears of, a used item told again, or the same items repeated at every prompt | `inbox_told_at_start_lists_new_items`, `a_prompt_tells_only_new_items`, `a_prompt_with_nothing_new_tells_nothing`, `inbox_told_is_declared` |
+| **What the inbox tells fits, one line an item** | an agent flooded, the text moved to a file it does not read, or an item's newline or escape adding lines | `inbox_told_fits_the_limit`, `an_items_text_stays_on_its_line` |
+| **Only a session in a project has an inbox** | a session under `/` reading or keeping one | `a_session_without_a_project_has_no_inbox` |
+| **The bridge reads the items the inbox writes** | a change to the inbox's shape leaving every agent untold, unseen | `every_inbox_item_reads_as_the_item_the_bridge_tells` (godel), `an_inbox_item_reads_what_the_inbox_core_writes` |
+| **Each harness takes the inbox at a prompt** | new items reaching the agent only at its next start | `a_prompt_answer_names_user_prompt_submit`, `codex_is_told_new_items_at_a_prompt`, `pi_and_opencode_are_told_new_items_at_a_prompt` |
 | **A start tells the session's memories, then its project's, and no one else's** | a session that never learns what its project kept, a project's memories shown as its own, a sibling's or a process's memories told, or a session under `/` told the user's | `start_loads_project_memories`, `start_without_project_memories`, `session_under_root_loads_no_project`, `project_memories_cut_short_stay_under_the_projects_line`, `below_takes_the_exact_owner_and_the_names_at_or_below`, `a_start_holds_its_own_memories_then_its_projects`, `a_session_writes_its_projects_memory_and_every_session_in_it_is_told` |
 | **Every topic the bridge declares is the session's own** | the bridge writing its state into the project or `/` | `the_conversation_is_declared` |
 | **The agent is named after the label** | a session the agent lists with no name, or with the name it had before a rename | `a_session_is_named_after_its_label_and_a_rename_reaches_it`, `a_session_is_titled_by_its_project_and_label`, `a_session_is_named_by_its_label_and_its_projects`, `a_session_kept_under_the_root_has_no_project` |
@@ -1136,7 +1199,8 @@ any project's, which Claude Code runs together.
 **What is told fits the harness's limit.** A hook's text past 10,000 characters is
 moved to a file, with a short preview in its place. The rules come first, then
 the tasks and last report, then all memories if they fit, the session's own
-before its project's. Otherwise each memory's name and title follow in the same
+before its project's, within the limit less the room the inbox's header and
+count need; then the inbox's items that fit. Otherwise each memory's name and title follow in the same
 order, the project's under their line, as many as fit, and the agent reads the
 rest with `godel hub latest` or `subscribe`. The memories are read as two
 `subscribe`s up to `Live`, one at the session and one at its project, each kept
@@ -1363,6 +1427,25 @@ report as they stand.
   imports nothing but `node:child_process`.
 - **The hub's store is not encrypted,** so a secret an agent publishes would sit
   in it; the rule against that is only text.
+- **What is told at a prompt has been seen in no real harness;** each follows
+  the harness's documentation read on 2026-12-06, cited above.
+- **opencode's synthetic message at a prompt can start a run of its own:** it
+  starts the agent unless it is busy ([API](https://opencode.ai/docs/server/),
+  `session.synthetic`), so where a turn ends before the hook answers, the new
+  items start another turn.
+- **A prompt whose `inbox-told` read fails tells every new item again,** as one
+  that reads none; a start whose inbox read fails keeps an empty `inbox-told`,
+  so the next prompt tells every new item.
+- **`inbox-told` is published before the harness shows the answer:** the hook
+  marks the items told, then prints them. Where that answer is lost, the hook
+  killed at the harness's timeout or by opencode's plugin at 5 s, those items
+  are marked told yet never seen, until the next start tells every new item.
+  The item is not lost: it stays `New` in its project and in `godel inbox list`.
+- **A compaction tells every new item and keeps nothing,** so an item first
+  told there is told again at the next prompt.
+- **Each prompt in a project reads the project's whole inbox,** a `subscribe`
+  up to `Live`, inside the moment's one deadline; a hub too slow for it tells
+  nothing new at that prompt.
 - **opencode's `permission.asked` payload** is taken from the API schema (`title`,
   `type`); no probe asked for a permission.
 - **A plugin cleanup means the TUI is going:** whether a reload also disposes the

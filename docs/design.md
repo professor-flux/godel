@@ -38,7 +38,7 @@ godel is not:
 ## Parts
 
 ```
-godel = Hub × Workspaces × Mux × [Bridge]
+godel = Hub × Workspaces × Mux × Inbox × [Bridge]
 ```
 
 | Part | Is |
@@ -46,7 +46,8 @@ godel = Hub × Workspaces × Mux × [Bridge]
 | hub | the shared store of published data |
 | workspaces | the tree of projects, sessions and processes, kept alive, and the tree kept in the hub; godel's process topology |
 | mux | the user's views of the tree: tabs, how each arranges its panes, and the user's actions on them; a frontend draws them |
-| bridge | what ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, names the session in the agent after its label, and writes the guide any agent in a session reads |
+| inbox | the place items from outside the terminal wait until the user sends each to a project: the items and their topics in the hub, and the transitions between them |
+| bridge | what ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel: it records the session's state in the hub, teaches the agent to publish its reports, tasks and memories, tells it the items the user sent its project's inbox, names the session in the agent after its label, and writes the guide any agent in a session reads |
 
 Agents and commands are not parts: they are processes that workspaces runs.
 `wire` is not a part either: it is the [call format](../wire/docs/design.md) every part speaks, with no
@@ -104,8 +105,10 @@ runtime     godel ─────▶ every part and adapter
 layer 3     bridge ──┬─▶ workspaces
                      └─▶ hub
 layer 2     mux ─────┬─▶ workspaces
+                     ├─▶ inbox
                      └─▶ hub
 layer 1     workspaces ─▶ hub
+            inbox ──────▶ hub
 layer 0     hub          depends on no part
 
 foundation  wire ◀────── every part
@@ -192,6 +195,15 @@ godel screen <path> a process's screen as text, for a reader that cannot see
                     Not a workspaces call: `godel <part> <call>` is read
                     from the calls' one description, and this renders on
                     the caller's side
+godel inbox <verb>  the inbox, as the caller: `add <text>` takes an item in and prints
+                    its id; `list [--json]` shows the user the unsorted items,
+                    and a session its project's new ones; `send <item> <path>`
+                    sends an item to a project, refused (1) where no project is
+                    at the path; `dismiss <item>`; `done <item>` marks the
+                    session's project's item done; `setup telegram` connects
+                    the user's bot and starts its intake; `intake telegram
+                    --config <file>` is that intake. A line it cannot read
+                    prints its usage (64) ([inbox](../inbox/docs/design.md))
 godel <part> <call> one call, from the command line
 godel bridge <verb>  a session's start, for claude, pi, opencode, codex or agy, and its moments,
                     each a process that exits
@@ -726,7 +738,7 @@ span parts, below).
 | 3 | data rewritten; a reader misreading data in a shape it never checked | hub tests `schema_first`, `nothing_is_edited`, `a_removed_topic_starts_fresh`; `hub-datastore-sqlite` test `a_removal_deletes_nothing` |
 | 4 | one process corrupting another's data or ending another's process | hub, workspaces and mux tests `access`; workspaces test `a_session_controls_its_projects_plain_processes` |
 | 5 | two requests starting the same process twice | workspaces test `concurrent_runs_give_one`; frontend test `only_end_ends_a_process` (the mux's share) |
-| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), bridge test `bridge_core_is_pure` (the bridge), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); each checks that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
+| 6 | a rule that can only be tested with a real socket, store or terminal, and an effect hidden where no test sees it | wire test `wire_core_is_pure` (wire, the foundation every core names), hub test `hub_core_is_pure` (the hub), workspaces test `workspaces_core_is_pure` (workspaces), bridge test `bridge_core_is_pure` (the bridge), inbox test `inbox_core_is_pure` (the inbox), mux tests `mux_core_is_pure`, `frontend_logic_has_no_effects` (the mux); each checks that its core's normal dependencies, and everything they pull in, name no runtime, socket, store or terminal crate, and its source names no I/O, clock, thread or process module |
 
 The access rule is a guardrail against mistakes, not a security boundary: every
 process runs as the user.
@@ -747,6 +759,8 @@ The rules that span parts, each guarded in the part that keeps it:
 | a process and its view outlive the daemon, while the view's shape is unchanged | godel test `a_process_and_its_view_outlive_the_daemon` |
 | a kept process outlives its holder | godel test `a_process_whose_holder_died_comes_back_saved` |
 | every bridge `status` reads as the mux's activity | godel test `every_bridge_status_reads_as_its_activity` |
+| every item the inbox delivers reads, in the bridge, as the item it tells the agent | godel test `every_inbox_item_reads_as_the_item_the_bridge_tells` |
+| the intake `godel inbox setup telegram` starts is the one the mux's screen shows as running, stopped or missing: the plain process directly under `/` labelled by the one constant both use, the inbox core's `INTAKE_LABEL` | godel tests `the_intake_is_the_plain_process_under_the_root_labelled_inbox`, `setup_refuses_while_an_intake_exists`; frontend test `a_stopped_intake_is_shown` |
 
 ## Open assumptions
 

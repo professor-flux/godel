@@ -13,16 +13,20 @@ use workspaces::Code;
 use super::chrome::{
     FORM_LABEL, FormRow, MENU_ITEMS, NOTHING_MATCHES, OLDER, PaletteRow, PanelLine, Placed, Press,
     agent_spans, agent_text, can_run, command_name, command_of, cut, detail_at, float_frame,
-    fold_mark, foot, foot_error, foot_toast, form_rect, form_rows, form_text_x, guide_items,
-    guide_rect, guide_text, guide_titles, help_lines, help_rect, key_name, marked_row,
-    menu_error_row, menu_rect, menu_rows, not_shown, palette_rect, palette_rows, panel_rows,
-    place_row, ribbons, row_text, screen_top, summary_text, tab_label, tabs, view_label, width,
+    fold_mark, foot, foot_error, foot_note, foot_toast, form_rect, form_rows, form_text_x,
+    guide_items, guide_rect, guide_text, guide_titles, help_lines, help_rect, intake_note,
+    key_name, marked_row, menu_error_row, menu_rect, menu_rows, not_shown, palette_rect,
+    palette_rows, panel_rows, place_row, ribbons, row_text, screen_top, summary_text, tab_label,
+    tabs, view_label, width,
 };
-use super::chrome::{card_lines, card_rect, card_text};
+use super::chrome::{age_text, card_lines, card_rect, card_text};
 use super::form::{Form, FormField, FormKind, folder_choices, folder_missing, picked_row};
 use super::menu::menu_items;
 use super::model::{Field, Mode, Model, Pane, PaneState, Selection};
 use super::palette::{Entry, Palette, PaletteKind, entries, picked_row as palette_pick};
+
+/// The mark of the inbox's row selected.
+const SELECTED: &str = "\u{25b8}";
 
 /// What a tab that draws nothing says: `/`, and a project or session.
 /// The line between tiled panes and at the panel's edge.
@@ -80,8 +84,14 @@ pub fn draw(model: &Model, frame: &mut Frame) {
     let buf = frame.buffer_mut();
     tab_line(model, buf, screen);
     panel(model, buf);
-    let layout = model.layout();
-    if layout.as_ref().is_none_or(|l| l.drawn.is_empty()) {
+    // The inbox screen lies over the panes, which it does not draw.
+    let layout = if model.inbox_shown() {
+        inbox_screen(model, buf);
+        None
+    } else {
+        model.layout()
+    };
+    if !model.inbox_shown() && layout.as_ref().is_none_or(|l| l.drawn.is_empty()) {
         let area = model.area();
         let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
         let text = match model.hidden().len() {
@@ -906,9 +916,12 @@ fn pane_cursor(pane: &Pane, area: &Area) -> Option<(u16, u16)> {
 fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)> {
     let y = screen.height.checked_sub(1)?;
     let (left, typed) = match model.mode() {
-        Mode::Work | Mode::Prefix | Mode::InPanel | Mode::Arrange | Mode::Resize => {
-            (String::new(), None)
-        }
+        Mode::Work
+        | Mode::Prefix
+        | Mode::InPanel
+        | Mode::Arrange
+        | Mode::Resize
+        | Mode::Inbox { .. } => (String::new(), None),
         Mode::Form(_) | Mode::Palette(_) | Mode::Help { .. } | Mode::Menu(_) => {
             (String::new(), None)
         }
@@ -916,6 +929,7 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
             let label = match field {
                 Field::Process(tab) => format!("start in {}: ", model.label_of(tab)),
                 Field::Rename(path) => format!("rename {}: ", model.label_of(path)),
+                Field::SendTo { .. } => "send to: ".to_string(),
             };
             (label, Some(text.as_str()))
         }
@@ -937,9 +951,21 @@ fn foot_line(model: &Model, buf: &mut Buffer, screen: Rect) -> Option<(u16, u16)
     let mut cursor = None;
     // An error outranks the words, which give way first.
     match (foot_error(model), typed) {
-        (Some(error), _) => put(buf, screen, 0, y, error, Style::new().fg(Color::Red)),
+        (Some(error), _) => {
+            // What an action did is said plainly, an error in red.
+            let style = if model.error().is_some() {
+                Style::new().fg(Color::Red)
+            } else {
+                plain
+            };
+            put(buf, screen, 0, y, error, style);
+        }
         (None, None) if let Some(toast) = foot_toast(model) => {
             put(buf, screen, 0, y, toast, Style::new().fg(ACCENT));
+        }
+        // Beside the key guide, quietly, a bot stopped or missing.
+        (None, None) if let Some(note) = foot_note(model) => {
+            put(buf, screen, 0, y, note, Style::new().fg(QUIET));
         }
         // A line too long for the room shows its end, where the cursor is,
         // before a column kept for the cursor; the label gives up its end
@@ -998,7 +1024,7 @@ fn key_line(model: &Model, placed: &[Placed]) -> Line<'static> {
         .flat_map(|p| {
             let on = *model.mode() == Mode::Prefix
                 && MENU_ITEMS.get(model.menu()).map(|i| i.press) == Some(p.item.press);
-            let [first, second] = ribbons(&p.item, p.worded);
+            let [first, second] = ribbons(model, &p.item, p.worded);
             let styles = if p.worded {
                 let waits = p.item.optional;
                 let key = if waits { RIBBON_KEY } else { BRIGHT };
@@ -1012,4 +1038,158 @@ fn key_line(model: &Model, placed: &[Placed]) -> Line<'static> {
             ]
         })
         .collect()
+}
+
+/// `text` on one line, its line breaks and other controls blanks, cut to
+/// `room` columns as [`cut`] cuts.
+fn one_line(text: &str, room: u16) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    cut(&text, room)
+}
+
+/// A link as the inbox shows it: without its scheme.
+fn short_link(link: &str) -> &str {
+    ["https://", "http://"]
+        .iter()
+        .find_map(|scheme| link.strip_prefix(scheme))
+        .unwrap_or(link)
+}
+
+/// The lines an item takes on the inbox screen, each with whether it is
+/// the item's first: its source, age and first link or text, then its text
+/// under a link, then where a cut send goes.
+fn item_lines(model: &Model, intake: &inbox::Intake, mark: &str) -> Vec<(String, Style)> {
+    let Some(item) = intake.item() else {
+        return Vec::new();
+    };
+    let source = match item.source {
+        inbox::Source::Telegram => "telegram",
+        inbox::Source::Terminal => "terminal",
+        inbox::Source::Agent => "agent",
+    };
+    let head = format!(
+        " {mark} {source:<8}  {:>3}  ",
+        age_text(model.now().saturating_sub(item.received))
+    );
+    let indent = " ".repeat(usize::from(width(&head)));
+    let note = format!("\"{}\"", item.text);
+    let style = if mark == SELECTED {
+        Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+    let mut lines = Vec::new();
+    match item.links.first() {
+        Some(link) => {
+            lines.push((format!("{head}{}", short_link(link)), style));
+            if !item.text.is_empty() {
+                lines.push((format!("{indent}{note}"), Style::new()));
+            }
+        }
+        None => lines.push((format!("{head}{note}"), style)),
+    }
+    if let inbox::Intake::Sending { to, .. } = intake {
+        let to = model.label_of(to);
+        let line = format!("{indent}sending to {to}: Enter finishes");
+        lines.push((line, Style::new().fg(Color::Yellow)));
+    }
+    lines
+}
+
+/// The projects the inbox offers, numbered in the panel's order; while a
+/// filter is typed, those whose labels hold it.
+fn send_to_line(model: &Model) -> String {
+    let filter = match model.mode() {
+        Mode::Line(Field::SendTo { .. }, text) => Some(text.to_lowercase()),
+        _ => None,
+    };
+    let targets = model.send_targets();
+    let offered: Vec<String> = targets
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            filter
+                .as_ref()
+                .is_none_or(|f| model.label_of(p).to_lowercase().contains(f))
+        })
+        .map(|(n, p)| match n {
+            0..9 => format!("{} {}", n + 1, model.label_of(p)),
+            _ => model.label_of(p).to_string(),
+        })
+        .collect();
+    if targets.is_empty() {
+        return " send to: no project yet".into();
+    }
+    format!(" send to:  {}", offered.join("   "))
+}
+
+/// The inbox screen, over the panes' area: how many items wait, whether the
+/// intake is stopped, the items newest first with the row selected marked,
+/// and the projects an item goes to by number.
+fn inbox_screen(model: &Model, buf: &mut Buffer) {
+    let area = model.area();
+    let bounds = Rect::new(area.col, area.row, area.cols.get(), area.rows.get());
+    let room = bounds.width;
+    let items = model.unsorted();
+    let selected = match model.mode() {
+        Mode::Inbox { selected } | Mode::Line(Field::SendTo { selected }, _) => *selected,
+        _ => 0,
+    };
+    let mut top: Vec<(String, Style)> = vec![(
+        format!(" inbox \u{b7} {} unsorted", items.len()),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+    if let Some(bot) = intake_note(model) {
+        top.push((format!(" {bot}"), Style::new().fg(Color::Red)));
+    }
+    let rule = "\u{2500}".repeat(usize::from(room));
+    top.push((rule.clone(), Style::new().fg(QUIET)));
+    let bottom = [
+        (rule, Style::new().fg(QUIET)),
+        (send_to_line(model), Style::new()),
+    ];
+    let rows = bounds.height;
+    let middle = usize::from(rows).saturating_sub(top.len() + bottom.len());
+    let mut listed: Vec<Vec<(String, Style)>> = items
+        .iter()
+        .enumerate()
+        .map(|(n, (_, _, intake))| {
+            let mark = if n == selected { SELECTED } else { " " };
+            item_lines(model, intake, mark)
+        })
+        .collect();
+    if listed.is_empty() {
+        listed.push(vec![(" nothing to sort".into(), Style::new().fg(QUIET))]);
+    }
+    // The first item shown is the one that keeps the selected in view.
+    let mut first = 0;
+    while first < selected
+        && listed[first..=selected.min(listed.len() - 1)]
+            .iter()
+            .map(Vec::len)
+            .sum::<usize>()
+            > middle
+    {
+        first += 1;
+    }
+    let shown: Vec<(String, Style)> = listed[first..]
+        .iter()
+        .flatten()
+        .take(middle)
+        .cloned()
+        .collect();
+    let mut y: u16 = 0;
+    for (text, style) in top.into_iter().chain(shown) {
+        put(buf, bounds, 0, y, &one_line(&text, room), style);
+        y += 1;
+    }
+    let below = rows.saturating_sub(2);
+    for ((text, style), at) in bottom.into_iter().zip(below..) {
+        if at >= y {
+            put(buf, bounds, 0, at, &one_line(&text, room), style);
+        }
+    }
 }

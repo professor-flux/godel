@@ -31,6 +31,20 @@ commands:
   godel guide board   inside a session: how to build the user a live board of the hub
   godel --version, -V this binary's release, and the commit it was built from
   godel screen <path> a process's screen as text: ROWSxCOLS (exited CODE), then each row
+  godel inbox add <text>
+                      take an item into the inbox; prints its id
+  godel inbox list [--json]
+                      the unsorted items, or from a session its project's new ones
+  godel inbox send <item> <path>
+                      send an item to the project at <path>
+  godel inbox dismiss <item>
+                      put an unsorted item aside
+  godel inbox done <item>
+                      from a session, mark its project's item done
+  godel inbox setup telegram
+                      connect your Telegram bot and start its intake
+  godel inbox intake telegram --config <file>
+                      the Telegram intake, as the process setup starts
   godel install       install this binary's daemon as your service, or upgrade it
   godel install claude [--remove]
                       install godel's hooks into Claude Code's settings, or remove them

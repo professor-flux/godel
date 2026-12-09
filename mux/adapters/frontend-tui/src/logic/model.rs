@@ -9,7 +9,7 @@ use mux::{
     Activity, Area, Arrangement, Edge, Layout, Name, Ordered, Sides, Tab, View, beside, settle,
     standing,
 };
-use wire::Path;
+use wire::{Path, Topic};
 use workspaces::{
     Code, Command, Event, Folder, Kind, Label, Output, Process, Project, Size, Status,
 };
@@ -36,7 +36,7 @@ pub struct TermSize {
     pub cols: u16,
 }
 
-/// A mux or workspaces call, made as the user, `/`.
+/// A mux, workspaces or hub call, made as the user, `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Op {
     /// The mux's `watch` of this frontend's view.
@@ -45,6 +45,18 @@ pub enum Op {
     WatchTree,
     /// The hub's `subscribe` at `/`, for each session's `status`.
     WatchStatus,
+    /// The hub's `subscribe` at `/`, of every topic, for the inbox's.
+    WatchInbox,
+    /// The hub's `declare` of `topic` as the inbox declares it, then its
+    /// `publish` of `value`; once it answers, `then` is published in order.
+    Publish {
+        /// An inbox topic.
+        topic: Topic,
+        /// What it holds next.
+        value: serde_json::Value,
+        /// What is published after it, in order, unless it fails.
+        then: Vec<(Topic, serde_json::Value)>,
+    },
     /// The mux's `open` of a tab.
     Open(Path),
     /// The mux's `close` of a tab.
@@ -135,6 +147,8 @@ pub enum Held {
     View,
     /// The hub's subscription, for each session's `status`.
     Status,
+    /// The hub's subscription, for the inbox's topics.
+    Inbox,
 }
 
 /// What reaches `step`.
@@ -154,15 +168,18 @@ pub enum Input {
     Watched(Event),
     /// What the view watch sent.
     Viewed(View),
-    /// What the hub's subscription sent.
+    /// What the hub's subscription of statuses sent.
     Heard(hub::Event),
+    /// What the hub's subscription of the inbox sent.
+    Inbox(hub::Event),
     /// What a call answered.
     Answer(Op, Reply),
     /// A held stream ended.
     Lost(Held),
     /// A daemon answered with another build.
     Mismatched,
-    /// The time, in milliseconds, sent after a [`Effect::Wake`].
+    /// The time, in milliseconds since the epoch, sent after a
+    /// [`Effect::Wake`].
     Tick(u64),
     /// The edges drew a frame of the model as it is: what a box open shows
     /// where, which a click reads, is noted.
@@ -200,6 +217,8 @@ pub enum Effect {
     /// Ring the user's terminal's bell, and ask it to show this text as a
     /// notification.
     Notify(String),
+    /// Open this link with the system's opener.
+    Open(String),
     /// Give back the terminal and exit, printing why if there is a why.
     Exit(Option<String>),
     /// List the folders in this folder whose names start with `start`, case
@@ -266,6 +285,12 @@ pub enum Field {
     Process(Path),
     /// The new label of this project or process.
     Rename(Path),
+    /// Text a project's label holds, to send the inbox's item shown at
+    /// `selected` to the first project it matches.
+    SendTo {
+        /// The row of the inbox selected when the line was opened.
+        selected: usize,
+    },
 }
 
 /// What the next key means.
@@ -296,6 +321,11 @@ pub enum Mode {
     Help {
         /// The sheet's first row shown.
         scroll: u16,
+    },
+    /// It sorts the inbox's items, on the row `selected`.
+    Inbox {
+        /// The row of [`Model::unsorted`] selected.
+        selected: usize,
     },
 }
 
@@ -567,7 +597,19 @@ pub struct Model {
     pub(crate) nudged: BTreeMap<(Path, Activity), hub::Time>,
     /// The news this step heard, nudged once at its end.
     pub(crate) news: Vec<(Path, Activity)>,
-    /// The view's clock, in milliseconds: the last `Input::Tick`'s.
+    /// The inbox's topics as the hub last held them: `intake/*` and
+    /// `inbox/*` of every owner.
+    pub(crate) inbox: inbox::Held,
+    /// The inbox's topics a subscription is sending, until it is `Live`;
+    /// none while it is live.
+    pub(crate) inbox_incoming: Option<inbox::Held>,
+    /// What the last action did, said at the foot until the next key.
+    pub(crate) note: Option<String>,
+    /// The inbox's items a send or dismiss is publishing, until its last
+    /// publish answers or one fails: no other is made of them meanwhile.
+    pub(crate) sorting: BTreeSet<inbox::ItemId>,
+    /// The view's clock, the last `Input::Tick`'s: milliseconds since the
+    /// epoch, which an item's age and a send's time are read from.
     pub(crate) now: u64,
     /// When, on the view's clock, each session's activity last changed; it
     /// may be before the clock began, for one aged from the first snapshot.
@@ -676,6 +718,10 @@ impl Model {
             owed: BTreeMap::new(),
             nudged: BTreeMap::new(),
             news: Vec::new(),
+            inbox: inbox::Held::default(),
+            inbox_incoming: Some(inbox::Held::default()),
+            note: None,
+            sorting: BTreeSet::new(),
             now: 0,
             changed: BTreeMap::new(),
             waiting: BTreeMap::new(),
@@ -998,8 +1044,8 @@ impl Model {
         self.activities.get(path).copied()
     }
 
-    /// The view's clock, in milliseconds: the time the last `Input::Tick`
-    /// brought.
+    /// The view's clock, in milliseconds since the epoch: the time the
+    /// last `Input::Tick` brought.
     pub fn now(&self) -> u64 {
         self.now
     }
@@ -1107,6 +1153,57 @@ impl Model {
     /// The last refusal or failure, shown at the foot.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// What the last action did, said at the foot.
+    pub fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// The inbox's topics as the hub last held them.
+    pub fn inbox(&self) -> &inbox::Held {
+        &self.inbox
+    }
+
+    /// The inbox's items still to sort, newest first.
+    pub fn unsorted(&self) -> Vec<(Path, inbox::ItemId, inbox::Intake)> {
+        inbox::unsorted(&self.inbox)
+    }
+
+    /// The projects an item may be sent to, numbered from 1 in this order:
+    /// the panel's, by label, of those the tree holds.
+    pub fn send_targets(&self) -> Vec<Path> {
+        self.ordered(self.tree.projects.keys().cloned())
+            .paths()
+            .to_vec()
+    }
+
+    /// The intake: the plain process directly under `/` labelled
+    /// `inbox::INTAKE_LABEL`.
+    pub fn intake(&self) -> Option<&Process> {
+        self.tree
+            .processes
+            .values()
+            .find(|p| self.is_global(&p.path) && p.label.as_str() == inbox::INTAKE_LABEL)
+    }
+
+    /// Whether the intake is there and not running.
+    pub fn intake_stopped(&self) -> bool {
+        self.intake().is_some_and(|p| p.status != Status::Running)
+    }
+
+    /// Whether the tree, live, holds no intake: none was set up, or it was
+    /// ended.
+    pub fn no_intake(&self) -> bool {
+        self.incoming.is_none() && self.intake().is_none()
+    }
+
+    /// Whether the inbox screen is drawn: in the inbox, or typing its filter.
+    pub fn inbox_shown(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Inbox { .. } | Mode::Line(Field::SendTo { .. }, _)
+        )
     }
 
     /// The panel's width on this terminal: none hidden, and never every column.

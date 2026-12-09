@@ -1,0 +1,22 @@
+---
+source: mux/adapters/frontend-tui/tests/draw.rs
+expression: "shown(&model, 16, 60)"
+---
+" main   /                                                   "
+"▾ /                    │ inbox · 1 unsorted                 "
+"    inbox              │────────────────────────────────────"
+"  content-creation     │ ▸ telegram   5m  example.com/a/ver…"
+"  godel                │                  "a note far longe…"
+"  job-search           │                                    "
+"                       │                                    "
+"                       │                                    "
+"                       │                                    "
+"                       │                                    "
+"                       │                                    "
+"                       │                                    "
+"                       │                                    "
+"                       │────────────────────────────────────"
+"                       │ send to:  1 content-creation   2 g…"
+" ↑↓  move  1-9  send  /  filter  d  dismiss  Enter r Esc    "
+
+cursor: 0,0

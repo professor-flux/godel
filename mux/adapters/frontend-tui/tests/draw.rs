@@ -474,6 +474,26 @@ fn the_root_card_with_projects_offers_find_first() {
     assert_eq!(keys, [' ', 'w']);
 }
 
+/// The inbox screen lies over an empty tab's card: a click where a card
+/// line would be does nothing, and the inbox stays open.
+#[test]
+fn a_click_on_the_inbox_over_a_card_does_nothing() {
+    use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};
+    let model = showing(24, 100, &["/g"], vec![project("/g", "godel")]);
+    let rect = card_rect(&model);
+    let lines = card_lines(&model);
+    assert!(!lines.is_empty(), "the card is there under the inbox");
+    let model = feed(model, [Input::Key(PREFIX), key('i')]);
+    assert!(model.inbox_shown());
+    for (y, _) in &lines {
+        assert_eq!(spot(&model, rect.x + 3, *y), Spot::Nothing);
+    }
+    let (y, _) = lines[0];
+    let model = feed(model, [click(rect.x + 3, y)]);
+    assert!(model.inbox_shown(), "{:?}", model.mode());
+    assert!(model.form().is_none());
+}
+
 #[test]
 fn a_click_on_a_card_line_runs_it() {
     use mux_frontend_tui::logic::chrome::{Spot, card_lines, card_rect, spot};
@@ -761,10 +781,10 @@ fn a_narrow_terminal_draws() {
 
 #[test]
 fn a_narrow_foot_bar_keeps_every_key() {
-    let model = showing(24, 40, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
+    let model = showing(24, 42, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
     let model = feed(model, [Input::Key(PREFIX)]);
-    let foot = row(&buffer(&model, 24, 40), 23);
-    for key in ["a", "s", "p", "f", "c", "t", "n", "m", "r", "e", "q"] {
+    let foot = row(&buffer(&model, 24, 42), 23);
+    for key in ["a", "s", "p", "f", "c", "t", "n", "m", "r", "e", "i", "q"] {
         assert!(foot.split_whitespace().any(|w| w == key), "{foot}");
     }
 }
@@ -797,7 +817,7 @@ fn the_whole_work_foot_fits_65_columns() {
 }
 
 #[test]
-fn the_widest_foot_fits_40_columns() {
+fn the_widest_foot_fits_42_columns() {
     let foot = |cols: u16, inputs: Vec<Input>| {
         let model = showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]);
         row(&buffer(&feed(model, inputs), 24, cols), 23)
@@ -807,7 +827,8 @@ fn the_widest_foot_fits_40_columns() {
     // Each mode's keys alone, at their own width; the prefix's, where the
     // guide does not fit, are the widest.
     for (inputs, keys, cols) in [
-        (prefix(), " a w s Space j t n p z m r l e f c : ? q", 40),
+        (prefix(), " a w s Space j i t n p z m r l e f c : ? q", 42),
+        (then('i'), " \u{2191}\u{2193} 1-9 / d Enter r Esc", 23),
         (then('p'), " \u{2191}\u{2193} Enter Space l e Esc", 23),
         (then('m'), " arrows h f r d Esc", 19),
         (
@@ -816,7 +837,7 @@ fn the_widest_foot_fits_40_columns() {
             17,
         ),
     ] {
-        assert!(cols <= 40);
+        assert!(cols <= 42);
         // Every key placed within the columns, not cut by the edge.
         let model = feed(
             showing(24, cols, &["/"], vec![changed("/a", &["sh"], RUNNING)]),
@@ -837,7 +858,7 @@ fn the_widest_foot_fits_40_columns() {
         assert_eq!(foot(23, inputs), whole_foot(23, left, keys));
     }
     assert_eq!(foot(26, vec![]), format!("{:<26}", " Ctrl+Space  menu"));
-    assert_eq!(foot(29, prefix()), " a w s Space j t n p z m r l ");
+    assert_eq!(foot(29, prefix()), " a w s Space j i t n p z m r ");
 }
 
 #[test]
@@ -919,7 +940,7 @@ fn a_foot_keeps_its_words_for_the_keys_that_fit() {
     // Too short a terminal for the guide: the menu's keys are at the foot.
     assert_eq!(
         foot(vec![Input::Key(PREFIX)]).trim(),
-        "a  session  w  project  s  process  Space  find  j t n p z m r l e f c : ? q"
+        "a  session  w  project  s  process  Space  find  j i t n p z m r l e f c : ? q"
     );
     assert_eq!(
         foot(vec![Input::Key(PREFIX), key('m')]).trim(),
@@ -1572,4 +1593,143 @@ fn a_missing_folder_and_a_reason_are_said_in_red() {
         .find(|line| line.contains("is not a name"))
         .expect("the reason drawn");
     assert!(reason.contains('\u{2502}'), "inside the box: {reason}");
+}
+
+// The inbox screen.
+
+/// The time the inbox is drawn at, in milliseconds since the epoch.
+const NOW: u64 = 1_800_000_000_000;
+const MINUTE: u64 = 60_000;
+
+fn intake(id: &str, state: &inbox::Intake) -> Input {
+    let id = inbox::ItemId::parse(id).expect("an item id");
+    Input::Inbox(hub::Event::Published {
+        topic: inbox::intake_topic(&p("/inbox"), &id),
+        entry: hub::Entry {
+            seq: hub::Seq(1),
+            time: hub::Time(0),
+            version: hub::Version(std::num::NonZeroU64::MIN),
+            value: serde_json::to_value(state).expect("json"),
+        },
+    })
+}
+
+fn unsorted(id: &str, source: inbox::Source, text: &str, links: &[&str], ago: u64) -> Input {
+    intake(
+        id,
+        &inbox::Intake::Unsorted(inbox::Item {
+            source,
+            text: text.into(),
+            links: links.iter().map(|l| l.to_string()).collect(),
+            received: NOW - ago,
+        }),
+    )
+}
+
+/// The three items of the design's mockup.
+fn three_items() -> Vec<Input> {
+    use inbox::Source::{Telegram, Terminal};
+    vec![
+        unsorted(
+            "tg-1-901",
+            Telegram,
+            "I like this type of transition",
+            &["https://instagram.com/reel/Cx1"],
+            2 * MINUTE,
+        ),
+        unsorted(
+            "tg-1-902",
+            Telegram,
+            "remember: ask Riya about the referral",
+            &[],
+            60 * MINUTE,
+        ),
+        unsorted(
+            "t-0000000000000001",
+            Terminal,
+            "idea: thread on rust error handling",
+            &[],
+            180 * MINUTE,
+        ),
+    ]
+}
+
+/// The inbox screen open on a terminal of `rows` x `cols`, over three
+/// projects, the intake `/inbox` in `status`, and `items`.
+fn inbox_open(rows: u16, cols: u16, status: Status, items: Vec<Input>) -> Model {
+    inbox_over(rows, cols, Some(status), items)
+}
+
+/// The inbox screen as `inbox_open`, with the intake in `status`, or with
+/// none at all.
+fn inbox_over(rows: u16, cols: u16, status: Option<Status>, items: Vec<Input>) -> Model {
+    let mut tree = vec![
+        project("/j", "job-search"),
+        project("/c", "content-creation"),
+        project("/g", "godel"),
+    ];
+    tree.extend(status.map(|status| changed("/inbox", &["godel", "inbox", "intake"], status)));
+    let model = showing(rows, cols, &["/"], tree);
+    let mut inputs = items;
+    inputs.push(Input::Inbox(hub::Event::Live(hub::Seq(1))));
+    inputs.extend([Input::Key(PREFIX), key('i'), Input::Tick(NOW)]);
+    feed(model, inputs)
+}
+
+#[test]
+fn the_inbox_screen() {
+    let model = inbox_open(24, 100, RUNNING, three_items());
+    insta::assert_snapshot!(shown(&model, 24, 100));
+}
+
+#[test]
+fn the_inbox_with_a_stopped_bot() {
+    let model = inbox_open(24, 100, Status::Exited(Code::Exit(1)), three_items());
+    let drawn = shown(&model, 24, 100);
+    assert!(drawn.contains("bot stopped: r to restart"), "{drawn}");
+    insta::assert_snapshot!(drawn);
+}
+
+#[test]
+fn no_bot_says_how_to_set_it_up() {
+    use mux_frontend_tui::logic::chrome::{MENU_ITEMS, NO_BOT, foot_note, words};
+    let model = inbox_over(24, 100, None, three_items());
+    let drawn = shown(&model, 24, 100);
+    assert!(
+        drawn.contains("no bot: godel inbox setup telegram"),
+        "{drawn}"
+    );
+    assert!(!drawn.contains("r to restart"), "{drawn}");
+    insta::assert_snapshot!(drawn);
+    let menu = feed(
+        showing(24, 100, &["/"], vec![project("/g", "godel")]),
+        [Input::Key(PREFIX)],
+    );
+    // Beside the key guide, and on the `i` of the foot that stands for it.
+    assert_eq!(foot_note(&menu), Some(NO_BOT));
+    let i = MENU_ITEMS
+        .iter()
+        .find(|item| item.key == "i")
+        .expect("the menu's i");
+    assert_eq!(words(&menu, i), "inbox 0, no bot");
+}
+
+#[test]
+fn a_long_note_is_cut_with_an_ellipsis() {
+    let long = "a note far longer than the screen is wide, which goes on and on";
+    let items = vec![unsorted(
+        "tg-1-905",
+        inbox::Source::Telegram,
+        long,
+        &["https://example.com/a/very/long/link/that/does/not/fit/either"],
+        5 * MINUTE,
+    )];
+    let model = inbox_open(16, 60, RUNNING, items);
+    let buf = buffer(&model, 16, 60);
+    let rows: Vec<String> = (0..16).map(|y| row(&buf, y)).collect();
+    for start in ["example.com/a/", "\"a note far"] {
+        let line = rows.iter().find(|r| r.contains(start)).expect("its line");
+        assert!(line.ends_with('\u{2026}'), "{rows:#?}");
+    }
+    insta::assert_snapshot!(shown(&model, 16, 60));
 }

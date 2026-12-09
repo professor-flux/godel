@@ -117,7 +117,9 @@ pub fn page(session: &Session, place: Option<&Place>, statuses: &BTreeMap<Path, 
         line(&format!(
             "  Change only your project's topics, your own, and what is below {session}: processes you start,"
         ));
-        line("  and start, run, rename or end your project's plain processes.");
+        line(
+            "  and start, run, rename or end your project's plain processes. Read what the user sent your project with godel inbox list; once you use an item, godel inbox done ITEM.",
+        );
     }
     line("");
     // Each call names its topic, and the hub takes the caller as its owner.

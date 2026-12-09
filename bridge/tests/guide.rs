@@ -684,3 +684,17 @@ fn the_board_page_keeps_its_own_width_rule() {
         }
     }
 }
+
+#[test]
+fn the_guide_names_inbox_list_and_done() {
+    let guide = page(&session(), Some(&place(Vec::new())), &BTreeMap::new());
+    let line = line_of(&guide, "godel inbox list");
+    assert!(line.contains("godel inbox done ITEM"), "{guide}");
+    // A session with no project has no inbox.
+    let alone = page(
+        &session_at("/s1"),
+        Some(&place(Vec::new())),
+        &BTreeMap::new(),
+    );
+    assert!(!alone.contains("godel inbox"), "{alone}");
+}

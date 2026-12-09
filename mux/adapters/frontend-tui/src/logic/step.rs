@@ -11,7 +11,7 @@ use mux::{
     Activity, Area, Arrangement, Direction, Layout, Sides, View, drag, float, hide, is_news,
     move_pane, nudge, resize, stretch, tile,
 };
-use wire::{Fault, Name, Path, Segment};
+use wire::{Fault, Name, Path, Segment, Topic};
 use workspaces::calls::fault;
 use workspaces::{
     Command, Error, Event, Folder, Kind, Label, MAX_COLS, MAX_ROWS, Output, Process, Project,
@@ -73,6 +73,7 @@ pub fn start(
         Effect::Call(Op::WatchView),
         Effect::Call(Op::WatchTree),
         Effect::Call(Op::WatchStatus),
+        Effect::Call(Op::WatchInbox),
     ];
     Ok((Model::new(name, size, opened), effects))
 }
@@ -162,6 +163,13 @@ pub fn step(mut model: Model, input: Input) -> (Model, Vec<Effect>) {
         Input::Heard(event) => {
             lays_out = false;
             on_heard(&mut model, event);
+        }
+        Input::Inbox(event) => {
+            lays_out = false;
+            // The row selected stays on its item, which a new one may move.
+            let selected = selected_item(&model);
+            on_inbox(&mut model, event);
+            keep_selected(&mut model, selected);
         }
         Input::Answer(op, reply) => on_answer(&mut model, op, reply, &mut fx),
         Input::Lost(held) => {
@@ -384,8 +392,10 @@ fn size_of(area: &Area) -> Option<Size> {
     Size::new(area.rows.get().min(MAX_ROWS), area.cols.get().min(MAX_COLS))
 }
 
-/// A watch's part unreached stays said until the watch is back.
+/// A watch's part unreached stays said until the watch is back; what the
+/// last action did is said until the next key or press.
 fn clear_error(model: &mut Model) {
+    model.note = None;
     if !model.error.as_ref().is_some_and(|e| is_unreached(e)) {
         model.error = None;
     }
@@ -440,6 +450,10 @@ fn on_key(model: &mut Model, key: KeyEvent, fx: &mut Vec<Effect>) {
         },
         Mode::Prefix if is_prefix(&key) => send(model, |m| encode_key(&key, m), fx),
         Mode::Prefix => in_menu(model, &key, fx),
+        Mode::Inbox { selected } => in_inbox(model, selected, &key, fx),
+        Mode::Line(Field::SendTo { selected }, _) if key.code == KeyCode::Esc => {
+            model.mode = Mode::Inbox { selected };
+        }
         Mode::InPanel => in_panel(model, &key, fx),
         Mode::Arrange => in_arrange(model, &key, fx),
         Mode::Resize => in_resize(model, &key, fx),
@@ -1364,6 +1378,11 @@ fn action(model: &mut Model, c: char, fx: &mut Vec<Effect>) {
         ('l', Some(tab), None) if !tab.is_root() => ask_rename(model, tab),
         ('e', _, Some(focus)) => confirm_end(model, &focus),
         ('j', _, _) => jump(model, fx),
+        ('i', _, _) => {
+            model.mode = Mode::Inbox { selected: 0 };
+            // An item's age, and a send's time, need the time.
+            fx.push(Effect::Wake(0));
+        }
         ('q', _, _) => fx.push(Effect::Exit(None)),
         _ => {}
     }
@@ -1411,6 +1430,7 @@ fn label_typed(model: &mut Model, text: &str) -> Option<Label> {
 fn line_done(model: &mut Model, field: Field, text: &str, fx: &mut Vec<Effect>) {
     match field {
         Field::Process(tab) => start_line(model, &tab, text, fx),
+        Field::SendTo { selected } => send_to_match(model, selected, text, fx),
         Field::Rename(path) => {
             if let Some(label) = label_typed(model, text)
                 && label.as_str() != model.label_of(&path)
@@ -1711,6 +1731,26 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
     {
         *failed = true;
     }
+    if let Op::Publish { topic, value, then } = &op {
+        // The chain ends at its last answer or at a failure, freeing its item.
+        if (!matches!(reply, Reply::Value(_)) || then.is_empty())
+            && let Some(id) = item_of(topic)
+        {
+            model.sorting.remove(&id);
+        }
+        match &reply {
+            Reply::Value(_) => published(model, topic, value, then.clone(), fx),
+            Reply::Mismatched => {
+                let said = said(model, &op);
+                model.error = Some(format!("{said} failed: the hub is of another build"));
+            }
+            Reply::Refused(name) => {
+                model.error = Some(format!("{} was refused: {name}", said(model, &op)));
+            }
+            Reply::Failed(why) => model.error = Some(format!("{} failed: {why}", said(model, &op))),
+        }
+        return;
+    }
     match reply {
         Reply::Value(value) => {
             // What was made or started is pending at the path its answer
@@ -1804,18 +1844,21 @@ fn on_answer(model: &mut Model, op: Op, reply: Reply, fx: &mut Vec<Effect>) {
             (_, Op::Close(_)) if name == mux::Refused::NoTab.name() => {}
             // The view works without the hub: made again, saying nothing.
             (_, Op::WatchStatus) => lose(model, Held::Status, None, fx),
+            (_, Op::WatchInbox) => lose(model, Held::Inbox, None, fx),
             _ => model.error = Some(format!("{} was refused: {name}", said(model, &op))),
         },
         // A hub of another build: the status watch is made again, saying
         // nothing, so marks come back with a hub of this build; any other
         // daemon's ends the frontend.
         Reply::Mismatched if op == Op::WatchStatus => lose(model, Held::Status, None, fx),
+        Reply::Mismatched if op == Op::WatchInbox => lose(model, Held::Inbox, None, fx),
         Reply::Mismatched => fx.push(Effect::Exit(Some(MISMATCHED.into()))),
         Reply::Failed(why) => match op {
             Op::Attach(path) => lose(model, Held::Attach(path), Some(&why), fx),
             Op::WatchTree => lose(model, Held::Tree, Some(&why), fx),
             Op::WatchView => lose(model, Held::View, Some(&why), fx),
             Op::WatchStatus => lose(model, Held::Status, Some(&why), fx),
+            Op::WatchInbox => lose(model, Held::Inbox, Some(&why), fx),
             _ => model.error = Some(format!("{} failed: {why}", said(model, &op))),
         },
     }
@@ -1868,7 +1911,7 @@ fn part_watched(held: &Held) -> Option<&'static str> {
     match held {
         Held::View => Some("the mux"),
         Held::Tree => Some("workspaces"),
-        Held::Attach(_) | Held::Status => None,
+        Held::Attach(_) | Held::Status | Held::Inbox => None,
     }
 }
 
@@ -1898,6 +1941,8 @@ fn said(model: &Model, op: &Op) -> String {
         Op::WatchView => "the view watch".into(),
         Op::WatchTree => "the tree watch".into(),
         Op::WatchStatus => "the status watch".into(),
+        Op::WatchInbox => "the inbox watch".into(),
+        Op::Publish { topic, .. } => format!("publish {} of {}", topic.name, l(&topic.owner)),
         Op::Open(p) => format!("open {}", l(p)),
         Op::Close(p) => format!("close {}", l(p)),
         Op::Arrange(p, _) => format!("arrange {}", l(p)),
@@ -1934,6 +1979,10 @@ fn lose(model: &mut Model, held: Held, why: Option<&str>, fx: &mut Vec<Effect>) 
         // Nothing is marked until a subscription is live again.
         model.hearing.get_or_insert_default();
     }
+    if held == Held::Inbox {
+        // What the inbox held may have changed unseen: taken whole at `Live`.
+        model.inbox_incoming.get_or_insert_default();
+    }
     if let Some(part) = part_watched(&held) {
         let unreached = unreached(part);
         model.error = Some(match why {
@@ -1959,6 +2008,10 @@ fn lose(model: &mut Model, held: Held, why: Option<&str>, fx: &mut Vec<Effect>) 
 /// The time is `now`: each wait just asked for starts, and each one due is
 /// made again.
 fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
+    if model.inbox_shown() {
+        // The ages of the items are drawn from it.
+        fx.push(Effect::Draw);
+    }
     let mut due = Vec::new();
     for (held, retry) in &mut model.retries {
         match retry.at {
@@ -1994,6 +2047,10 @@ fn on_tick(model: &mut Model, now: u64, fx: &mut Vec<Effect>) {
             Held::Status => {
                 model.hearing = Some(std::collections::BTreeMap::new());
                 fx.push(Effect::Call(Op::WatchStatus));
+            }
+            Held::Inbox => {
+                model.inbox_incoming = Some(inbox::Held::default());
+                fx.push(Effect::Call(Op::WatchInbox));
             }
         }
     }
@@ -2486,5 +2543,264 @@ fn jump(model: &mut Model, fx: &mut Vec<Effect>) {
     match after.or_else(|| calling.first().cloned()) {
         Some(next) => choose_row(model, next, fx),
         None => model.error = Some("no session needs you".into()),
+    }
+}
+
+/// A key on the inbox screen: arrows move over the items, a number sends the
+/// item selected to that project, `/` finds one by its label, `d` dismisses
+/// it, Enter finishes its cut send or opens its first link, `r` runs the
+/// intake when it is stopped, and Esc leaves.
+fn in_inbox(model: &mut Model, selected: usize, key: &KeyEvent, fx: &mut Vec<Effect>) {
+    let items = model.unsorted();
+    let selected = selected.min(items.len().saturating_sub(1));
+    model.mode = Mode::Inbox { selected };
+    let item = items.get(selected);
+    match key.code {
+        KeyCode::Up => {
+            model.mode = Mode::Inbox {
+                selected: selected.saturating_sub(1),
+            };
+        }
+        KeyCode::Down if selected + 1 < items.len() => {
+            model.mode = Mode::Inbox {
+                selected: selected + 1,
+            };
+        }
+        KeyCode::Esc => model.mode = Mode::Work,
+        KeyCode::Char('/') => model.mode = Mode::Line(Field::SendTo { selected }, String::new()),
+        KeyCode::Char(c @ '1'..='9') => {
+            let n = c as usize - '1' as usize;
+            if let Some(to) = model.send_targets().get(n).cloned() {
+                send_item(model, selected, &to, fx);
+            }
+        }
+        KeyCode::Char('d') => sort_item(model, selected, None, fx),
+        KeyCode::Enter => match item {
+            Some((_, _, inbox::Intake::Sending { to, .. })) => {
+                let to = to.clone();
+                send_item(model, selected, &to, fx);
+            }
+            Some((_, _, intake)) => {
+                // A link came from outside: only a web page is opened, never
+                // a file, another scheme or what an opener reads as an option.
+                let link = intake.item().and_then(|i| i.links.first());
+                let web = |l: &&String| l.starts_with("https://") || l.starts_with("http://");
+                if let Some(link) = link.filter(web) {
+                    fx.push(Effect::Open(link.clone()));
+                }
+            }
+            None => {}
+        },
+        KeyCode::Char('r') if model.intake_stopped() => {
+            if let Some(intake) = model.intake() {
+                let path = intake.path.clone();
+                fx.push(Effect::Call(Op::Run { path, size: None }));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The filter typed at the foot: sends the item at `selected` to the first
+/// project, in the panel's order, whose label holds `text`, whatever its case.
+/// An empty filter, which every label holds, sends nothing: the item goes
+/// only where the user named.
+fn send_to_match(model: &mut Model, selected: usize, text: &str, fx: &mut Vec<Effect>) {
+    model.mode = Mode::Inbox { selected };
+    let wanted = text.trim().to_lowercase();
+    if wanted.is_empty() {
+        model.error = Some("type part of a project's name; nothing was sent".into());
+        return;
+    }
+    let found = model
+        .send_targets()
+        .into_iter()
+        .find(|p| model.label_of(p).to_lowercase().contains(&wanted));
+    match found {
+        Some(to) => send_item(model, selected, &to, fx),
+        None => model.error = Some(format!("no project matches {text}; nothing was sent")),
+    }
+}
+
+/// Sends the item at `selected` to the project `to`, or says why not.
+fn send_item(model: &mut Model, selected: usize, to: &Path, fx: &mut Vec<Effect>) {
+    sort_item(model, selected, Some(to), fx);
+}
+
+/// Sends the item at `selected` to the project `to`, or with none dismisses
+/// it, or says why not. Only a project the tree holds is sent to, since the
+/// hub takes a write to any owner. An item whose earlier send or dismiss is
+/// still publishing is left alone: what the model holds of it is not yet
+/// what that made it. A cut send to a project gone from the tree is
+/// released first, as the transitions that follow it read it, but only once
+/// the tree is live: before, every project is missing from it.
+fn sort_item(model: &mut Model, selected: usize, to: Option<&Path>, fx: &mut Vec<Effect>) {
+    let Some((_, id, intake)) = model.unsorted().into_iter().nth(selected) else {
+        return;
+    };
+    if model.sorting.contains(&id) {
+        model.error = Some("the hub has not answered this item's last change yet".into());
+        return;
+    }
+    if let Some(to) = to
+        && !model.is_project(to)
+    {
+        let to = model.label_of(to);
+        model.error = Some(format!("{to} is no project now"));
+        return;
+    }
+    // A tree not yet live holds no project, so it cannot tell a send stuck
+    // to an ended project from a live one; the release waits for it.
+    if let inbox::Intake::Sending { to: stuck, .. } = &intake
+        && !model.is_project(stuck)
+        && model.incoming.is_some()
+    {
+        model.error = Some("the projects are not loaded yet".into());
+        return;
+    }
+    let mut out = Vec::new();
+    let mut held = std::borrow::Cow::Borrowed(&model.inbox);
+    if let inbox::Intake::Sending { to: stuck, .. } = &intake
+        && !model.is_project(stuck)
+        && let Ok(released) = inbox::release(&model.inbox, &id)
+    {
+        let after = held.to_mut();
+        for (topic, value) in &released {
+            match after.0.iter_mut().find(|(t, _)| t == topic) {
+                Some((_, held)) => *held = value.clone(),
+                None => after.0.push((topic.clone(), value.clone())),
+            }
+        }
+        out = released;
+    }
+    let rest = match to {
+        Some(to) => inbox::send(&held, &id, to, model.now),
+        None => inbox::dismiss(&held, &id),
+    };
+    match rest {
+        Ok(rest) => {
+            out.extend(rest);
+            if !out.is_empty() {
+                model.sorting.insert(id);
+            }
+            publish(out, fx);
+        }
+        Err(why) => model.error = Some(refusal(model, &why)),
+    }
+}
+
+/// The inbox's item `topic` is of: `intake/<item>` or `inbox/<item>`.
+fn item_of(topic: &Topic) -> Option<inbox::ItemId> {
+    match topic.name.segments() {
+        [family, id] if ["intake", "inbox"].contains(&family.as_str()) => {
+            inbox::ItemId::parse(id.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// A refusal of the inbox, naming a project by its label.
+fn refusal(model: &Model, why: &inbox::Refused) -> String {
+    match why {
+        inbox::Refused::SendingElsewhere { to } => {
+            format!("finish sending to {} first", model.label_of(to))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Publishes the first of `out`, the rest to follow it in order.
+fn publish(out: Vec<(Topic, serde_json::Value)>, fx: &mut Vec<Effect>) {
+    let mut out = out.into_iter();
+    if let Some((topic, value)) = out.next() {
+        fx.push(Effect::Call(Op::Publish {
+            topic,
+            value,
+            then: out.collect(),
+        }));
+    }
+}
+
+/// `topic` holds `value`: the next of `then` is published, or, with none
+/// left, the foot says what was done.
+fn published(
+    model: &mut Model,
+    topic: &Topic,
+    value: &serde_json::Value,
+    then: Vec<(Topic, serde_json::Value)>,
+    fx: &mut Vec<Effect>,
+) {
+    if !then.is_empty() {
+        publish(then, fx);
+        return;
+    }
+    if topic.name.segments().first().map(Segment::as_str) != Some("intake") {
+        return;
+    }
+    model.note = match serde_json::from_value(value.clone()) {
+        Ok(inbox::Intake::Sent { to }) => Some(format!("sent to {}", model.label_of(&to))),
+        Ok(inbox::Intake::Dismissed) => Some("dismissed".into()),
+        _ => None,
+    };
+}
+
+/// Whether `topic` is the inbox's: `intake/<item>` or `inbox/<item>`.
+fn is_inbox_topic(topic: &Topic) -> bool {
+    matches!(
+        topic.name.segments(),
+        [family, _] if ["intake", "inbox"].contains(&family.as_str())
+    )
+}
+
+/// An event of the inbox's subscription: what it held is gathered until
+/// `Live` and taken whole, and each change after it as it comes; every topic
+/// but the inbox's is dropped.
+fn on_inbox(model: &mut Model, event: hub::Event) {
+    let held = model.inbox_incoming.as_mut().unwrap_or(&mut model.inbox);
+    match event {
+        hub::Event::Published { topic, entry } if is_inbox_topic(&topic) => {
+            match held.0.iter_mut().find(|(t, _)| *t == topic) {
+                Some((_, value)) => *value = entry.value,
+                None => held.0.push((topic, entry.value)),
+            }
+        }
+        hub::Event::Removed { topic, .. } => held.0.retain(|(t, _)| *t != topic),
+        hub::Event::Live(_) => {
+            if let Some(incoming) = model.inbox_incoming.take() {
+                model.inbox = incoming;
+            }
+            model.retries.remove(&Held::Inbox);
+        }
+        hub::Event::Published { .. } | hub::Event::Declared { .. } => {}
+    }
+}
+
+/// The item the inbox's selected row is on, if the inbox is open.
+fn selected_item(model: &Model) -> Option<inbox::ItemId> {
+    let (Mode::Inbox { selected } | Mode::Line(Field::SendTo { selected }, _)) = model.mode else {
+        return None;
+    };
+    model
+        .unsorted()
+        .into_iter()
+        .nth(selected)
+        .map(|(_, id, _)| id)
+}
+
+/// Moves the inbox's selected row to `item`'s row, or, with it gone, keeps
+/// it within the rows.
+fn keep_selected(model: &mut Model, item: Option<inbox::ItemId>) {
+    let items = model.unsorted();
+    let at = |selected: usize| {
+        item.as_ref()
+            .and_then(|id| items.iter().position(|(_, i, _)| i == id))
+            .unwrap_or(selected)
+            .min(items.len().saturating_sub(1))
+    };
+    match &mut model.mode {
+        Mode::Inbox { selected } | Mode::Line(Field::SendTo { selected }, _) => {
+            *selected = at(*selected);
+        }
+        _ => {}
     }
 }
