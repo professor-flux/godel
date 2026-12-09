@@ -1,4 +1,4 @@
-//! The bridge: ties an agent CLI, Claude Code, pi, opencode or Codex, to godel
+//! The bridge: ties an agent CLI, Claude Code, pi, opencode, Codex or agy, to godel
 //! through the hub.
 //!
 //! It records a session's state as the harness reports moments, tells the
@@ -6,6 +6,7 @@
 //! It also writes the guide any agent in a session reads, `godel guide`.
 //! The contract is `bridge/docs/design.md`.
 
+pub mod agy;
 pub mod codex;
 mod conversation;
 mod guide;
@@ -518,6 +519,14 @@ pub fn said_codex(session: &Session, held: Option<&Held>, place: Option<&Place>)
     held.map(|held| told(session, named, held))
 }
 
+/// What the hook prints for a moment agy sent: what the agent is told, as a
+/// system message, in the one object agy reads. agy takes no title from a
+/// hook, so none is set.
+pub fn said_agy(session: &Session, held: Option<&Held>, place: Option<&Place>) -> String {
+    let named = place.map(|place| &place.named);
+    agy::answer(held.map(|held| told(session, named, held)))
+}
+
 /// What the hook prints for `moment` when pi sent it: as [`said`], in the
 /// shape the pi extension reads.
 pub fn said_pi(
@@ -559,6 +568,30 @@ pub async fn guide<N: Names, T: Topics>(
         }
     }
     page(session, place.as_ref(), &statuses)
+}
+
+/// What a tool's confirmation no longer pending leaves, given the session's
+/// `status`: the turn working again, with what it had worked, where the
+/// session was waiting; nothing otherwise.
+pub fn answered(session: &Session, status: Option<&Entry>) -> Option<(Topic, Value)> {
+    let held: Status = serde_json::from_value(status?.value.clone()).ok()?;
+    let Status::Waiting { worked, .. } = held else {
+        return None;
+    };
+    let value = serde_json::to_value(Status::Working { worked }).ok()?;
+    Some((session.topic("status"), value))
+}
+
+/// Publishes [`answered`] of the session's status, where it waits.
+pub async fn confirmed<T: Topics>(topics: &mut T, session: &Session) {
+    let status = topics
+        .latest(&session.topic("status"))
+        .await
+        .unwrap_or(None);
+    if let Some((topic, value)) = answered(session, status.as_ref()) {
+        // The next moment corrects a status the hub did not take.
+        let _ = topics.publish(&topic, value).await;
+    }
 }
 
 /// Publishes the status line's `usage` and gives the line it shows.

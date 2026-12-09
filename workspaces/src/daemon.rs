@@ -714,6 +714,35 @@ impl<S: Scope, H: Holders, T: Tree, I: Ids> Daemon<S, H, T, I> {
         Ok(taken)
     }
 
+    /// Names the session `from` names `identity` in its place, while that
+    /// session's process runs, and gives its path; none where no session has
+    /// `from` or its process does not run. One answer under one lock, so of
+    /// two swaps from one identity exactly one names the session. `Taken` if
+    /// another node has `identity`.
+    pub async fn swap(&self, from: Identity, identity: Identity) -> Result<Option<Path>, Error> {
+        let (swapped, written) = {
+            let mut state = self.inner.state();
+            if !state.keeping.is_read() {
+                return Err(Failed::unread().into());
+            }
+            let Some(path) = state.keeping.whose(&from) else {
+                return Ok(None);
+            };
+            let runs = state
+                .process(&path)
+                .is_ok_and(|reading| reading.process.status == Status::Running);
+            if !runs {
+                return Ok(None);
+            }
+            state.keeping.own(&path, identity)?;
+            (Some(path), state.keeping.written())
+        };
+        if let Some(written) = written {
+            let _ = written.await;
+        }
+        Ok(swapped)
+    }
+
     /// The path of the session `identity` names, if one is.
     pub fn whose(&self, identity: &Identity) -> Option<Path> {
         self.inner.state().keeping.whose(identity)

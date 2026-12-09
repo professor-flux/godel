@@ -226,6 +226,64 @@ async fn whose_of_an_unknown_pair_is_none() {
 }
 
 #[tokio::test]
+async fn swap_passes_a_running_sessions_identity_on_once() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let (a, b) = two(&ws).await;
+    ws.own(&a, id("agy", "token")).await.unwrap();
+    ws.own(&b, id("agy", "other")).await.unwrap();
+
+    // Two swaps from one identity at once: exactly one names the session.
+    let (one, two) = tokio::join!(
+        ws.swap(id("agy", "token"), id("agy", "c1")),
+        ws.swap(id("agy", "token"), id("agy", "c2")),
+    );
+    let won: Vec<_> = [one, two]
+        .into_iter()
+        .filter(|s| *s == Ok(Some(a.clone())))
+        .collect();
+    assert_eq!(won.len(), 1);
+    assert_eq!(ws.whose(&id("agy", "token")), None);
+    let c1 = ws.whose(&id("agy", "c1"));
+    let c2 = ws.whose(&id("agy", "c2"));
+    assert!(
+        (c1 == Some(a.clone())) != (c2 == Some(a.clone())),
+        "{c1:?} {c2:?}"
+    );
+    // The loser is told none, and names no one.
+    assert!(c1.is_none() || c2.is_none());
+
+    // An identity no session has swaps nothing.
+    assert_eq!(ws.swap(id("agy", "token"), id("agy", "c3")).await, Ok(None));
+    assert_eq!(ws.whose(&id("agy", "c3")), None);
+    // What a swap gives must be free.
+    assert_eq!(
+        ws.swap(
+            id("agy", "other"),
+            id("agy", if c1.is_some() { "c1" } else { "c2" })
+        )
+        .await,
+        Err(Error::Refused(Refused::Taken))
+    );
+    assert_eq!(ws.whose(&id("agy", "other")), Some(b));
+}
+
+#[tokio::test]
+async fn swap_passes_nothing_from_a_session_whose_process_has_ended() {
+    let fx = Fixture::new();
+    let ws = fx.open().await;
+    let project = ws.project("godel").await;
+    let a = ws.session(&project, "a", Command::new("true")).await.path;
+    ws.own(&a, id("agy", "token")).await.unwrap();
+    let mut watch = Watch::open(&ws, &user(), &user()).await;
+    watch
+        .until(changed_to(&a, Status::Exited(Code::Exit(0))))
+        .await;
+    assert_eq!(ws.swap(id("agy", "token"), id("agy", "c1")).await, Ok(None));
+    assert_eq!(ws.whose(&id("agy", "c1")), None);
+}
+
+#[tokio::test]
 async fn hand_needs_an_identity() {
     let fx = Fixture::new();
     let ws = fx.open().await;

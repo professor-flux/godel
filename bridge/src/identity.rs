@@ -13,13 +13,16 @@ pub const PI: &str = "pi";
 pub const OPENCODE: &str = "opencode";
 /// See [`CLAUDE`].
 pub const CODEX: &str = "codex";
+/// See [`CLAUDE`]: agy, the Antigravity CLI.
+pub const AGY: &str = "agy";
 
 /// Each variable an agent's session id is passed in, and the agent it names.
-pub const VARS: [(&str, &str); 4] = [
+pub const VARS: [(&str, &str); 5] = [
     ("CLAUDE_CODE_SESSION_ID", CLAUDE),
     ("PI_SESSION_ID", PI),
     ("OPENCODE_SESSION_ID", OPENCODE),
     ("CODEX_SESSION_ID", CODEX),
+    ("ANTIGRAVITY_CONVERSATION_ID", AGY),
 ];
 
 /// An id that is not empty or blank.
@@ -39,9 +42,20 @@ pub fn carried(vars: &[(String, String)]) -> Vec<(String, String)> {
 
 /// The `(agent, id)` a hook's input carries for `agent`: Claude Code's and
 /// Codex's `session_id`, none from a subagent's event; pi's and opencode's
-/// `session`, which godel's own extension and plugin send.
+/// `session`, which godel's own extension and plugin send; agy's
+/// `conversationId` in a hook, none from a subagent's, and in a status line
+/// its `conversation_id`, else `session_id`.
 pub fn hooked(agent: &str, input: &Value) -> Option<(String, String)> {
     let key = match agent {
+        AGY => {
+            let field = |key: &str| input.get(key).and_then(Value::as_str);
+            let own = field("conversationId");
+            if field("rootConversationId").is_some_and(|root| own != Some(root)) {
+                return None;
+            }
+            let found = id(own.or(field("conversation_id")).or(field("session_id"))?)?;
+            return Some((agent.to_owned(), found));
+        }
         CLAUDE | CODEX => {
             if input.get("agent_id").is_some() {
                 return None;
@@ -71,7 +85,9 @@ pub enum Handover {
         folder: String,
     },
     /// pi's start from a `new`, which says the id its previous conversation
-    /// held: the session that id names takes the new one in its place.
+    /// held, and agy's first moment, which says the token its launcher had the
+    /// session own, as agy draws a conversation's id itself: the session that
+    /// id names takes the new one in its place, and the old names nothing.
     Renames {
         /// The id the session was under.
         from: String,
@@ -99,6 +115,13 @@ pub fn handover(agent: &str, input: &Value) -> Option<Handover> {
             "SessionStart" if anew(field("source")) => takes(),
             _ => None,
         },
+        AGY if field("hookEventName").is_some()
+            && field("rootConversationId")
+                .is_none_or(|root| field("conversationId") == Some(root)) =>
+        {
+            let from = id(field("handed")?)?;
+            (field("conversationId") != Some(from.as_str())).then_some(Handover::Renames { from })
+        }
         PI if field("event") == Some("session_start") && field("reason") == Some("new") => {
             let from = id(field("handed")?)?;
             (field("session") != Some(from.as_str())).then_some(Handover::Renames { from })

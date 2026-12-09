@@ -40,6 +40,8 @@ commands:
                       install godel's plugin into opencode, or remove it
   godel install codex [--remove]
                       install godel's hooks into codex's hooks.json, or remove them
+  godel install agy [--remove]
+                      install godel's plugin into agy, or remove it
   godel daemon        run the daemon; the service does this
 ";
 

@@ -25,6 +25,7 @@ fn the_variables_name_their_agents() {
             ("PI_SESSION_ID", "pi"),
             ("OPENCODE_SESSION_ID", "opencode"),
             ("CODEX_SESSION_ID", "codex"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "agy"),
         ]
     );
 }
@@ -190,4 +191,63 @@ fn a_subagent_neither_hands_nor_takes() {
     let end = json!({"hook_event_name": "SessionEnd", "reason": "clear", "agent_id": "a"});
     assert_eq!(handover("claude", &start), None);
     assert_eq!(handover("claude", &end), None);
+}
+
+#[test]
+fn agy_hooks_carry_the_conversation_id_and_its_line_the_session_id() {
+    let hook = json!({"hookEventName": "Stop", "conversationId": "a1", "cwd": "/w"});
+    assert_eq!(hooked("agy", &hook), Some(pair("agy", "a1")));
+    let line = json!({"session_id": "a1", "conversation_id": "a1"});
+    assert_eq!(hooked("agy", &line), Some(pair("agy", "a1")));
+    // The conversation's own id first, then the line's, then its old name.
+    let apart = json!({"session_id": "old", "conversation_id": "a2"});
+    assert_eq!(hooked("agy", &apart), Some(pair("agy", "a2")));
+    let named = json!({"conversationId": "a3", "conversation_id": "a2", "session_id": "old"});
+    assert_eq!(hooked("agy", &named), Some(pair("agy", "a3")));
+    let old = json!({"session_id": "old"});
+    assert_eq!(hooked("agy", &old), Some(pair("agy", "old")));
+    // A subagent's hook names its own conversation under the root's.
+    let sub = json!({"conversationId": "sub", "rootConversationId": "a1"});
+    assert_eq!(hooked("agy", &sub), None);
+    let own = json!({"conversationId": "a1", "rootConversationId": "a1"});
+    assert_eq!(hooked("agy", &own), Some(pair("agy", "a1")));
+    assert_eq!(hooked("agy", &json!({"conversationId": " "})), None);
+}
+
+#[test]
+fn an_agy_start_renames_the_id_its_launcher_handed() {
+    let start = |handed: Value| {
+        json!({"hookEventName": "SessionStart", "conversationId": "a1", "cwd": "/w",
+               "handed": handed})
+    };
+    assert_eq!(
+        handover("agy", &start(json!("x1"))),
+        Some(Handover::Renames {
+            from: "x1".to_owned()
+        })
+    );
+    // No id handed, a blank one, or the conversation's own, renames nothing:
+    // a start is never taken by its folder.
+    for handed in [json!(null), json!(""), json!(" "), json!("a1"), json!(7)] {
+        assert_eq!(handover("agy", &start(handed.clone())), None, "{handed}");
+    }
+    let bare = json!({"hookEventName": "SessionStart", "conversationId": "a1", "cwd": "/w"});
+    assert_eq!(handover("agy", &bare), None);
+    let sub = json!({"hookEventName": "SessionStart", "conversationId": "s",
+                     "rootConversationId": "a1", "handed": "x1"});
+    assert_eq!(handover("agy", &sub), None);
+    // A resumed conversation may send no start: its first moment of any kind
+    // renames.
+    for event in ["PreInvocation", "PostToolUse", "Stop"] {
+        let other = json!({"hookEventName": event, "conversationId": "a1", "handed": "x1"});
+        assert_eq!(
+            handover("agy", &other),
+            Some(Handover::Renames {
+                from: "x1".to_owned()
+            }),
+            "{event}"
+        );
+    }
+    let no_event = json!({"conversationId": "a1", "handed": "x1"});
+    assert_eq!(handover("agy", &no_event), None);
 }
