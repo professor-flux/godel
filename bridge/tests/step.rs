@@ -3,7 +3,7 @@
 use bridge::{
     EVENTS, Entry, Failed, Held, InboxItem, LIMIT, Mark, Memory, Moment, Named, Place, Session,
     Status, Step, Topics, Usage, declares, hook_by_id, is_hook, is_line, line_by_id, rules, run,
-    said, said_codex, said_opencode, said_pi, step,
+    said, said_agy, said_codex, said_opencode, said_pi, step,
 };
 use serde_json::{Value, json};
 use wire::{Name, Path, Topic};
@@ -893,6 +893,21 @@ fn codex_is_told_new_items_at_a_prompt() {
         said_codex(&in_project(), &Moment::Prompted, Some(&held), None).as_deref(),
         Some("New in your inbox:\n- t-b:   second")
     );
+}
+
+/// agy is told the new items at a prompt as a system message, and only
+/// those: not its rules again.
+#[test]
+fn agy_is_told_new_items_at_a_prompt() {
+    let held = new_since_start();
+    let answer = said_agy(&in_project(), &Moment::Prompted, Some(&held), None);
+    let answer: Value = serde_json::from_str(&answer).expect("json");
+    assert_eq!(
+        answer.pointer("/injectSteps/0/systemMessage/systemMessage"),
+        Some(&json!("New in your inbox:\n- t-b:   second"))
+    );
+    // A prompt with nothing new to tell says nothing.
+    assert_eq!(said_agy(&in_project(), &Moment::Prompted, None, None), "{}");
 }
 
 #[test]

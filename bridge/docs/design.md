@@ -754,7 +754,8 @@ its own conversation and its root's, `rootConversationId`; one whose root is
 not its own moves nothing, takes nothing and keeps no conversation. The hook
 always prints one JSON object, since agy reads its output as one: `{}` where
 there is nothing to say, as for a conversation godel does not own, or, at a
-start, what the agent is told as a system message:
+start, what the agent is told as a system message, and at a prompt, in a
+project, the inbox's items new to it, as the other agents are told them:
 
 ```
 AgyAnswer { injectSteps : [{ systemMessage : { systemMessage : Text } }] }
