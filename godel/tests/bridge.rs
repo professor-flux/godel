@@ -4462,7 +4462,13 @@ fn codex_retitle_does_not_drop_start_text_when_server_hangs() {
     });
 
     let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1});
+    let started = std::time::Instant::now();
     let out = home.bridge(None, &["hook", "--by-id", "codex"], &start);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "hung codex retitle exceeded BY_ID_BUDGET: {:?}",
+        started.elapsed()
+    );
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(
         text(&out).contains("You run in godel as notes/scribe"),

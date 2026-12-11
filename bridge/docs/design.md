@@ -523,7 +523,7 @@ arg… name one with `--session`, `--session-id`, `--continue`, `-c`,
 Claude Code, so one pi refuses is not tried again, and starts under a new id.
 
 After each of pi's replies and at a start, the extension publishes usage
-silently by running `godel bridge line` with
+silently by running `godel bridge line --by-id pi` with
 
 ```
 PiUsage { agent : "pi", cost_usd : Number?, context_pct : Number? }
@@ -837,8 +837,10 @@ prints nothing and exits 0. `bridge-names-workspaces` makes `whose`, `take` and
 its answer; an id workspaces cannot read as an identity names no session. A
 `--by-id` hook is held to 2.5 s from its start, the `whose` and the moment's own
 calls together, and prints nothing past it, so it ends inside Codex's 3 s, which
-also counts its login shell's start. The launch-time forms keep only the
-moment's own deadlines. `godel`'s `register` has a session own its agent's id.
+also counts its login shell's start. Any post-stdout out-of-band retitle is also
+held to that same 2.5 s budget from hook start (including on launch-time
+`hook codex`). The launch-time forms otherwise keep only the moment's own
+deadlines. `godel`'s `register` has a session own its agent's id.
 
 A `--by-id` hook carries a session over from one conversation to the next in
 the same place, as if the old one stopped and a new one started there.
@@ -1129,8 +1131,8 @@ stays one page.
 | **A reopened agy session resumes its conversation** | an agy session coming back fresh, or a transcript with no message of agy's resumed | `a_reopened_agy_session_resumes_its_conversation_by_id`, `an_agy_conversation_is_its_id_and_transcript`, `an_agy_message_is_a_user_input_or_a_planner_response`, `a_kept_agy_conversation_is_resumed_by_its_id` |
 | **Arguments that name an agy conversation, or a subcommand, are agy's own** | a `--conversation` or `-c` the user gave overridden, or an id registered for a run that is no session | `args_that_name_a_conversation_or_a_subcommand_are_agys_own`, `a_conversation_agys_args_name_is_neither_handed_nor_registered` |
 | **The agy hook always prints one object** | agy reading no output, or half of one, as a failed hook | `what_the_hook_prints_for_agy_is_always_one_object`, `an_agy_hook_outside_godel_prints_an_empty_object` |
-| **agy's line publishes its usage, and a waiting tool reads `Waiting` until answered** | an agy session with no cost or context shown, one waiting on the user that reads `Working`, one answered that reads `Waiting`, or a line read as another conversation's | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `a_confirmation_no_longer_pending_works_again`, `agy_hooks_carry_the_conversation_id_and_its_line_the_session_id`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
-| **agy's status line preserves the user's line or agy's default, and the user's file is never written** | the user's agy settings rewritten, their line lost, or agy's built-in bar blanked when no custom line is configured | `the_launch_settings_put_godels_line_in_front_of_the_users`, `the_agy_launcher_shows_the_users_line_outside_godel`, `args_that_set_settings_are_left_alone` |
+| **agy's line publishes its usage, and a waiting tool reads `Waiting` until answered** | an agy session with no cost or context published, one waiting on the user that reads `Working`, one answered that reads `Waiting`, or a line read as another conversation's | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `a_confirmation_no_longer_pending_works_again`, `agy_hooks_carry_the_conversation_id_and_its_line_the_session_id`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
+| **agy's status line preserves the user's `--then` command or sets `stack_with_default`, and the user's file is never written** | the user's agy settings rewritten, their `--then` line lost, or `stack_with_default` omitted when no custom line is configured | `the_launch_settings_put_godels_line_in_front_of_the_users`, `the_agy_launcher_shows_the_users_line_outside_godel`, `args_that_set_settings_are_left_alone`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
 | **Codex and agy sessions are titled after their label on start and prompt** | a Codex rename ignored after launch, an agy conversation left untitled, extraneous retitling on non-titling moments, missing agy server env breaking hooks, or a hung retitle server dropping `SessionStart` output | `only_started_and_prompted_retitle_agy_and_codex`, `set_thread_name_sends_rpc_over_unix_socket`, `a_reopened_codex_session_resumes_its_conversation_and_registers_it`, `codex_retitle_does_not_drop_start_text_when_server_hangs`, `set_conversation_title_posts_expected_http_request`, `set_conversation_title_sends_utf8_byte_length`, `set_conversation_title_returns_err_on_non_2xx_and_bad_address`, `agy_hook_calls_update_conversation_on_start_and_prompt`, `agy_retitle_degrades_cleanly_without_ls_env`, `agy_retitle_does_not_drop_start_text_when_ls_hangs` |
 | **`godel install agy` is atomic, godel's own, and reversible** | half a plugin loaded by agy, someone else's `godel` plugin or lone `hooks.json` replaced or deleted, an older godel's plugin left in place, or a user's file in the folder removed | `install_agy_writes_and_removes_the_plugin`, `agys_hooks_are_written_before_the_manifest_that_makes_them_a_plugin`, `the_agy_plugin_is_marked_last_and_unmarked_first`, `an_agy_plugin_folder_that_is_not_godels_is_never_replaced_or_removed`, `a_hooks_json_that_is_not_godels_is_never_replaced_or_removed`, `an_older_godel_plugin_for_agy_is_upgraded`, `a_file_the_user_put_in_the_agy_plugin_folder_stays`, `the_plugin_is_known_by_its_manifest` |
 | **The agy plugin runs this godel by id** | a plugin that runs another godel or reads `GODEL_PATH` | `the_hooks_run_this_godel_by_id_for_every_event` |
@@ -1385,9 +1387,12 @@ report as they stand.
   `codex-rs/protocol/src/hooks.rs`); no run has shown that it lists godel's
   handlers in `/hooks`, that the trust holds for the next run, or that a hook's
   `session_id` is the id of the thread godel started and named.
-- **`godel bridge codex` starts a thread by the shared server's protocol as a
-  probe found it,** `thread/start {cwd}` then `thread/name/set`; a Codex that
-  changes either leaves its sessions unregistered, said on stderr.
+- **`godel bridge codex` and Codex hooks speak the shared server's protocol as a
+  probe found it,** `thread/start {cwd}` at launch and `thread/name/set` at
+  launch and on `Started` / `Prompted` hooks; a Codex that changes either leaves
+  its sessions unregistered (said on stderr) or hook-time retitling silently
+  ignored. Whether a running Codex TUI reflects a mid-session `thread/name/set`
+  sent from a hook has not been seen in a real Codex run.
 - **Codex's rollout format** (`token_count`, `response_item`) is read from a
   rollout on disk; Codex does not document it.
 - **Codex's usage can lag a turn:** Codex flushes the rollout before an
@@ -1417,12 +1422,14 @@ report as they stand.
   process for each event of a session it shows, which finds no session and
   prints nothing.
 - **agy has been run only as a stand-in.** The hook events, their camelCase
-  input and output, the plugin folder, `--settings`, the status line's input
-  and `ANTIGRAVITY_CONVERSATION_ID` follow agy 1.5.25's documentation, its
+  input and output, the plugin folder, `--settings` (including
+  `stack_with_default`), the status line's input, `ANTIGRAVITY_CONVERSATION_ID`,
+  and `ConversationService/UpdateConversation` (endpoint, headers, and
+  `annotations.title` payload) follow agy 1.5.25's documentation, its
   release notes and strings in its binary; agy 1.5.25 was seen to list and
   validate the plugin `godel install agy` writes, in a home with no sign-in. No
-  agy with a model has run a hook of godel's, since agy runs no hook before its
-  sign-in.
+  agy with a model has run a hook of godel's or received an `UpdateConversation`
+  call from godel, since agy runs no hook before its sign-in.
 - **agy has no end, compaction or permission hook.** A closed agy session
   keeps the status its last moment left, until the tree shows it stopped; it is
   never `Ended`. A compaction tells the agent nothing again: what the start told
@@ -1448,8 +1455,10 @@ report as they stand.
 - **How agy applies `--settings` has not been seen:** its help says only "a
   JSON object of settings.json keys, inline or as a file path", and its shipped
   docs say nothing more, so the launcher passes every key of the user's
-  settings. Whether the line it gives replaces theirs, and whether the user's
-  keys are applied twice harmlessly, needs a signed-in agy to see.
+  settings. Whether the line it gives replaces theirs, whether
+  `stack_with_default: true` keeps agy's built-in status bar visible when
+  godel's command prints nothing, and whether the user's keys are applied twice
+  harmlessly, needs a signed-in agy to see.
 - **An agy `/clear`, `/new` or `/resume` inside a session is not followed,**
   since agy names no source for a start, and the token handed is spent by
   then and names no session: the new conversation goes untracked until the

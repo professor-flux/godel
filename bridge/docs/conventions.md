@@ -14,7 +14,7 @@ block; what each does:
 - `bridge-topics-hub`: the `Topics` port, in the hub.
 - `bridge-names-workspaces`: the `Names` port, in workspaces: a `watch` of the
   session's parent, read up to `Live`, giving the session's place; and, beside
-  the port, the identity calls `whose`, `own`, `hand` and `take`.
+  the port, the identity calls `whose`, `own`, `hand`, `take` and `swap`.
 
 `godel` reads a moment from stdin and drives the core; it reads the kept
 conversation, and whether its transcript holds a message, before it execs the
