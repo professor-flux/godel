@@ -623,7 +623,7 @@ fn the_status_line_publishes_usage() {
         "context_window": {"used_percentage": 5},
     });
     let line = home.verb(Some(SESSION), "line", &input);
-    assert!(text(&line).contains("/notes · context 5%"), "{line:?}");
+    assert!(text(&line).is_empty(), "{line:?}");
     assert_eq!(home.latest("usage")["cost_usd"], json!(0.25));
 }
 
@@ -666,7 +666,7 @@ fn a_backgrounded_session_still_acts_as_itself() {
 
     let usage = json!({"session_id": id, "cost": {"total_cost_usd": 0.5}});
     let line = home.shell(&status_line, Some(SESSION), &usage);
-    assert!(text(&line).starts_with(&session), "{line:?}");
+    assert!(text(&line).is_empty(), "{line:?}");
     assert_eq!(latest("usage")["cost_usd"], json!(0.5));
     for name in ["status", "usage"] {
         let other = home.godel(&["hub", "latest", name, "--owner", SESSION]);
@@ -675,7 +675,7 @@ fn a_backgrounded_session_still_acts_as_itself() {
 }
 
 #[test]
-fn the_installed_status_line_prints_godels_line_inside_godel_and_theirs_outside() {
+fn the_installed_status_line_passes_through_and_publishes_usage() {
     let mut home = Home::new();
     home.start();
     let project = home.make("notes");
@@ -685,15 +685,30 @@ fn the_installed_status_line_prints_godels_line_inside_godel_and_theirs_outside(
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let theirs = json!({"statusLine": {"type": "command", "command": "printf 'mine'"}});
     std::fs::write(&file, theirs.to_string()).unwrap();
-    let (_, status_line) = home.installed();
+    let (hook, status_line) = home.installed();
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1});
+    home.shell(&hook, None, &start);
 
     let inside = json!({"session_id": C1, "context_window": {"used_percentage": 5}});
     let line = home.shell(&status_line, None, &inside);
-    assert!(text(&line).contains("context 5%"), "{line:?}");
-    assert!(!text(&line).contains("mine"), "{line:?}");
+    assert_eq!(text(&line), "mine");
+    assert_eq!(home.latest_in(&session, "usage")["context_pct"], json!(5.0));
 
     let outside = json!({"session_id": C2, "context_window": {"used_percentage": 5}});
     let line = home.shell(&status_line, None, &outside);
+    assert_eq!(text(&line), "mine");
+}
+
+#[test]
+fn the_status_line_runs_theirs_when_daemon_is_down() {
+    let home = Home::new();
+    let input = json!({"session_id": C1, "context_window": {"used_percentage": 5}});
+    let line = home.bridge(
+        None,
+        &["line", "--by-id", "claude", "--then", "printf 'mine'"],
+        &input,
+    );
+    assert!(line.status.success(), "{line:?}");
     assert_eq!(text(&line), "mine");
 }
 
@@ -1834,7 +1849,7 @@ fn opencode_line_publishes_its_usage() {
     let usage = json!({"agent": "opencode", "cost_usd": 0.25, "context_pct": 40.0});
     let shown = home.verb(Some(SESSION), "line", &usage);
     assert!(shown.status.success(), "{shown:?}");
-    assert!(text(&shown).starts_with("/notes"), "{shown:?}");
+    assert!(text(&shown).is_empty(), "{shown:?}");
     assert_eq!(home.latest("usage")["cost_usd"], json!(0.25));
     assert_eq!(home.latest("usage")["context_pct"], json!(40.0));
 }
@@ -2505,7 +2520,7 @@ fn pis_line_publishes_its_usage() {
     let input = json!({"agent": "pi", "cost_usd": 0.75, "context_pct": 12.0});
     let output = home.verb(Some(SESSION), "line", &input);
     assert!(output.status.success(), "{output:?}");
-    assert!(text(&output).contains("context 12%"), "{output:?}");
+    assert!(text(&output).is_empty(), "{output:?}");
     assert_eq!(
         home.latest("usage"),
         json!({"cost_usd": 0.75, "context_pct": 12.0, "limit_5h": null, "limit_week": null})
@@ -2742,14 +2757,7 @@ fn the_extension_carries_pis_events_to_the_hub() {
         home.latest_in(&session, "usage")["context_pct"],
         json!(12.0)
     );
-    let status = did["status"].as_array().unwrap();
-    assert!(
-        status
-            .iter()
-            .all(|set| set[0] == json!("godel") && set[1].as_str().unwrap().contains(&session)),
-        "{did}"
-    );
-    assert!(!status.is_empty(), "the footer is set: {did}");
+    assert_eq!(did["status"], json!([]), "pi's footer is untouched: {did}");
     // The last turn's error fails the run.
     assert_eq!(
         home.latest_in(&session, "status"),
@@ -3250,7 +3258,12 @@ fn a_reopened_codex_session_resumes_its_conversation_and_registers_it() {
     );
     assert!(home.codex(&bin, Some(&session), &[]).status.success());
     assert_eq!(home.codex_given(), ["resume", T1]);
-    assert_eq!(asked(&home).len(), 8);
+    // 4 calls for the first start_thread, 3 for UserPromptSubmit's out-of-band
+    // thread/name/set, and 4 for the second start_thread.
+    let calls = asked(&home);
+    assert_eq!(calls.len(), 11);
+    assert_eq!(calls[6].0, "thread/name/set");
+    assert_eq!(calls[6].1["threadId"], json!(C2));
 }
 
 /// Runs `bridge line --by-id codex` outside any session, with `input` on
@@ -4165,7 +4178,7 @@ fn agys_line_publishes_its_usage_and_a_pending_confirmation_waits() {
         "agent_state": "working",
     });
     let shown = agy_line(&home, &["--then", "echo theirs"], &input);
-    assert_eq!(shown, format!("{session} · context 40%\n"));
+    assert_eq!(shown, "theirs\n");
     assert_eq!(home.latest_in(&session, "usage")["cost_usd"], json!(0.25));
     assert_eq!(
         home.latest_in(&session, "usage")["context_pct"],
@@ -4252,8 +4265,126 @@ fn the_agy_launcher_shows_the_users_line_outside_godel() {
             "type": "command",
             "command": format!("{exe} bridge line --by-id agy"),
             "enabled": true,
+            "stack_with_default": true,
         }})
     );
+}
+
+#[test]
+fn agy_hook_calls_update_conversation_on_start_and_prompt() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    own(&home, &session, "agy", A1);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = None;
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse::<usize>().ok();
+                        }
+                    }
+                }
+                if let (Some(end), Some(len)) = (header_end, content_len)
+                    && buf.len() >= end + len
+                {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                .unwrap();
+            let raw = String::from_utf8(buf).unwrap();
+            let (_, body) = raw.split_once("\r\n\r\n").unwrap();
+            bodies.push(serde_json::from_str::<Value>(body).unwrap());
+        }
+        bodies
+    });
+
+    for event in ["SessionStart", "PreInvocation"] {
+        let input = agy_hook(event, A1, "/", &transcript);
+        let mut command = home.command();
+        command
+            .args(["bridge", "hook", "--by-id", "agy"])
+            .env("ANTIGRAVITY_LS_ADDRESS", &addr)
+            .env("ANTIGRAVITY_CSRF_TOKEN", "tok")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+    }
+
+    let bodies = server.join().unwrap();
+    assert_eq!(
+        bodies,
+        vec![
+            json!({"conversationId": A1, "annotations": {"title": "notes/scribe"}}),
+            json!({"conversationId": A1, "annotations": {"title": "notes/scribe"}}),
+        ]
+    );
+}
+
+#[test]
+fn agy_retitle_degrades_cleanly_without_ls_env() {
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    own(&home, &session, "agy", A1);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+    let input = agy_hook("PreInvocation", A1, "/", &transcript);
+    let mut command = home.command();
+    command
+        .args(["bridge", "hook", "--by-id", "agy"])
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(text(&out), "{}");
 }
 
 #[test]

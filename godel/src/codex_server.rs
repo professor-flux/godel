@@ -53,7 +53,6 @@ pub async fn start_thread(socket: &Path, cwd: &Path, name: &str) -> Result<Strin
 }
 
 /// Renames an existing thread on codex's shared server.
-#[allow(dead_code)] // Wired in Task 3.
 pub async fn set_thread_name(socket: &Path, thread_id: &str, name: &str) -> Result<(), String> {
     match tokio::time::timeout(TIMEOUT, rename(socket, thread_id, name)).await {
         Ok(result) => result,

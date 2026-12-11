@@ -1,8 +1,6 @@
 //! A client for agy's local ConversationService HTTP endpoint: renames a
 //! conversation so its title matches its godel session.
 
-#![allow(dead_code)] // Wired in Task 3.
-
 use std::time::Duration;
 
 use serde_json::json;

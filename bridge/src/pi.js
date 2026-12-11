@@ -148,15 +148,7 @@ export default function godel(pi) {
       // Whatever pi cannot say is left absent.
     }
     known(ctx);
-    call("line", { cost_usd: costed ? cost : null, context_pct: percent }).then((line) => {
-      try {
-        if (ctx.hasUI && line.trim()) {
-          ctx.ui.setStatus("godel", line.trim());
-        }
-      } catch {
-        // A footer that cannot be set leaves the session as it is.
-      }
-    });
+    void call("line", { cost_usd: costed ? cost : null, context_pct: percent });
   }
 
   pi.on("session_start", async (event, ctx) => {
