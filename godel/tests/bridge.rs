@@ -83,6 +83,9 @@ impl Home {
             "OPENCODE_SESSION_ID",
             "CODEX_SESSION_ID",
             "ANTIGRAVITY_CONVERSATION_ID",
+            "ANTIGRAVITY_LS_ADDRESS",
+            "ANTIGRAVITY_CSRF_TOKEN",
+            "GODEL_AGY_HANDED",
         ] {
             command.env_remove(name);
         }
@@ -4346,6 +4349,11 @@ fn agy_hook_calls_update_conversation_on_start_and_prompt() {
             .unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{out:?}");
+        if event == "SessionStart" {
+            assert!(text(&out).contains("injectSteps"), "{out:?}");
+        } else {
+            assert_eq!(text(&out), "{}");
+        }
     }
 
     let bodies = server.join().unwrap();
@@ -4366,12 +4374,54 @@ fn agy_retitle_degrades_cleanly_without_ls_env() {
     let session = home.start_session(&project, "scribe");
     own(&home, &session, "agy", A1);
     let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
-    let input = agy_hook("PreInvocation", A1, "/", &transcript);
+    for (event, expected_substring) in [("SessionStart", "injectSteps"), ("PreInvocation", "{}")] {
+        let input = agy_hook(event, A1, "/", &transcript);
+        let mut command = home.command();
+        command
+            .args(["bridge", "hook", "--by-id", "agy"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        assert!(text(&out).contains(expected_substring), "{event}: {out:?}");
+    }
+}
+
+#[test]
+fn agy_retitle_does_not_drop_start_text_when_ls_hangs() {
+    use std::net::TcpListener;
+
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    own(&home, &session, "agy", A1);
+    let transcript = home.transcript_of("a1.jsonl", AGY_MESSAGE);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let _server = std::thread::spawn(move || {
+        let Ok((_stream, _)) = listener.accept() else {
+            return;
+        };
+        // Hold the connection open past BY_ID_BUDGET without replying.
+        std::thread::sleep(Duration::from_secs(5));
+    });
+
+    let input = agy_hook("SessionStart", A1, "/", &transcript);
     let mut command = home.command();
     command
         .args(["bridge", "hook", "--by-id", "agy"])
-        .env_remove("ANTIGRAVITY_LS_ADDRESS")
-        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env("ANTIGRAVITY_LS_ADDRESS", &addr)
+        .env("ANTIGRAVITY_CSRF_TOKEN", "tok")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -4384,7 +4434,40 @@ fn agy_retitle_degrades_cleanly_without_ls_env() {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(text(&out), "{}");
+    assert!(
+        text(&out).contains("injectSteps"),
+        "hung retitle must not drop SessionStart stdout: {out:?}"
+    );
+}
+
+#[test]
+fn codex_retitle_does_not_drop_start_text_when_server_hangs() {
+    use std::os::unix::net::UnixListener;
+
+    let mut home = Home::new();
+    home.start();
+    let project = home.make("notes");
+    let session = home.start_session(&project, "scribe");
+    own(&home, &session, "codex", C1);
+
+    let sock_dir = home.dir.path().join("home/.codex/app-server-control");
+    std::fs::create_dir_all(&sock_dir).unwrap();
+    let listener = UnixListener::bind(sock_dir.join("app-server-control.sock")).unwrap();
+    let _server = std::thread::spawn(move || {
+        let Ok((_stream, _)) = listener.accept() else {
+            return;
+        };
+        // Hold the connection open past BY_ID_BUDGET (2.5s) without replying.
+        std::thread::sleep(Duration::from_secs(6));
+    });
+
+    let start = json!({"hook_event_name": "SessionStart", "source": "startup", "session_id": C1});
+    let out = home.bridge(None, &["hook", "--by-id", "codex"], &start);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(
+        text(&out).contains("You run in godel as notes/scribe"),
+        "hung codex retitle must not drop SessionStart stdout: {out:?}"
+    );
 }
 
 #[test]

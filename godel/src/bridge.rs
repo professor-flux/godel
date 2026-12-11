@@ -525,28 +525,63 @@ pub async fn hook(args: &[String], build: Build) -> ExitCode {
     let told = told(by_id, args, event, build);
     // A by-id hook finds its session before the moment's own deadlines start,
     // so the whole of it is held to one budget; past it, it says nothing.
-    let said = if by_id.is_some() {
+    let answered = if by_id.is_some() {
         tokio::time::timeout_at(due, told).await.ok().flatten()
     } else {
         told.await
+    };
+    let (said, retitle) = match answered {
+        Some((said, retitle)) => (said, retitle),
+        None => (None, None),
     };
     // agy reads a hook's output as one object, so it is given one always.
     let said = said.or_else(|| (by_id == Some(AGY)).then(|| agy::answer(None)));
     if let Some(answer) = said {
         // A harness that left has no use for it.
-        let _ = write!(std::io::stdout(), "{answer}");
+        let mut out = std::io::stdout();
+        let _ = write!(out, "{answer}");
+        let _ = out.flush();
+    }
+    if let Some(retitle) = retitle {
+        let _ = tokio::time::timeout_at(due, apply_retitle(retitle)).await;
     }
     ExitCode::SUCCESS
 }
 
+/// An out-of-band session rename to run after stdout is written.
+enum RetitleJob {
+    Codex { thread_id: String, title: String },
+    Agy { conv_id: String, title: String },
+}
+
+async fn apply_retitle(job: RetitleJob) {
+    match job {
+        RetitleJob::Codex { thread_id, title } => {
+            if let Some(socket) = crate::codex_server::socket() {
+                let _ = crate::codex_server::set_thread_name(&socket, &thread_id, &title).await;
+            }
+        }
+        RetitleJob::Agy { conv_id, title } => {
+            if let (Ok(addr), Ok(csrf)) = (
+                std::env::var("ANTIGRAVITY_LS_ADDRESS"),
+                std::env::var("ANTIGRAVITY_CSRF_TOKEN"),
+            ) {
+                let _ =
+                    crate::agy_server::set_conversation_title(&addr, &csrf, &conv_id, &title).await;
+            }
+        }
+    }
+}
+
 /// Runs the moment `event` holds, for the session [`session_for`] finds, and
-/// gives what the agent is told.
+/// gives what the agent is told plus any out-of-band retitle to run after
+/// stdout is emitted.
 async fn told(
     by_id: Option<&str>,
     args: &[String],
     event: Option<Value>,
     build: Build,
-) -> Option<String> {
+) -> Option<(Option<String>, Option<RetitleJob>)> {
     let session = session_for(by_id, event.as_ref(), build.clone()).await?;
     let event = event?;
     let from_codex = for_codex(args);
@@ -604,24 +639,18 @@ async fn told(
             shown(&event),
         )
     };
-    if let Some(title) = answer.retitle {
+    let retitle = answer.retitle.and_then(|title| {
         if from_codex {
-            if let Some((_, thread_id)) = identity::hooked(CODEX, &event)
-                && let Some(socket) = crate::codex_server::socket()
-            {
-                let _ = crate::codex_server::set_thread_name(&socket, &thread_id, &title).await;
-            }
-        } else if from_agy
-            && let Some((_, conv_id)) = identity::hooked(AGY, &event)
-            && let (Ok(addr), Ok(csrf)) = (
-                std::env::var("ANTIGRAVITY_LS_ADDRESS"),
-                std::env::var("ANTIGRAVITY_CSRF_TOKEN"),
-            )
-        {
-            let _ = crate::agy_server::set_conversation_title(&addr, &csrf, &conv_id, &title).await;
+            let (_, thread_id) = identity::hooked(CODEX, &event)?;
+            Some(RetitleJob::Codex { thread_id, title })
+        } else if from_agy {
+            let (_, conv_id) = identity::hooked(AGY, &event)?;
+            Some(RetitleJob::Agy { conv_id, title })
+        } else {
+            None
         }
-    }
-    answer.stdout
+    });
+    Some((answer.stdout, retitle))
 }
 
 /// Which page `godel guide` prints.

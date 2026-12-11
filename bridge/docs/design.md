@@ -65,10 +65,12 @@ godel bridge hook [codex]    read one moment from stdin, as the session GODEL_PA
                              told, and the title it takes
 godel bridge hook --by-id <agent>
                              the same, as the session the id in the moment names
-godel bridge line [codex]    read the harness's usage from stdin; print the line
+godel bridge line [codex]    read the harness's usage from stdin and publish it
+                             silently (nothing is printed)
 godel bridge line --by-id <agent> [--then <command>]
-                             the same, as the session the id on stdin names; outside
-                             godel, print what <command> prints from the same stdin
+                             the same, as the session the id on stdin names; where
+                             --then is given (other than codex), print what <command>
+                             prints from the same stdin both inside and outside godel
 godel bridge pi [arg…]       exec pi, under an id its session owns; see pi
 godel install agy [--remove] write godel's plugin into agy's plugins folder, or
                              delete it
@@ -318,8 +320,8 @@ after its first turn, so the plugin re-asserts the label's title at each rename.
 
 Usage is published at each turn end: cost from `session.usage.updated`, and the
 context share from the last step's tokens over the model's context limit. It
-reports no plan limits, so those stay absent. Drawing the line in opencode's footer
-is deferred.
+reports no plan limits, so those stay absent. opencode's footer is left
+untouched.
 
 `Conversation { session }` is kept at a start and a prompt. A reopen passes the
 kept id to `--session`, which continues it or creates it. An argument that names
@@ -1129,7 +1131,7 @@ stays one page.
 | **The agy hook always prints one object** | agy reading no output, or half of one, as a failed hook | `what_the_hook_prints_for_agy_is_always_one_object`, `an_agy_hook_outside_godel_prints_an_empty_object` |
 | **agy's line publishes its usage, and a waiting tool reads `Waiting` until answered** | an agy session with no cost or context shown, one waiting on the user that reads `Working`, one answered that reads `Waiting`, or a line read as another conversation's | `agys_status_line_gives_its_cost_and_context`, `a_pending_tool_confirmation_asks`, `a_confirmation_no_longer_pending_works_again`, `agy_hooks_carry_the_conversation_id_and_its_line_the_session_id`, `agys_line_publishes_its_usage_and_a_pending_confirmation_waits` |
 | **agy's status line preserves the user's line or agy's default, and the user's file is never written** | the user's agy settings rewritten, their line lost, or agy's built-in bar blanked when no custom line is configured | `the_launch_settings_put_godels_line_in_front_of_the_users`, `the_agy_launcher_shows_the_users_line_outside_godel`, `args_that_set_settings_are_left_alone` |
-| **Codex and agy sessions are titled after their label on start and prompt** | a Codex rename ignored after launch, an agy conversation left untitled, extraneous retitling on non-titling moments, or missing agy server env breaking hooks | `only_started_and_prompted_retitle_agy_and_codex`, `set_thread_name_sends_rpc_over_unix_socket`, `a_reopened_codex_session_resumes_its_conversation_and_registers_it`, `set_conversation_title_posts_expected_http_request`, `set_conversation_title_sends_utf8_byte_length`, `set_conversation_title_returns_err_on_non_2xx_and_bad_address`, `agy_hook_calls_update_conversation_on_start_and_prompt`, `agy_retitle_degrades_cleanly_without_ls_env` |
+| **Codex and agy sessions are titled after their label on start and prompt** | a Codex rename ignored after launch, an agy conversation left untitled, extraneous retitling on non-titling moments, missing agy server env breaking hooks, or a hung retitle server dropping `SessionStart` output | `only_started_and_prompted_retitle_agy_and_codex`, `set_thread_name_sends_rpc_over_unix_socket`, `a_reopened_codex_session_resumes_its_conversation_and_registers_it`, `codex_retitle_does_not_drop_start_text_when_server_hangs`, `set_conversation_title_posts_expected_http_request`, `set_conversation_title_sends_utf8_byte_length`, `set_conversation_title_returns_err_on_non_2xx_and_bad_address`, `agy_hook_calls_update_conversation_on_start_and_prompt`, `agy_retitle_degrades_cleanly_without_ls_env`, `agy_retitle_does_not_drop_start_text_when_ls_hangs` |
 | **`godel install agy` is atomic, godel's own, and reversible** | half a plugin loaded by agy, someone else's `godel` plugin or lone `hooks.json` replaced or deleted, an older godel's plugin left in place, or a user's file in the folder removed | `install_agy_writes_and_removes_the_plugin`, `agys_hooks_are_written_before_the_manifest_that_makes_them_a_plugin`, `the_agy_plugin_is_marked_last_and_unmarked_first`, `an_agy_plugin_folder_that_is_not_godels_is_never_replaced_or_removed`, `a_hooks_json_that_is_not_godels_is_never_replaced_or_removed`, `an_older_godel_plugin_for_agy_is_upgraded`, `a_file_the_user_put_in_the_agy_plugin_folder_stays`, `the_plugin_is_known_by_its_manifest` |
 | **The agy plugin runs this godel by id** | a plugin that runs another godel or reads `GODEL_PATH` | `the_hooks_run_this_godel_by_id_for_every_event` |
 | **`agy` runs the agent, unchanged outside godel** | a session that does not start, or plain `agy` changed | `agy_runs_unchanged_outside_godel`, `a_missing_agy_exits_127`, `agy_says_when_godels_plugin_is_not_installed` |
