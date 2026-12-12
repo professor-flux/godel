@@ -125,7 +125,8 @@ fn what_is_told_names_the_session_even_where_its_title_is_shown() {
         Some(&place),
         shown,
     );
-    let told = told.expect("told");
+    assert_eq!(told.retitle, None);
+    let told = told.stdout.expect("told");
     assert!(
         told.starts_with("You run in godel as godel/main (/p1/s1)."),
         "{told}"
@@ -134,6 +135,7 @@ fn what_is_told_names_the_session_even_where_its_title_is_shown() {
     let unnamed = said(&session(), &Moment::Started, Some(&held), None, None);
     assert!(
         unnamed
+            .stdout
             .expect("told")
             .starts_with("You run in godel as /p1/s1.")
     );
@@ -150,19 +152,14 @@ fn a_start_both_tells_and_titles() {
         Some(&place),
         None,
     );
-    let both = printed(both);
+    assert_eq!(both.retitle, None);
+    let both = printed(both.stdout);
     let specific = &both["hookSpecificOutput"];
     assert_eq!(specific["sessionTitle"], json!("godel/main"));
     let told = specific["additionalContext"].as_str().expect("told");
     assert!(told.starts_with("You run in godel as godel/main"), "{told}");
     // A prompt titles, and tells nothing.
-    let prompt = printed(said(
-        &session(),
-        &Moment::Prompted,
-        None,
-        Some(&place),
-        None,
-    ));
+    let prompt = printed(said(&session(), &Moment::Prompted, None, Some(&place), None).stdout);
     assert_eq!(
         prompt["hookSpecificOutput"]["additionalContext"],
         Value::Null

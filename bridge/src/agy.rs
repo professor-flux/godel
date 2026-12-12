@@ -255,7 +255,9 @@ const STATUS_LINE: &str = "statusLine";
 /// `theirs`, every key, since agy does not say whether `--settings` merges
 /// with them or replaces them, with godel's status line, run by `program`, in
 /// place of theirs. The user's line keeps its other keys, and its command, run
-/// with `sh -c`, is shown outside godel unless the user turned it off.
+/// with `sh -c`, is forwarded via `--then` unless the user turned it off; when
+/// no user command is forwarded, `stack_with_default` is set so agy keeps its
+/// built-in status bar while godel silently reads stdin.
 pub fn settings(program: &str, theirs: Option<&Value>) -> Value {
     let mut settings = theirs
         .and_then(Value::as_object)
@@ -278,6 +280,9 @@ pub fn settings(program: &str, theirs: Option<&Value>) -> Value {
         json!(line_by_id(program, AGENT, then.as_deref())),
     );
     line.insert("enabled".to_owned(), json!(true));
+    if then.is_none() {
+        line.insert("stack_with_default".to_owned(), json!(true));
+    }
     settings.insert(STATUS_LINE.to_owned(), Value::Object(line));
     Value::Object(settings)
 }

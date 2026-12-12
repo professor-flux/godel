@@ -412,17 +412,14 @@ fn usage_reads_the_status_line() {
     assert_eq!(usage.context_pct, Some(5.0));
     assert_eq!(usage.limit_5h, Some(11.0));
     assert_eq!(usage.limit_week, Some(14.0));
-    assert_eq!(
-        usage.line(&session()),
-        "/notes · context 5% · 5h 11% · week 14%"
-    );
 }
 
 #[test]
 fn usage_without_limits_leaves_them_out() {
     let usage = Usage::read(&json!({"context_window": {"used_percentage": 5}}));
+    assert_eq!(usage.context_pct, Some(5.0));
     assert_eq!(usage.limit_5h, None);
-    assert_eq!(usage.line(&session()), "/notes · context 5%");
+    assert_eq!(usage.limit_week, None);
 }
 
 #[test]

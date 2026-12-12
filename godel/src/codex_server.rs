@@ -16,6 +16,7 @@ use tokio::io::{
     AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
 };
 use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 /// How long the whole exchange may take.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,7 +52,17 @@ pub async fn start_thread(socket: &Path, cwd: &Path, name: &str) -> Result<Strin
     }
 }
 
-async fn exchange(socket: &Path, cwd: &str, name: &str) -> Result<String, String> {
+/// Renames an existing thread on codex's shared server.
+pub async fn set_thread_name(socket: &Path, thread_id: &str, name: &str) -> Result<(), String> {
+    match tokio::time::timeout(TIMEOUT, rename(socket, thread_id, name)).await {
+        Ok(result) => result,
+        Err(_) => Err("codex's shared server did not answer within 5 seconds".to_owned()),
+    }
+}
+
+async fn connect_and_init(
+    socket: &Path,
+) -> Result<(BufReader<OwnedReadHalf>, OwnedWriteHalf), String> {
     let stream = UnixStream::connect(socket)
         .await
         .map_err(|e| format!("could not connect to codex's shared server: {e}"))?;
@@ -72,6 +83,24 @@ async fn exchange(socket: &Path, cwd: &str, name: &str) -> Result<String, String
     send(&mut write, TEXT, initialized.to_string().as_bytes())
         .await
         .map_err(|e| format!("could not send initialized to codex's shared server: {e}"))?;
+    Ok((read, write))
+}
+
+async fn rename(socket: &Path, thread_id: &str, name: &str) -> Result<(), String> {
+    let (mut read, mut write) = connect_and_init(socket).await?;
+    call(
+        &mut read,
+        &mut write,
+        2,
+        "thread/name/set",
+        json!({"threadId": thread_id, "name": name}),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn exchange(socket: &Path, cwd: &str, name: &str) -> Result<String, String> {
+    let (mut read, mut write) = connect_and_init(socket).await?;
     let started = call(
         &mut read,
         &mut write,
@@ -469,5 +498,21 @@ mod tests {
             "{err}"
         );
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn set_thread_name_sends_rpc_over_unix_socket() {
+        let (_dir, socket, server) = fake(Mode::Plain);
+        set_thread_name(&socket, "t-456", "godel/worker")
+            .await
+            .unwrap();
+        let seen = server.await.unwrap();
+        let methods: Vec<_> = seen.iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(methods, ["initialize", "initialized", "thread/name/set"]);
+        assert_eq!(seen[0].1["clientInfo"]["name"], "godel");
+        assert_eq!(
+            seen[2].1,
+            json!({"threadId": "t-456", "name": "godel/worker"})
+        );
     }
 }

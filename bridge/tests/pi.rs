@@ -252,3 +252,8 @@ fn arguments_that_name_a_conversation_are_pis_own() {
     assert!(!pi::names_pi(&said(&["--model", "x", "hello"])));
     assert!(!pi::names_pi(&[]));
 }
+
+#[test]
+fn the_extension_leaves_pis_footer_alone() {
+    assert!(!pi::extension("/bin/godel").contains("setStatus"));
+}

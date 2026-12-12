@@ -287,7 +287,8 @@ fn the_launch_settings_put_godels_line_in_front_of_the_users() {
             "enabled": true,
         }})
     );
-    // A line the user turned off is not shown outside godel.
+    // A line the user turned off is not shown outside godel; stack_with_default
+    // keeps agy's built-in status bar while godel silently reads stdin.
     let off = json!({"statusLine": {"command": "my-line", "enabled": false}});
     assert_eq!(
         agy::settings(program, Some(&off)),
@@ -295,6 +296,7 @@ fn the_launch_settings_put_godels_line_in_front_of_the_users() {
             "type": "command",
             "command": line_by_id(program, "agy", None),
             "enabled": true,
+            "stack_with_default": true,
         }})
     );
     assert_eq!(
@@ -303,6 +305,7 @@ fn the_launch_settings_put_godels_line_in_front_of_the_users() {
             "type": "command",
             "command": line_by_id(program, "agy", None),
             "enabled": true,
+            "stack_with_default": true,
         }})
     );
     // A line that is no object, or has no command, shows nothing of theirs.
@@ -326,4 +329,41 @@ fn args_that_set_settings_are_left_alone() {
     assert!(agy::sets_settings(&words(&["--settings", "{}"])));
     assert!(agy::sets_settings(&words(&["--settings=/f.json"])));
     assert!(!agy::sets_settings(&words(&["--model", "m"])));
+}
+
+#[test]
+fn only_started_and_prompted_retitle_agy_and_codex() {
+    let session = bridge::Session::new(wire::Path::parse("/p1/s1").unwrap()).unwrap();
+    let place = bridge::Place {
+        named: bridge::Named {
+            project: Some("godel".to_owned()),
+            label: "worker".to_owned(),
+        },
+        folder: String::new(),
+        siblings: vec![],
+    };
+    for moment in [Moment::Started, Moment::Prompted] {
+        let agy = bridge::said_agy(&session, &moment, None, Some(&place));
+        assert_eq!(agy.stdout.as_deref(), Some("{}"), "{moment:?}");
+        assert_eq!(agy.retitle.as_deref(), Some("godel/worker"), "{moment:?}");
+
+        let codex = bridge::said_codex(&session, &moment, None, Some(&place));
+        assert_eq!(codex.stdout, None, "{moment:?}");
+        assert_eq!(codex.retitle.as_deref(), Some("godel/worker"), "{moment:?}");
+    }
+    for moment in [
+        Moment::Ran,
+        Moment::Stopped,
+        Moment::Stumbled,
+        Moment::Ended,
+        Moment::Compacted,
+    ] {
+        let agy = bridge::said_agy(&session, &moment, None, Some(&place));
+        assert_eq!(agy.stdout.as_deref(), Some("{}"), "{moment:?}");
+        assert_eq!(agy.retitle, None, "{moment:?}");
+
+        let codex = bridge::said_codex(&session, &moment, None, Some(&place));
+        assert_eq!(codex.stdout, None, "{moment:?}");
+        assert_eq!(codex.retitle, None, "{moment:?}");
+    }
 }

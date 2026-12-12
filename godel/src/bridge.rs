@@ -525,28 +525,63 @@ pub async fn hook(args: &[String], build: Build) -> ExitCode {
     let told = told(by_id, args, event, build);
     // A by-id hook finds its session before the moment's own deadlines start,
     // so the whole of it is held to one budget; past it, it says nothing.
-    let said = if by_id.is_some() {
+    let answered = if by_id.is_some() {
         tokio::time::timeout_at(due, told).await.ok().flatten()
     } else {
         told.await
+    };
+    let (said, retitle) = match answered {
+        Some((said, retitle)) => (said, retitle),
+        None => (None, None),
     };
     // agy reads a hook's output as one object, so it is given one always.
     let said = said.or_else(|| (by_id == Some(AGY)).then(|| agy::answer(None)));
     if let Some(answer) = said {
         // A harness that left has no use for it.
-        let _ = write!(std::io::stdout(), "{answer}");
+        let mut out = std::io::stdout();
+        let _ = write!(out, "{answer}");
+        let _ = out.flush();
+    }
+    if let Some(retitle) = retitle {
+        let _ = tokio::time::timeout_at(due, apply_retitle(retitle)).await;
     }
     ExitCode::SUCCESS
 }
 
+/// An out-of-band session rename to run after stdout is written.
+enum RetitleJob {
+    Codex { thread_id: String, title: String },
+    Agy { conv_id: String, title: String },
+}
+
+async fn apply_retitle(job: RetitleJob) {
+    match job {
+        RetitleJob::Codex { thread_id, title } => {
+            if let Some(socket) = crate::codex_server::socket() {
+                let _ = crate::codex_server::set_thread_name(&socket, &thread_id, &title).await;
+            }
+        }
+        RetitleJob::Agy { conv_id, title } => {
+            if let (Ok(addr), Ok(csrf)) = (
+                std::env::var("ANTIGRAVITY_LS_ADDRESS"),
+                std::env::var("ANTIGRAVITY_CSRF_TOKEN"),
+            ) {
+                let _ =
+                    crate::agy_server::set_conversation_title(&addr, &csrf, &conv_id, &title).await;
+            }
+        }
+    }
+}
+
 /// Runs the moment `event` holds, for the session [`session_for`] finds, and
-/// gives what the agent is told.
+/// gives what the agent is told plus any out-of-band retitle to run after
+/// stdout is emitted.
 async fn told(
     by_id: Option<&str>,
     args: &[String],
     event: Option<Value>,
     build: Build,
-) -> Option<String> {
+) -> Option<(Option<String>, Option<RetitleJob>)> {
     let session = session_for(by_id, event.as_ref(), build.clone()).await?;
     let event = event?;
     let from_codex = for_codex(args);
@@ -584,10 +619,10 @@ async fn told(
         place(&mut names, &session, &moment).await
     };
     let (held, place) = tokio::join!(held, place);
-    if from_agy {
-        Some(said_agy(&session, held.as_ref(), place.as_ref()))
+    let answer = if from_agy {
+        said_agy(&session, &moment, held.as_ref(), place.as_ref())
     } else if from_codex {
-        said_codex(&session, held.as_ref(), place.as_ref())
+        said_codex(&session, &moment, held.as_ref(), place.as_ref())
     } else {
         let say = if from_opencode {
             said_opencode
@@ -603,7 +638,19 @@ async fn told(
             place.as_ref(),
             shown(&event),
         )
-    }
+    };
+    let retitle = answer.retitle.and_then(|title| {
+        if from_codex {
+            let (_, thread_id) = identity::hooked(CODEX, &event)?;
+            Some(RetitleJob::Codex { thread_id, title })
+        } else if from_agy {
+            let (_, conv_id) = identity::hooked(AGY, &event)?;
+            Some(RetitleJob::Agy { conv_id, title })
+        } else {
+            None
+        }
+    });
+    Some((answer.stdout, retitle))
 }
 
 /// Which page `godel guide` prints.
@@ -656,9 +703,9 @@ fn outside() -> ExitCode {
     ExitCode::from(OUTSIDE)
 }
 
-/// Publishes the usage on stdin and prints the status line. For Codex, which
-/// has no status line, the input is a hook's, and the usage is read from the
-/// rollout it names; nothing is printed, as Codex reads a hook's output.
+/// Publishes the usage on stdin without printing a status line of godel's own.
+/// For Codex, which has no status line, the input is a hook's, and the usage is
+/// read from the rollout it names.
 pub async fn status_line(args: &[String], build: Build) -> ExitCode {
     if let [flag, rest @ ..] = args
         && flag == BY_ID
@@ -675,8 +722,7 @@ pub async fn status_line(args: &[String], build: Build) -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        let shown = line(&mut topics, &session, &usage_of(&input)).await;
-        let _ = writeln!(std::io::stdout(), "{shown}");
+        line(&mut topics, &session, &usage_of(&input)).await;
     }
     ExitCode::SUCCESS
 }
@@ -699,13 +745,14 @@ fn codex_usage(input: &Value) -> Option<Usage> {
 
 /// The status line the same in every session: `args` are the agent, and then
 /// maybe `--then` and a shell command. Within the by-id budget, the session
-/// the agent's id on stdin names publishes the usage and its line is printed;
-/// otherwise the command runs with the same stdin, and its output is the line.
+/// the agent's id on stdin names publishes usage (and for agy, pending tool
+/// confirmation state) silently to the hub; concurrently, any `--then` command
+/// runs with the same stdin so the user's status line renders unchanged.
 async fn line_by_id(args: &[String], build: Build) -> ExitCode {
     let due = tokio::time::Instant::now() + BY_ID_BUDGET;
     let agent = args.first().map_or("", String::as_str);
     let then = match args.get(1..) {
-        Some([flag, command]) if flag == THEN => Some(command.as_str()),
+        Some([flag, command]) if flag == THEN => Some(command.to_owned()),
         _ => None,
     }
     // Codex has no status line of the user's to show.
@@ -723,10 +770,10 @@ async fn line_by_id(args: &[String], build: Build) -> ExitCode {
             if let Some(usage) = codex_usage(input) {
                 line(&mut topics, &session, &usage).await;
             }
-            return Some(None);
+            return Some(());
         }
         if agent == agy::AGENT {
-            let shown = line(&mut topics, &session, &agy::usage(input)).await;
+            line(&mut topics, &session, &agy::usage(input)).await;
             // agy has no hook for a tool that waits for the user; its line
             // says so, and that it waits no more.
             if agy::asks(input) {
@@ -734,21 +781,17 @@ async fn line_by_id(args: &[String], build: Build) -> ExitCode {
             } else {
                 bridge::confirmed(&mut topics, &session).await;
             }
-            return Some(Some(shown));
+            return Some(());
         }
-        Some(Some(line(&mut topics, &session, &usage_of(input)).await))
+        line(&mut topics, &session, &usage_of(input)).await;
+        Some(())
     };
-    match (
-        tokio::time::timeout_at(due, godels).await.ok().flatten(),
-        then,
-    ) {
-        (Some(None), _) => {}
-        (Some(Some(shown)), _) => {
-            let _ = writeln!(std::io::stdout(), "{shown}");
+    let forward = async {
+        if let Some(command) = then {
+            let _ = tokio::task::spawn_blocking(move || theirs(&command, &bytes)).await;
         }
-        (None, Some(command)) => theirs(command, &bytes),
-        (None, None) => {}
-    }
+    };
+    let _ = tokio::join!(tokio::time::timeout_at(due, godels), forward);
     ExitCode::SUCCESS
 }
 

@@ -1,6 +1,7 @@
 //! The godel runtime: starts each part in its role.
 
 mod agents;
+mod agy_server;
 mod bridge;
 mod build;
 mod codex_server;

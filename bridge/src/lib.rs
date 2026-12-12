@@ -164,19 +164,6 @@ impl Usage {
             limit_week: None,
         }
     }
-
-    /// The line the session shows.
-    pub fn line(&self, session: &Session) -> String {
-        let parts = [
-            ("context", self.context_pct),
-            ("5h", self.limit_5h),
-            ("week", self.limit_week),
-        ];
-        let known = parts
-            .iter()
-            .filter_map(|(name, value)| Some(format!(" · {name} {}%", (*value)?)));
-        format!("{session}{}", known.collect::<String>())
-    }
 }
 
 /// What a turn of real work leaves for the user.
@@ -497,6 +484,18 @@ pub async fn place<N: Names>(names: &mut N, session: &Session, moment: &Moment) 
     names.place(session).await.ok().flatten()
 }
 
+/// What a hook produces for its agent harness: the text written to stdout, if
+/// any, and any title to apply out-of-band when the harness does not take
+/// titles on stdout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookAnswer {
+    /// Text written to stdout for the agent harness, if any.
+    pub stdout: Option<String>,
+    /// Title to apply out-of-band (`codex` via its shared server, `agy` via
+    /// ConversationService).
+    pub retitle: Option<String>,
+}
+
 /// What the hook prints for `moment`: what the agent is told, where `held`
 /// is what the hub holds for a moment that tells, and the title it takes.
 pub fn said(
@@ -505,26 +504,45 @@ pub fn said(
     held: Option<&Held>,
     place: Option<&Place>,
     shown: Option<&str>,
-) -> Option<String> {
+) -> HookAnswer {
     let named = place.map(|place| &place.named);
     let told = held.map(|held| told(session, named, held));
-    answer(told, retitle(moment, named, shown))
+    HookAnswer {
+        stdout: answer(told, retitle(moment, named, shown)),
+        retitle: None,
+    }
 }
 
-/// What the hook prints for `moment` when Codex sent it: what the agent is
-/// told, as plain text, which Codex adds to the model's context. Codex takes no
-/// title from a hook, so none is set.
-pub fn said_codex(session: &Session, held: Option<&Held>, place: Option<&Place>) -> Option<String> {
+/// What the hook answers for `moment` when Codex sent it: what the agent is
+/// told, as plain text on stdout, and the session title to apply out-of-band
+/// on `Started` and `Prompted`.
+pub fn said_codex(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+) -> HookAnswer {
     let named = place.map(|place| &place.named);
-    held.map(|held| told(session, named, held))
+    HookAnswer {
+        stdout: held.map(|held| told(session, named, held)),
+        retitle: retitle(moment, named, None).map(|retitle| retitle.title().to_owned()),
+    }
 }
 
-/// What the hook prints for a moment agy sent: what the agent is told, as a
-/// system message, in the one object agy reads. agy takes no title from a
-/// hook, so none is set.
-pub fn said_agy(session: &Session, held: Option<&Held>, place: Option<&Place>) -> String {
+/// What the hook answers for a moment agy sent: what the agent is told, as a
+/// system message in the one object agy reads, and the session title to apply
+/// out-of-band on `Started` and `Prompted`.
+pub fn said_agy(
+    session: &Session,
+    moment: &Moment,
+    held: Option<&Held>,
+    place: Option<&Place>,
+) -> HookAnswer {
     let named = place.map(|place| &place.named);
-    agy::answer(held.map(|held| told(session, named, held)))
+    HookAnswer {
+        stdout: Some(agy::answer(held.map(|held| told(session, named, held)))),
+        retitle: retitle(moment, named, None).map(|retitle| retitle.title().to_owned()),
+    }
 }
 
 /// What the hook prints for `moment` when pi sent it: as [`said`], in the
@@ -535,11 +553,14 @@ pub fn said_pi(
     held: Option<&Held>,
     place: Option<&Place>,
     shown: Option<&str>,
-) -> Option<String> {
+) -> HookAnswer {
     let named = place.map(|place| &place.named);
     let told = held.map(|held| told(session, named, held));
     let title = retitle(moment, named, shown).map(|retitle| retitle.title().to_owned());
-    pi::answer(told, title)
+    HookAnswer {
+        stdout: pi::answer(told, title),
+        retitle: None,
+    }
 }
 
 /// The guide's page for `session`, read as the session: its place from
@@ -594,12 +615,11 @@ pub async fn confirmed<T: Topics>(topics: &mut T, session: &Session) {
     }
 }
 
-/// Publishes the status line's `usage` and gives the line it shows.
-pub async fn line<T: Topics>(topics: &mut T, session: &Session, usage: &Usage) -> String {
+/// Publishes the status line's `usage` to the hub.
+pub async fn line<T: Topics>(topics: &mut T, session: &Session, usage: &Usage) {
     let value = serde_json::to_value(usage).unwrap_or(Value::Null);
-    // The line shows whatever the hub does.
+    // The status line continues whatever the hub does.
     let _ = topics.publish(&session.topic("usage"), value).await;
-    usage.line(session)
 }
 
 /// What the hook prints for a moment opencode's plugin sent: as [`said`], in
@@ -610,9 +630,12 @@ pub fn said_opencode(
     held: Option<&Held>,
     place: Option<&Place>,
     shown: Option<&str>,
-) -> Option<String> {
+) -> HookAnswer {
     let named = place.map(|place| &place.named);
     let told = held.map(|held| told(session, named, held));
     let title = retitle(moment, named, shown).map(|retitle| retitle.title().to_owned());
-    opencode::answer(told, title)
+    HookAnswer {
+        stdout: opencode::answer(told, title),
+        retitle: None,
+    }
 }
